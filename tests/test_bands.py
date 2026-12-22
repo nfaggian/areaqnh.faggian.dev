@@ -107,3 +107,46 @@ def test_margin_shrinks_tolerance():
     q = np.array([1010.0, 1018.5])
     assert len(solve_bands(q, q, tol=5)) == 1
     assert len(solve_bands(q, q, tol=4)) == 2
+
+
+def test_bin_value_costs_match_summed_value_errors():
+    from areaqnh.bands import bin_value_costs, value_errors
+
+    rng = np.random.default_rng(1)
+    for trial in range(60):
+        n, nt = int(rng.integers(1, 2000)), int(rng.integers(1, 6))
+        samples = rng.uniform(980, 1030, n)[:, None] + rng.normal(0, 2, (n, nt))
+        if trial % 4 == 0:
+            samples = np.round(samples)  # samples exactly on whole hPa
+        keys = np.floor(samples.mean(axis=1) / 0.1).astype(np.int64)
+        uniq, inv = np.unique(keys, return_inverse=True)
+        vmin = int(np.floor(samples.min() - 5)) - 1
+        nv = int(np.ceil(samples.max() + 5)) + 1 - vmin + 1
+        order = np.argsort(inv, kind="stable")
+        starts = np.searchsorted(inv[order], np.arange(uniq.size))
+        ref = np.add.reduceat(value_errors(samples[order], np.arange(vmin, vmin + nv)), starts, axis=0)
+        got = bin_value_costs(samples, inv, uniq.size, vmin, nv)
+        assert np.allclose(got, ref, rtol=0, atol=1e-9), trial
+
+
+def test_bin_value_costs_take_samples_beyond_the_values():
+    from areaqnh.bands import bin_value_costs, value_errors
+
+    samples = np.array([[990.2, 1001.0], [1012.7, 1020.0], [1005.0, 1005.5]])
+    inv = np.array([0, 1, 1])
+    vmin, nv = 1000, 10  # values 1000..1009; samples lie on both sides
+    vals = np.arange(vmin, vmin + nv)
+    ref = np.vstack([value_errors(samples[:1], vals).sum(0), value_errors(samples[1:], vals).sum(0)])
+    assert np.allclose(bin_value_costs(samples, inv, 2, vmin, nv), ref, rtol=0, atol=1e-9)
+
+
+def test_banding_options_break_exact_ties_by_the_first_value():
+    from areaqnh.bands import banding_options
+
+    # Two cells at 1012 and two at 1008: every value from 1008 to 1012 has
+    # the same mean error for the one-band banding, so the lowest is kept.
+    hi = np.array([1012.0, 1008.0, 1012.0, 1008.0])
+    lo = hi.copy()
+    for _ in range(3):
+        (one,) = banding_options(hi, lo, tol=5, extra=0)[1].bands
+        assert one.value == 1008

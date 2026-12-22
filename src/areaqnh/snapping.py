@@ -15,6 +15,7 @@ at radius 0 the corners stay as coordinates.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -148,33 +149,51 @@ def snap_piece(
             for j in range(len(contour_lines))
         ]
     zone = cache["zone"]
-    lines, labels, lows = [], [], []
-    for j, line in enumerate(contour_lines):
+    drawn = []
+    for line in contour_lines:
         corners, closed = line_vertices(line, simplify_deg, max_points)
         snapped, names = snap_vertices(corners, gazetteer, radius_km)
-        lower_ref = cache["refs"][j]
-        low = _low_side(zone, snapped, closed, lower_ref)
+        drawn.append((tuple(snapped), tuple(names), closed))
+    # Several radii and shapes often give the same corners: the rest of
+    # the work depends only on them, so reuse an earlier answer.
+    results = cache.setdefault("results", {})
+    key = tuple(drawn)
+    if key in results:
+        hit = results[key]
+        return None if hit is None else dataclasses.replace(hit, radius_km=radius_km)
+    lows_cache = cache.setdefault("lows", {})
+    lines, labels, lows, insides = [], [], [], []
+    for j, (snapped, names, closed) in enumerate(drawn):
+        snapped = list(snapped)
+        if (j, drawn[j]) not in lows_cache:
+            low = _low_side(zone, snapped, closed, cache["refs"][j])
+            inside = None if low is None else _contains(low, cells_x, cells_y)
+            lows_cache[(j, drawn[j])] = (low, inside)
+        low, inside = lows_cache[(j, drawn[j])]
         if low is None:
+            results[key] = None
             return None
         lows.append(low)
+        insides.append(inside)
         lines.append(LineString(snapped + [snapped[0]] if closed else snapped))
-        labels.append(names)
+        labels.append(list(names))
 
     # Each cell goes to the first band whose low side holds it.
     band_of = np.full(cells_x.size, k - 1)
     for j in reversed(range(k - 1)):
-        inside = shapely.contains_xy(lows[j], cells_x, cells_y)
-        band_of[inside] = j
+        band_of[insides[j]] = j
 
     bands: list[Band] = []
     mid = (cells_hi + cells_lo) / 2
     for j in range(k):
         sel = band_of == j
         if not sel.any():
+            results[key] = None
             return None
         hi, lo = float(cells_hi[sel].max()), float(cells_lo[sel].min())
         lower, upper = feasible_interval(hi, lo, tol)
         if lower > upper:
+            results[key] = None
             return None
         if cells_samples is None:
             pref = preferred_value(hi, lo, lower, upper)
@@ -185,6 +204,7 @@ def snap_piece(
         )
     for a, b in zip(bands, bands[1:]):
         if b.lower - a.upper > max_diff or a.lower - b.upper > max_diff:
+            results[key] = None
             return None
 
     polys, taken = [], None
@@ -194,7 +214,19 @@ def snap_piece(
             region = region.difference(taken)
         taken = region if taken is None else taken.union(region)
         polys.append(shapely.make_valid(region.intersection(area_polygon)))
-    return SnappedPiece(bands, polys, lines, labels, radius_km, band_of)
+    out = SnappedPiece(bands, polys, lines, labels, radius_km, band_of)
+    results[key] = out
+    return out
+
+
+def _contains(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """``shapely.contains_xy(geom, x, y)``, testing only points inside its bounds."""
+    minx, miny, maxx, maxy = geom.bounds
+    box = (x >= minx) & (x <= maxx) & (y >= miny) & (y <= maxy)
+    out = np.zeros(x.shape, dtype=bool)
+    if box.any():
+        out[box] = shapely.contains_xy(geom, x[box], y[box])
+    return out
 
 
 def nearest_km(gazetteer: Gazetteer, lon: float, lat: float) -> float:
