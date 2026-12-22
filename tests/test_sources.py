@@ -390,3 +390,126 @@ def test_bundled_low_ground_mask_loads():
         return low[np.abs(mlat - la).argmin(), np.abs(mlon - lo).argmin()]
     assert at(152.0, -34.0)
     assert not at(148.26, -36.45)
+
+
+def _write_grib_0p1(path, run, steps, params, bbox=(140.0, -40.0, 141.0, -39.0), orog_m=None):
+    """Small 0.1° GRIB2 file; ``z`` (surface geopotential) when asked for."""
+    eccodes = pytest.importorskip("eccodes")
+    west, south, east, north = bbox
+    ni = int(round((east - west) / 0.1)) + 1
+    nj = int(round((north - south) / 0.1)) + 1
+    lon = west + 0.1 * np.arange(ni)
+    lat = north - 0.1 * np.arange(nj)
+    xx, _ = np.meshgrid(lon, lat)
+    elev = np.where(xx > 140.5, 300.0, 0.0)
+    steps = steps if isinstance(steps, list) else [steps]
+    params = params if isinstance(params, list) else [params]
+    with open(path, "wb") as fh:
+        for step in steps:
+            t2 = 290.0 + 0 * xx
+            msl = 101000.0 + 30.0 * step + 0 * xx
+            tbar = t2 + 0.5 * 0.0065 * elev
+            sp = msl * np.exp(-9.80665 * elev / (287.05 * tbar))
+            # Deliberately not the terrain the pressures imply: the test
+            # can then tell the model orography was used.
+            z = 9.80665 * (orog_m if orog_m is not None else elev + 50.0)
+            vals = {"msl": msl, "sp": sp, "2t": t2, "z": z + 0 * xx}
+            for name in params:
+                gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+                for key, v in (
+                    ("Ni", ni), ("Nj", nj),
+                    ("latitudeOfFirstGridPointInDegrees", north),
+                    ("latitudeOfLastGridPointInDegrees", south),
+                    ("longitudeOfFirstGridPointInDegrees", west),
+                    ("longitudeOfLastGridPointInDegrees", east),
+                    ("iDirectionIncrementInDegrees", 0.1),
+                    ("jDirectionIncrementInDegrees", 0.1),
+                    ("dataDate", int(str(run)[:10].replace("-", ""))),
+                    ("dataTime", int(str(run)[11:13]) * 100),
+                    ("shortName", name), ("stepUnits", "h"), ("endStep", step),
+                ):
+                    eccodes.codes_set(gid, key, v)
+                eccodes.codes_set_values(gid, vals[name].ravel())
+                eccodes.codes_write(gid, fh)
+                eccodes.codes_release(gid)
+
+
+class _FakeClient0p1:
+    def __init__(self):
+        self.requests = []
+
+    def retrieve(self, target, step, date, time, param, **kw):
+        self.requests.append(dict(step=step, date=date, time=time, param=param, **kw))
+        if kw.get("resol") != "0p1":
+            raise RuntimeError("404 no such file")
+        run = np.datetime64(f"{date[:4]}-{date[4:6]}-{date[6:]}T{time:02d}:00")
+        _write_grib_0p1(target, run, step, param)
+
+
+def test_fetch_ecmwf_0p1_uses_the_model_orography(tmp_path, monkeypatch):
+    pytest.importorskip("eccodes")
+    monkeypatch.setattr(sources, "_low_ground", lambda: None)
+    client = _FakeClient0p1()
+    start = np.datetime64("2026-12-22T10:00")
+    fld = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 141.0, -39.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, client=client, now=np.datetime64("2026-12-22T11:40"), grid="0.1",
+    )
+    assert fld.provenance["grid"] == "0.1"
+    assert np.allclose(np.diff(fld.lon), 0.1) and np.allclose(np.diff(fld.lat), 0.1)
+    # Surface files only, and the orography from step 0 of the same run.
+    first = client.requests[0]
+    assert first["resol"] == "0p1" and first["levtype"] == "sfc"
+    assert first["param"] == ["msl", "sp", "2t"]
+    z = client.requests[1]
+    assert z["param"] == "z" and z["step"] == 0 and z["time"] == first["time"]
+    # Heights are the orography (terrain + 50 m), not the 300 m the
+    # pressures alone would give.
+    assert fld.elev_ft[0, -1] == pytest.approx(350 * 3.28084, rel=1e-3)
+    assert fld.elev_ft[0, 0] == pytest.approx(50 * 3.28084, rel=1e-3)
+    # Cached under its own name; the next call needs no network.
+    assert any("0p1" in p.name for p in tmp_path.iterdir())
+    again = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 141.0, -39.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, client=object(), now=np.datetime64("2026-12-22T11:40"), grid="0.1",
+    )
+    assert again.provenance["source"] == "cache" and again.provenance["grid"] == "0.1"
+    np.testing.assert_allclose(again.elev_ft, fld.elev_ft)
+
+
+def test_fetch_ecmwf_0p1_falls_back_to_0p25(tmp_path, monkeypatch):
+    pytest.importorskip("eccodes")
+    monkeypatch.setattr(sources, "_low_ground", lambda: None)
+
+    class Only0p25(_FakeClient):
+        def retrieve(self, target, step, date, time, **kw):
+            if kw.get("resol") == "0p1":
+                raise RuntimeError("503 Server Error: Service Unavailable")
+            return super().retrieve(target, step, date, time, **kw)
+
+    start = np.datetime64("2026-12-22T10:00")
+    fld = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 142.0, -38.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, make_client=lambda name: Only0p25(None),
+        now=np.datetime64("2026-12-22T11:40"), grid="0.1",
+    )
+    assert fld.provenance["grid"] == "0.25"
+    assert fld.provenance["failed"][0].startswith("0.1° grid:")
+    assert np.allclose(np.diff(fld.lon), 0.25)
+
+
+def test_run_selection_waits_longer_for_0p1():
+    # 0.1 degree files come about two hours after the 0.25 degree ones.
+    start, end = np.datetime64("2026-12-22T10:00"), np.datetime64("2026-12-22T13:00")
+    now = np.datetime64("2026-12-22T09:00")
+    assert str(sources.ecmwf_run_and_steps(start, end, now=now)[0][0]) == "2026-12-22T00"
+    lag = sources.ECMWF_PUBLISH_LAG_H["0p1"]
+    assert str(sources.ecmwf_run_and_steps(start, end, now=now, lag_hours=lag)[0][0]) == "2026-12-21T18"
+
+
+def test_unknown_grid_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="grid"):
+        sources.fetch_ecmwf_field(
+            (140.0, -40.0, 141.0, -39.0), np.datetime64("2026-12-22T10:00"),
+            np.datetime64("2026-12-22T13:00"), cache_dir=tmp_path, grid="0.05",
+        )

@@ -167,7 +167,9 @@ def _parse_areas(doc) -> list[Area]:
 
 def _load_live(req: dict, fetch_field=None, fetch_obs=None):
     """Open-model forecast for a live window plus locally cached BoM obs."""
-    fetch_field = fetch_field or sources.fetch_ecmwf_field
+    if fetch_field is None:
+        def fetch_field(*a, **kw):
+            return sources.fetch_ecmwf_field(*a, grid=LIVE_GRID, **kw)
     fetch_obs = fetch_obs or sources.fetch_bom_observations
     areas = _parse_areas(req["areas_geojson"]) if req.get("areas_geojson") else synthetic.areas()
     windows = live_windows()
@@ -295,10 +297,11 @@ def _provenance(fld: Field) -> str | None:
             f"Google Cloud. Stations are the {prov['check_run']} run's QNH at aerodromes below "
             "1,000 ft, standing in for observations."
         )
+    grid = f" ({prov['grid']}° grid)" if prov.get("grid") else ""
     if prov["source"] == "cache":
-        text = f"ECMWF run {prov['run']}, from the copy saved on this machine."
+        text = f"ECMWF run {prov['run']}{grid}, from the copy saved on this machine."
     else:
-        text = f"ECMWF run {prov['run']}, from {sources.ECMWF_SOURCE_NAMES[prov['source']]}."
+        text = f"ECMWF run {prov['run']}{grid}, from {sources.ECMWF_SOURCE_NAMES[prov['source']]}."
     if prov.get("failed"):
         text += " Skipped: " + "; ".join(prov["failed"]) + "."
     return text
@@ -474,7 +477,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.BAD_REQUEST, {"error": "request is not JSON"})
 
 
-def serve(host: str = "127.0.0.1", port: int = 8000, verbose: bool = False) -> None:
+LIVE_GRID = "0.25"
+"""ECMWF open-data grid for live windows; ``serve(grid=...)`` sets it."""
+
+
+def serve(host: str = "127.0.0.1", port: int = 8000, verbose: bool = False, grid: str = "0.25") -> None:
+    global LIVE_GRID
+    LIVE_GRID = grid
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.verbose = verbose
     print(f"Area QNH solver running at http://{host}:{port}  (Ctrl+C to stop)")
