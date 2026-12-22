@@ -73,7 +73,10 @@ def test_event_zones_meet_the_rules(name, all_zones):
         sol = solve(fld, areas, start)
         for p in sol.pieces:
             if p.bands:
-                assert p.max_error <= 5 + 1e-9, (name, p.area_id, p.period)
+                # An area with no ground below 1,000 ft has no points for
+                # the ±5 hPa rule to hold at; its value follows its neighbours.
+                if not any(w.startswith("no ground below 1,000 ft") for w in p.warnings):
+                    assert p.max_error <= 5 + 1e-9, (name, p.area_id, p.period)
                 for a, b in zip(p.bands, p.bands[1:]):
                     assert abs(a.value - b.value) <= 5
             else:

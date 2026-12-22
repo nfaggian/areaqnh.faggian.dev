@@ -68,10 +68,12 @@ Terrain Tiles): a node whose cell holds any ground below 1,000 ft counts
 as low-level, and one whose cell holds none does not. The forecast QNH at
 the node is still the model's.
 
-**An area with no ground below 1,000 ft** (a plateau such as area 66)
-still gets a value. The accuracy rule has no points to hold at there, so
-the area is banded over all its points instead, and the piece carries a
-warning saying so.
+**An area with no ground below 1,000 ft** still gets a value. The
+accuracy rule has no points to hold at there, so the area gets one value
+for the window that may sit anywhere within 30 hPa of its median QNH: it
+prefers that median and otherwise follows the neighbour rule. Holding it
+to ±5 hPa of QNH reduced from high, hot ground would clash with the
+lowland around it for no gain. The piece carries a warning saying so.
 
 ## Per-cell feasible interval
 
