@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "areaqnh"
+version = "0.1.0"
+description = "Solver for Bureau of Meteorology style Area QNH forecasts"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "shapely>=2.0", "contourpy>=1.2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+areaqnh = "areaqnh.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/areaqnh"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

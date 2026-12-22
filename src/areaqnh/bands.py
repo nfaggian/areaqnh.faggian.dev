@@ -1,0 +1,180 @@
+"""Exact isobar banding for one area and one period.
+
+Each low-level cell ``i`` carries the highest (``hi``) and lowest (``lo``)
+forecast QNH over the period. A whole-hPa value ``v`` is acceptable at the
+cell when ``max(hi - v, v - lo) <= tol``. Cells are ordered by their
+mid-period value and cut into contiguous bands; neighbouring bands must
+differ by at most ``max_diff``. The dynamic programme below finds the
+banding with the fewest bands and, among those, the smallest worst-case
+error.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+TOLERANCE_HPA = 5
+MAX_NEIGHBOUR_DIFF_HPA = 5
+
+
+@dataclass(frozen=True)
+class Band:
+    """One subdivision produced by :func:`solve_bands`."""
+
+    value: int
+    """Value chosen by the banding (may be adjusted later for neighbours)."""
+    lower: int
+    """Lowest whole-hPa value every cell in the band accepts."""
+    upper: int
+    """Highest whole-hPa value every cell in the band accepts."""
+    preferred: int
+    """Value in ``[lower, upper]`` with the smallest worst-case error."""
+    hi: float
+    """Highest forecast QNH of any cell in the band over the period."""
+    lo: float
+    """Lowest forecast QNH of any cell in the band over the period."""
+    m_min: float
+    """Smallest mid-period value in the band (sets the contour below it)."""
+    m_max: float
+    """Largest mid-period value in the band (sets the contour above it)."""
+    n_cells: int
+
+    def error(self, value: int | None = None) -> float:
+        v = self.value if value is None else value
+        return max(self.hi - v, v - self.lo)
+
+
+def feasible_interval(hi: float, lo: float, tol: float = TOLERANCE_HPA) -> tuple[int, int]:
+    """Whole-hPa values within ``tol`` of every value in ``[lo, hi]``."""
+    return math.ceil(hi - tol - 1e-9), math.floor(lo + tol + 1e-9)
+
+
+def preferred_value(hi: float, lo: float, lower: int, upper: int) -> int:
+    """Value in ``[lower, upper]`` that minimises ``max(hi - v, v - lo)``."""
+    return int(min(max(round((hi + lo) / 2), lower), upper))
+
+
+def solve_bands(
+    hi: np.ndarray,
+    lo: np.ndarray,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    bin_width: float = 0.1,
+) -> list[Band] | None:
+    """Optimal banding of cells, or ``None`` when no banding is feasible.
+
+    Bands are returned in increasing order of mid-period QNH.
+    """
+    hi = np.asarray(hi, dtype=float).ravel()
+    lo = np.asarray(lo, dtype=float).ravel()
+    if hi.shape != lo.shape:
+        raise ValueError("hi and lo must have the same shape")
+    if hi.size == 0:
+        return []
+    if np.any(lo > hi):
+        raise ValueError("lo must not exceed hi")
+
+    mid = (hi + lo) / 2
+    keys = np.floor(mid / bin_width).astype(np.int64)
+    uniq, inv = np.unique(keys, return_inverse=True)
+    nb = uniq.size
+    bin_hi = np.full(nb, -np.inf)
+    bin_lo = np.full(nb, np.inf)
+    bin_mmin = np.full(nb, np.inf)
+    bin_mmax = np.full(nb, -np.inf)
+    bin_n = np.bincount(inv, minlength=nb)
+    np.maximum.at(bin_hi, inv, hi)
+    np.minimum.at(bin_lo, inv, lo)
+    np.minimum.at(bin_mmin, inv, mid)
+    np.maximum.at(bin_mmax, inv, mid)
+
+    vmin = math.floor(lo.min() - tol) - 1
+    vmax = math.ceil(hi.max() + tol) + 1
+    values = np.arange(vmin, vmax + 1)
+    nv = values.size
+
+    # best_k[e, j], best_err[e, j]: best banding of bins [0, e) whose last
+    # band takes value values[j]. Parents allow backtracking.
+    best_k = np.full((nb + 1, nv), np.inf)
+    best_err = np.full((nb + 1, nv), np.inf)
+    parent_s = np.full((nb + 1, nv), -1, dtype=np.int64)
+    parent_j = np.full((nb + 1, nv), -1, dtype=np.int64)
+
+    shifts = np.arange(-max_diff, max_diff + 1)
+
+    for s in range(nb):
+        if s == 0:
+            prev_k = np.zeros(nv)
+            prev_err = np.full(nv, -np.inf)
+            prev_j = np.full(nv, -1, dtype=np.int64)
+        else:
+            if not np.isfinite(best_k[s]).any():
+                continue
+            # For each value j, the best predecessor value within max_diff.
+            idx = np.arange(nv)[None, :] + shifts[:, None]
+            valid = (idx >= 0) & (idx < nv)
+            idxc = np.clip(idx, 0, nv - 1)
+            k = np.where(valid, best_k[s][idxc], np.inf)
+            err = np.where(valid, best_err[s][idxc], np.inf)
+            score = np.where(np.isfinite(k), k * 1e6 + err, np.inf)
+            pick = np.argmin(score, axis=0)
+            cols = np.arange(nv)
+            prev_k = k[pick, cols]
+            prev_err = err[pick, cols]
+            prev_j = idxc[pick, cols]
+
+        band_hi = -np.inf
+        band_lo = np.inf
+        for e in range(s + 1, nb + 1):
+            band_hi = max(band_hi, bin_hi[e - 1])
+            band_lo = min(band_lo, bin_lo[e - 1])
+            lower, upper = feasible_interval(band_hi, band_lo, tol)
+            if lower > upper:
+                break
+            j0, j1 = lower - vmin, upper - vmin + 1
+            band_err = np.maximum(band_hi - values[j0:j1], values[j0:j1] - band_lo)
+            cand_k = prev_k[j0:j1] + 1
+            cand_err = np.maximum(prev_err[j0:j1], band_err)
+            cur_k = best_k[e, j0:j1]
+            cur_err = best_err[e, j0:j1]
+            better = np.isfinite(cand_k) & (
+                (cand_k < cur_k) | ((cand_k == cur_k) & (cand_err < cur_err - 1e-12))
+            )
+            if better.any():
+                sl = np.arange(j0, j1)[better]
+                best_k[e, sl] = cand_k[better]
+                best_err[e, sl] = cand_err[better]
+                parent_s[e, sl] = s
+                parent_j[e, sl] = prev_j[j0:j1][better]
+
+    final = np.where(np.isfinite(best_k[nb]), best_k[nb] * 1e6 + best_err[nb], np.inf)
+    if not np.isfinite(final).any():
+        return None
+
+    bands: list[Band] = []
+    e, j = nb, int(np.argmin(final))
+    while e > 0:
+        s = int(parent_s[e, j])
+        sl = slice(s, e)
+        band_hi = float(bin_hi[sl].max())
+        band_lo = float(bin_lo[sl].min())
+        lower, upper = feasible_interval(band_hi, band_lo, tol)
+        bands.append(
+            Band(
+                value=int(values[j]),
+                lower=lower,
+                upper=upper,
+                preferred=preferred_value(band_hi, band_lo, lower, upper),
+                hi=band_hi,
+                lo=band_lo,
+                m_min=float(bin_mmin[sl].min()),
+                m_max=float(bin_mmax[sl].max()),
+                n_cells=int(bin_n[sl].sum()),
+            )
+        )
+        e, j = s, int(parent_j[e, j])
+    bands.reverse()
+    return bands
