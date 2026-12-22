@@ -430,3 +430,29 @@ def test_plateau_with_no_low_ground_follows_its_neighbours():
     assert len(v["66"]) == 1
     assert all(abs(v["66"][0] - x) <= 5 for x in v["64"])
     assert any("no ground below 1,000 ft" in w for p in sol.pieces if p.area_id == "66" for w in p.warnings)
+
+
+def test_high_ground_is_split_off_when_a_low_corner_clashes_with_a_neighbour():
+    # Area 66 is a plateau with low ground only in its west corner, where
+    # QNH is 1000. Its eastern neighbour is lowland at 1016. One value for
+    # all of 66 must stay within 5 of the corner (at most 1005) and within
+    # 5 of the neighbour (at least 1011): impossible. Splitting off the
+    # high ground, which the accuracy rule does not cover, resolves it.
+    lon = np.round(np.arange(0.0, 6.01, 0.25), 4)
+    lat = np.round(np.arange(0.0, 2.01, 0.25), 4)
+    times = np.datetime64("2026-12-22T07:00") + np.arange(4).astype("timedelta64[h]")
+    xx, _ = np.meshgrid(lon, lat)
+    corner = xx < 0.6
+    east = xx > 4.1
+    qnh = np.stack([np.where(corner, 1000.0, np.where(east, 1016.0, 1008.0)) for _ in times])
+    elev = np.where(corner | east, 200.0, 1800.0)
+    fld = Field(lon, lat, times, qnh, elev)
+    areas = [Area("66", shapely.box(0.0, 0.0, 4.0, 2.0)), Area("61", shapely.box(4.0, 0.0, 6.0, 2.0))]
+    sol = solve(fld, areas, times[0])
+    assert sol.ok, sol.conflicts
+    (p66,) = [p for p in sol.pieces if p.area_id == "66"]
+    assert p66.high_ground_split and len(p66.bands) == 2
+    assert verify(sol.to_geojson(), []).neighbour_violations == []
+    text = sol.messages()
+    line = next(ln for ln in text.splitlines() if ln.startswith("AREA 66"))
+    assert " OF " in line and "REST" in line

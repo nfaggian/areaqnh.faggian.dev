@@ -132,6 +132,9 @@ class Piece:
     warnings: list[str] = field(default_factory=list)
     line_labels: list[list[str]] | None = None
     """Names or coordinates of each line's corners, when lines were snapped."""
+    high_ground_split: bool = False
+    """True when the area's high ground was split off as a band of its own
+    (see :func:`_split_high_ground`); its geometry is then final as drawn."""
 
     @property
     def period(self) -> str:
@@ -359,8 +362,13 @@ def _band_area(
     bin_width: float,
     tighten: float = 0,
     weights: SplitWeights | None = None,
+    split_high: bool = False,
 ) -> list[Piece]:
     """Banding for one area, before the values are final.
+
+    With ``split_high``, an area whose low ground takes one value in every
+    period gets its high ground split off as a band of its own (see
+    :func:`_split_high_ground`); otherwise the flag changes nothing.
 
     Every hourly split of the window is tried, and in each period the
     fewest bands (and up to ``max_extra_bands`` more). Each period keeps its
@@ -425,7 +433,84 @@ def _band_area(
         polys = band_polygons(grid.x, grid.y, r.mid, thresholds, area.polygon)
         issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
         pieces.append(Piece(area.id, r.start, r.end, issued, []))
+    if split_high:
+        split = [_split_high_ground(grid, p) for p in pieces]
+        if all(sp is not None for sp in split):
+            return split
     return pieces
+
+
+HIGH_GROUND_SPLIT = (
+    "high ground split off: the accuracy rule has no low-level points in the "
+    "{side} part, so its value follows the neighbouring areas"
+)
+
+
+def _split_high_ground(grid: _AreaGrid, piece: Piece) -> Piece | None:
+    """Split an area's high ground off from its low ground, or ``None``.
+
+    The ±5 hPa rule only holds at ground below 1,000 ft. When an area's low
+    ground is a small part of it (a valley in one corner of a plateau), one
+    value for the whole area is tied to that corner, and it can clash with
+    neighbours that touch only the high ground. This draws a simple box
+    (the smallest rotated rectangle round the low sample points, grown by
+    one grid step) round the low ground: the box keeps the banded value,
+    and the rest of the area gets a band of its own that, like an area with
+    no low ground, accepts any value within ``FREE_RANGE_HPA`` of its median
+    QNH and follows the neighbour rule. The box has four corners, so the
+    message describes the same line the map draws.
+
+    Only for a piece whose low ground took one value; ``None`` when the
+    split would leave too little high ground to matter.
+    """
+    if len(piece.bands) != 1:
+        return None
+    area = grid.area.polygon
+    step = float(max(np.abs(np.diff(grid.fld.lon)).min(), np.abs(np.diff(grid.fld.lat)).min()))
+    inside_area = shapely.contains_xy(area, grid.xx, grid.yy)
+    if grid.cells.sum() > 0.5 * max(int(inside_area.sum()), 1):
+        return None  # mostly low ground: nothing worth splitting off
+    lows = shapely.MultiPoint(np.column_stack([grid.xx[grid.cells], grid.yy[grid.cells]]))
+    box = shapely.minimum_rotated_rectangle(lows.convex_hull.buffer(step))
+    low_part = shapely.make_valid(area.intersection(box))
+    high_part = shapely.make_valid(area.difference(box))
+    if high_part.is_empty or high_part.area < 0.1 * area.area:
+        return None
+    inside = shapely.contains_xy(high_part, grid.xx, grid.yy) & ~grid.low
+    if not inside.any():
+        return None
+    hi, lo = grid.hi_lo(piece.start, piece.end)
+    mid = ((hi + lo) / 2)[inside]
+    centre = int(round(float(np.median(mid))))
+    free = Band(
+        value=centre,
+        lower=centre - FREE_RANGE_HPA,
+        upper=centre + FREE_RANGE_HPA,
+        preferred=centre,
+        hi=float(hi[inside].max()),
+        lo=float(lo[inside].min()),
+        m_min=float(mid.min()),
+        m_max=float(mid.max()),
+        n_cells=int(inside.sum()),
+    )
+    low = piece.bands[0]
+    line = shapely.make_valid(box.exterior.intersection(area))
+    parts = [g for g in getattr(line, "geoms", [line]) if g.geom_type == "LineString" and g.length > 0]
+    if not parts:
+        return None
+    line = parts[0] if len(parts) == 1 else shapely.MultiLineString(parts)
+    c = high_part.centroid
+    lat_side = "N" if c.y > low_part.centroid.y else "S"
+    lon_side = "E" if c.x > low_part.centroid.x else "W"
+    return Piece(
+        piece.area_id,
+        piece.start,
+        piece.end,
+        [IssuedBand(low.value, low.band, low_part), IssuedBand(centre, free, high_part)],
+        [line],
+        list(piece.warnings) + [HIGH_GROUND_SPLIT.format(side=lat_side + lon_side)],
+        high_ground_split=True,
+    )
 
 
 NO_LOW_GROUND = (
@@ -507,6 +592,8 @@ def _finalise(
     """
     if not piece.bands:
         return piece
+    if piece.high_ground_split:
+        return dataclasses.replace(piece, bands=[dataclasses.replace(b) for b in piece.bands])
     values = sorted({int(b.value) for b in piece.bands})
     hi, lo = grid.hi_lo(piece.start, piece.end)
     mid = (hi + lo) / 2
@@ -895,17 +982,27 @@ def solve(
     grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
     cache: dict[tuple[str, float], list[Piece]] = {}
 
-    def banded(aid: str, level: float) -> list[Piece]:
-        key = (aid, level)
+    split_high = {a.id: False for a in areas}
+
+    def banded(aid: str, level: float, split: bool = False) -> list[Piece]:
+        key = (aid, level, split)
         if key not in cache:
-            cache[key] = _band_area(grids[aid], start, end, tol, max_diff, bin_width, level, weights)
+            cache[key] = _band_area(
+                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split
+            )
         return cache[key]
 
     def area_pieces(aid: str) -> list[Piece]:
         return [
             dataclasses.replace(p, bands=[dataclasses.replace(b) for b in p.bands])
-            for p in banded(aid, tighten[aid])
+            for p in banded(aid, tighten[aid], split_high[aid])
         ]
+
+    def can_split(aid: str) -> bool:
+        """True when splitting off the area's high ground changes its banding."""
+        if split_high[aid]:
+            return False
+        return any(p.high_ground_split for p in banded(aid, tighten[aid], True))
 
     max_tighten = max(0.0, float(tol) - 1.0)
     stuck: set[str] = set()
@@ -939,7 +1036,7 @@ def solve(
 
     conflicts: list[str] = []
     final: list[Piece] = []
-    for _ in range(int(4 / TIGHTEN_STEP) * len(areas) + 8):
+    for _ in range((int(4 / TIGHTEN_STEP) + 1) * len(areas) + 8):
         pieces, conflict = reconcile_all()
         if conflict is not None:
             pi, message = conflict
@@ -949,6 +1046,17 @@ def solve(
                 for n in _touching_pieces(pieces, pi)
                 if pieces[n].area_id != culprit
             ]
+            # Splitting off an area's high ground adds one band, where
+            # tightening re-bands the whole area, so try every split first.
+            for aid in candidates:
+                if can_split(aid):
+                    split_high[aid] = True
+                    extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+                    break
+            else:
+                aid = None
+            if aid is not None:
+                continue
             for aid in candidates:
                 if can_tighten(aid):
                     tighten[aid] += TIGHTEN_STEP
@@ -1013,6 +1121,18 @@ def solve(
                 level += TIGHTEN_STEP
             else:
                 tighten[aid], extra = kept_level, kept_extra
+        # Likewise drop a high-ground split that is no longer needed.
+        for aid in [a for a in split_high if split_high[a]]:
+            kept_extra = extra
+            extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+            split_high[aid] = False
+            pieces, conflict = reconcile_all()
+            if conflict is None:
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                if not _neighbour_breaks(trial, max_diff):
+                    final = trial
+                    continue
+            split_high[aid], extra = True, kept_extra
 
     if conflicts:
         # The values were left unreconciled: say where they clash.
