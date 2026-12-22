@@ -238,16 +238,34 @@ def describe_line(
     coords = list(simple.coords)
     if is_closed(line) and len(coords) > 1 and coords[0] == coords[-1]:
         coords = coords[:-1]
+    if is_closed(line) and len(coords) < 3:
+        # Simplifying a small ring can leave two points, which enclose
+        # nothing: take corners spread round the original ring instead.
+        ring = list(line.coords)[:-1]
+        idx = np.linspace(0, len(ring), max(max_points, 3), endpoint=False).astype(int)
+        coords = [ring[i] for i in idx]
     if len(coords) > max_points:
         # Keep the end points and evenly spaced interior vertices.
         idx = np.linspace(0, len(coords) - 1, max_points).round().astype(int)
         coords = [coords[i] for i in idx]
-    labels: list[str] = []
-    for lon, lat in coords:
-        loc = gazetteer.nearest(lon, lat) if gazetteer else None
-        label = loc.name if loc else format_point(lon, lat)
-        if not labels or labels[-1] != label:
-            labels.append(label)
+    # A ring needs three distinct points to enclose anything, a line two.
+    need = 3 if is_closed(line) else 2
+
+    def label_all(gaz) -> list[str]:
+        labels: list[str] = []
+        for lon, lat in coords:
+            loc = gaz.nearest(lon, lat) if gaz else None
+            label = loc.name if loc else format_point(lon, lat)
+            if not labels or labels[-1] != label:
+                labels.append(label)
+        return labels
+
+    labels = label_all(gazetteer)
+    if gazetteer is not None and len(set(labels)) < need:
+        # Several corners snapped to the same named point (a small ring
+        # round a low, say): "WITHIN YPPD" would describe no region, so
+        # write the corners as coordinates instead.
+        labels = label_all(None)
     return "/".join(labels)
 
 
