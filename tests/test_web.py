@@ -1,0 +1,136 @@
+import base64
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import numpy as np
+import pytest
+
+from areaqnh import synthetic, web
+from areaqnh.cli import _areas_geojson
+from areaqnh.verify import Observation
+
+
+def test_scenario_request_returns_everything_the_page_needs():
+    out = web.run({"scenario": "front"})
+    assert out["ok"]
+    assert out["messages"].startswith("AREA QNH 01/04")
+    assert out["window"] == "2026-12-22T01:00Z"
+    assert "2026-12-22T04:00Z" in out["windows"]
+    assert out["solution"]["features"] and out["isobars"]["features"]
+    assert all("label_at" in f["properties"] for f in out["solution"]["features"])
+    assert out["verification"]["overall"]["n"] > 0
+    assert out["observations"]
+
+
+def test_margin_and_amendment():
+    out = web.run({"scenario": "calm", "margin": 1, "amendment": True})
+    assert out["tolerance_hpa"] == 4
+    assert out["messages"].startswith("AMD AREA QNH")
+
+
+def test_bad_requests():
+    with pytest.raises(web.BadRequest):
+        web.run({"scenario": "nope"})
+    with pytest.raises(web.BadRequest):
+        web.run({})
+    with pytest.raises(web.BadRequest):
+        web.run({"scenario": "calm", "margin": 6})
+
+
+def test_upload_request():
+    fld = synthetic.field("calm")
+    buf = io.BytesIO()
+    np.savez_compressed(
+        buf, lon=fld.lon, lat=fld.lat, times=fld.times, qnh=fld.qnh, elev_ft=fld.elev_ft
+    )
+    out = web.run(
+        {
+            "field_npz_b64": base64.b64encode(buf.getvalue()).decode(),
+            "areas_geojson": json.dumps(_areas_geojson(synthetic.areas())),
+            "obs_csv": "time,lon,lat,elev_ft,qnh\n2026-12-22T02:00Z,145.0,-36.0,100,1015.0\n",
+            "gazetteer_csv": "name,lat,lon\nYAAA,-35,145\n",
+        }
+    )
+    assert out["ok"] and out["source"] == "upload"
+    assert out["verification"]["overall"]["n"] == 1
+
+
+def test_live_windows_follow_the_01_utc_cycle():
+    ws = web.live_windows(np.datetime64("2026-12-22T09:38"))
+    assert [str(w) for w in ws] == ["2026-12-22T07:00", "2026-12-22T10:00", "2026-12-22T13:00"]
+    ws = web.live_windows(np.datetime64("2026-12-22T00:30"))
+    assert str(ws[0]) == "2026-12-21T22:00"
+
+
+def test_live_request_with_fake_feeds(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
+    calls = {}
+
+    def fake_field(bbox, start, end, res=0.5):
+        calls["bbox"] = bbox
+        f = synthetic.field("front")
+        # Re-time the synthetic field so it covers the requested window.
+        f.times = f.times + (np.datetime64(start, "m") - np.datetime64("2026-12-22T01:00", "m"))
+        return f
+
+    def fake_obs(states):
+        calls["states"] = states
+        w = web.live_windows()[0]
+        return [Observation(w + np.timedelta64(30, "m"), 145.0, -36.0, 100.0, 1012.0, "STN")]
+
+    out = web.run({"source": "live", "refresh_obs": True}, fetch_field=fake_field, fetch_obs=fake_obs)
+    assert out["source"] == "live"
+    assert "ECMWF" in out["attribution"][0]
+    assert "Bureau of Meteorology" in out["attribution"][1]
+    assert "Added 1" in out["obs_note"]
+    assert out["verification"]["overall"]["n"] == 1
+    west, south, east, north = calls["bbox"]
+    assert 110 <= west and east <= 155 and -45 <= south and north <= -9
+
+
+def test_live_reports_fetch_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
+
+    def broken(*a, **k):
+        raise OSError("network down")
+
+    with pytest.raises(web.BadRequest, match="ECMWF"):
+        web.run({"source": "live"}, fetch_field=broken)
+
+
+@pytest.fixture()
+def server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_http_serves_page_and_api(server):
+    html = urllib.request.urlopen(server + "/").read().decode()
+    assert "Area QNH solver" in html
+    css = urllib.request.urlopen(server + "/app.css").read().decode()
+    assert "--accent" in css
+    font = urllib.request.urlopen(server + "/geist-latin.woff2")
+    assert font.headers["Content-Type"] == "font/woff2"
+    req = urllib.request.Request(
+        server + "/api/solve",
+        data=json.dumps({"scenario": "calm"}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert json.loads(urllib.request.urlopen(req).read())["ok"]
+    bad = urllib.request.Request(
+        server + "/api/solve", data=b'{"scenario": "nope"}', headers={"Content-Type": "application/json"}
+    )
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(bad)
+    assert err.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(server + "/static/../pyproject.toml")
+    assert err.value.code == 404

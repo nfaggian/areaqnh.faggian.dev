@@ -1,0 +1,360 @@
+"""Local web frontend: ``areaqnh serve`` then open http://127.0.0.1:8000.
+
+A small standard-library HTTP server. It serves the static page in
+``areaqnh/static`` and one JSON endpoint, ``POST /api/solve``, which runs
+the solver on a synthetic scenario or on uploaded files and returns the
+messages, the band polygons, isobars and the verification report.
+"""
+
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import json
+import mimetypes
+import tempfile
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+
+import numpy as np
+import shapely
+from contourpy import LineType, contour_generator
+from shapely.geometry import mapping, shape
+
+from . import sources, synthetic
+from .geometry import Gazetteer, Location
+from .solver import Area, Field, solve
+from .verify import Observation, verify
+
+MAX_BODY_BYTES = 64 * 1024 * 1024
+STATIC = resources.files("areaqnh") / "static"
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _available_windows(fld: Field, hours: int = 3) -> list[np.datetime64]:
+    """Window starts at 01, 04, 07 ... UTC fully covered by the field."""
+    first, last = fld.times.min(), fld.times.max()
+    day = first.astype("datetime64[D]").astype("datetime64[m]")
+    start = day + np.timedelta64(60, "m") - np.timedelta64(3 * 60, "m")
+    out = []
+    while start + np.timedelta64(hours * 60, "m") <= last:
+        if start >= first:
+            out.append(start)
+        start = start + np.timedelta64(hours * 60, "m")
+    return out
+
+
+def _isobars(fld: Field, start, end, bbox, step: float = 2.0) -> dict:
+    idx = fld.period_slice(start, end)
+    mean = fld.qnh[idx].mean(axis=0)
+    gen = contour_generator(x=fld.lon, y=fld.lat, z=mean, line_type=LineType.Separate)
+    lo = np.floor(mean.min() / step) * step
+    hi = np.ceil(mean.max() / step) * step
+    clip = shapely.box(*bbox)
+    feats = []
+    for level in np.arange(lo, hi + step / 2, step):
+        for arr in gen.lines(float(level)):
+            if len(arr) < 2:
+                continue
+            geom = shapely.LineString(arr).intersection(clip)
+            if geom.is_empty:
+                continue
+            feats.append(
+                {
+                    "type": "Feature",
+                    "geometry": mapping(geom),
+                    "properties": {"level": int(round(level))},
+                }
+            )
+    return {"type": "FeatureCollection", "features": feats}
+
+
+def _areas_geojson(areas: list[Area]) -> dict:
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
+            for a in areas
+        ],
+    }
+
+
+def _parse_obs(text: str) -> list[Observation]:
+    out = []
+    for row in csv.DictReader(io.StringIO(text)):
+        try:
+            out.append(
+                Observation(
+                    np.datetime64(row["time"].strip().rstrip("Z"), "m"),
+                    float(row["lon"]),
+                    float(row["lat"]),
+                    float(row["elev_ft"]),
+                    float(row["qnh"]),
+                    row.get("station", "") or "",
+                )
+            )
+        except (KeyError, ValueError) as exc:
+            raise BadRequest(f"observations CSV: bad row {row!r} ({exc})") from exc
+    return out
+
+
+def _parse_gazetteer(text: str) -> Gazetteer:
+    try:
+        locs = [
+            Location(r["name"].strip(), float(r["lat"]), float(r["lon"]))
+            for r in csv.DictReader(io.StringIO(text))
+        ]
+    except (KeyError, ValueError) as exc:
+        raise BadRequest(f"gazetteer CSV needs columns name,lat,lon ({exc})") from exc
+    return Gazetteer(locs)
+
+
+LIVE_OBS_CSV = sources.CACHE_DIR / "bom-obs.csv"
+
+
+def live_windows(now: np.datetime64 | None = None, count: int = 3) -> list[np.datetime64]:
+    """The current 3-hour window (starts 01, 04, 07 ... UTC) and the next ones."""
+    now = np.datetime64("now", "m") if now is None else np.datetime64(now, "m")
+    day = now.astype("datetime64[D]").astype("datetime64[m]")
+    start = day + np.timedelta64(60, "m")
+    while start > now:
+        start -= np.timedelta64(180, "m")
+    while start + np.timedelta64(180, "m") <= now:
+        start += np.timedelta64(180, "m")
+    return [start + np.timedelta64(180 * i, "m") for i in range(count)]
+
+
+def _parse_areas(doc) -> list[Area]:
+    try:
+        if isinstance(doc, str):
+            doc = json.loads(doc)
+        return [
+            Area(str(f["properties"]["id"]), shapely.make_valid(shape(f["geometry"])))
+            for f in doc["features"]
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BadRequest(f"areas GeoJSON needs features with an 'id' property ({exc})") from exc
+
+
+def _load_live(req: dict, fetch_field=None, fetch_obs=None):
+    """Open-model forecast for a live window plus locally cached BoM obs."""
+    fetch_field = fetch_field or sources.fetch_ecmwf_field
+    fetch_obs = fetch_obs or sources.fetch_bom_observations
+    areas = _parse_areas(req["areas_geojson"]) if req.get("areas_geojson") else synthetic.areas()
+    windows = live_windows()
+    window = np.datetime64(str(req["window"]).rstrip("Z"), "m") if req.get("window") else windows[0]
+    if window not in windows:
+        raise BadRequest("pick the current window or one of the next two")
+    end = window + np.timedelta64(3, "h")
+    try:
+        fld = fetch_field(sources.bbox_of(areas), window, end, res=float(req.get("res", 0.5)))
+    except BadRequest:
+        raise
+    except Exception as exc:  # noqa: BLE001 - network problems go back to the page
+        raise BadRequest(f"could not fetch the ECMWF forecast: {exc}") from exc
+    obs_note = None
+    if req.get("refresh_obs"):
+        states = req.get("states") or ["VIC", "NSW", "TAS", "SA"]
+        try:
+            added = sources.append_observations(LIVE_OBS_CSV, fetch_obs(states))
+            obs_note = f"Added {added} new BoM observations to the local cache."
+        except Exception as exc:  # noqa: BLE001
+            obs_note = f"Could not fetch BoM observations: {exc}"
+    obs = []
+    if LIVE_OBS_CSV.exists():
+        obs = _parse_obs(LIVE_OBS_CSV.read_text())
+    return fld, areas, obs, windows, window, obs_note
+
+
+def _load_inputs(req: dict):
+    """Field, areas and observations for a request."""
+    scenario = req.get("scenario")
+    if scenario:
+        if scenario not in synthetic.SCENARIOS:
+            raise BadRequest(f"unknown scenario {scenario!r}")
+        fld = synthetic.field(scenario)
+        return fld, synthetic.areas(), synthetic.observations(fld, seed=1), True
+
+    if not req.get("field_npz_b64") or not req.get("areas_geojson"):
+        raise BadRequest("pick a scenario, or upload a field (.npz) and areas (.geojson)")
+    try:
+        raw = base64.b64decode(req["field_npz_b64"], validate=True)
+    except ValueError as exc:
+        raise BadRequest("field upload is not valid base64") from exc
+    with tempfile.NamedTemporaryFile(suffix=".npz") as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        try:
+            fld = Field.load(tmp.name)
+        except Exception as exc:  # noqa: BLE001 - report any load problem to the page
+            raise BadRequest(f"could not read the field file: {exc}") from exc
+    areas = _parse_areas(req["areas_geojson"])
+    obs = _parse_obs(req["obs_csv"]) if req.get("obs_csv") else []
+    return fld, areas, obs, False
+
+
+def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
+    """Solve one request; the JSON the page renders."""
+    obs_note = None
+    if req.get("source") == "live":
+        fld, areas, obs, windows, window, obs_note = _load_live(req, fetch_field, fetch_obs)
+        synthetic_obs = False
+        source = "live"
+    else:
+        fld, areas, obs, synthetic_obs = _load_inputs(req)
+        source = "synthetic" if synthetic_obs else "upload"
+        windows = _available_windows(fld)
+        if not windows:
+            raise BadRequest(
+                "the field does not cover a full 3-hour window starting 01, 04, 07 ... UTC"
+            )
+        if req.get("window"):
+            window = np.datetime64(str(req["window"]).rstrip("Z"), "m")
+            if window not in windows:
+                raise BadRequest(f"window {req['window']} is not covered by the field")
+        else:
+            window = windows[0]
+    margin = float(req.get("margin", 0) or 0)
+    if not 0 <= margin < 5:
+        raise BadRequest("margin must be at least 0 and below 5 hPa")
+    gaz = _parse_gazetteer(req["gazetteer_csv"]) if req.get("gazetteer_csv") else None
+
+    sol = solve(fld, areas, window, tol=5 - margin)
+    geo = sol.to_geojson()
+    for feat in geo["features"]:
+        g = shape(feat["geometry"])
+        if not g.is_empty:
+            pt = g.representative_point()
+            feat["properties"]["label_at"] = [round(pt.x, 4), round(pt.y, 4)]
+    end = window + np.timedelta64(3, "h")
+    in_window = [o for o in obs if window <= o.time <= end]
+    report = verify(geo, in_window) if in_window else None
+
+    obs_points = []
+    if report is not None:
+        missed = {(m["station"], m["time"]) for m in report.misses}
+        covered = shapely.unary_union([shape(f["geometry"]) for f in geo["features"]]).buffer(1e-6)
+        for o in in_window:
+            if o.elev_ft >= 1000 or not covered.covers(shapely.Point(o.lon, o.lat)):
+                continue
+            obs_points.append(
+                {
+                    "station": o.station,
+                    "time": str(o.time) + "Z",
+                    "lon": o.lon,
+                    "lat": o.lat,
+                    "qnh": o.qnh,
+                    "hit": (o.station, str(o.time) + "Z") not in missed,
+                }
+            )
+
+    union = shapely.unary_union([a.polygon for a in areas])
+    minx, miny, maxx, maxy = union.bounds
+    pad = 0.5
+    bbox = (minx - pad, miny - pad, maxx + pad, maxy + pad)
+
+    return {
+        "window": str(window) + "Z",
+        "windows": [str(w) + "Z" for w in windows],
+        "messages": sol.messages(gazetteer=gaz, amendment=bool(req.get("amendment"))),
+        "ok": sol.ok,
+        "conflicts": sol.conflicts,
+        "notes": [
+            f"area {p.area_id} {p.period}: {w}" for p in sol.pieces for w in p.warnings
+        ],
+        "pieces": [
+            {
+                "area_id": p.area_id,
+                "period": p.period,
+                "start": str(p.start) + "Z",
+                "end": str(p.end) + "Z",
+                "values": [b.value for b in p.bands],
+                "max_error_hpa": round(p.max_error, 2),
+            }
+            for p in sol.pieces
+        ],
+        "solution": geo,
+        "areas": _areas_geojson(areas),
+        "isobars": _isobars(fld, window, end, bbox),
+        "bbox": bbox,
+        "verification": report.to_dict() if report else None,
+        "observations": obs_points,
+        "synthetic": synthetic_obs,
+        "source": source,
+        "obs_note": obs_note,
+        "attribution": (
+            [sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else []
+        ),
+        "tolerance_hpa": 5 - margin,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "areaqnh"
+
+    def log_message(self, fmt, *args):  # quieter than the default
+        if getattr(self.server, "verbose", False):
+            super().log_message(fmt, *args)
+
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict) -> None:
+        self._send(status, json.dumps(payload).encode(), "application/json")
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/api/scenarios":
+            self._json(HTTPStatus.OK, {"scenarios": list(synthetic.SCENARIOS)})
+            return
+        name = "index.html" if path in ("/", "") else path.lstrip("/")
+        if "/" in name or name.startswith("."):
+            self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+            return
+        target = STATIC / name
+        if not target.is_file():
+            self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+            return
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        self._send(HTTPStatus.OK, target.read_bytes(), ctype)
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path.split("?", 1)[0] != "/api/solve":
+            self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large or empty"})
+            return
+        try:
+            req = json.loads(self.rfile.read(length))
+            self._json(HTTPStatus.OK, run(req))
+        except BadRequest as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except json.JSONDecodeError:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "request is not JSON"})
+
+
+def serve(host: str = "127.0.0.1", port: int = 8000, verbose: bool = False) -> None:
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.verbose = verbose
+    print(f"Area QNH solver running at http://{host}:{port}  (Ctrl+C to stop)")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+__all__ = ["run", "serve", "Handler", "BadRequest"]

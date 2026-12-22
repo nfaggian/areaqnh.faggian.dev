@@ -41,8 +41,69 @@ Rules come from the BoM note
 ```bash
 pip install -e ".[dev]"
 pytest -q
+areaqnh serve                   # web page at http://127.0.0.1:8000
 areaqnh demo                    # synthetic scenarios -> examples/output/
 ```
+
+## Web page
+
+`areaqnh serve` runs a local page styled like faggian.dev/blog. Pick a
+synthetic scenario, the live forecast, or your own files, and it shows:
+
+- the bands on a map, shaded by value (lighter is lower QNH), with forecast
+  isobars and stations marked within or outside ±5 hPa
+- the BoM-style message, ready to copy
+- every piece with its worst error against the forecast
+- verification against observations: hit rate, bias, MAE, worst error,
+  by area, and each miss
+
+The server listens on 127.0.0.1 only. Map tiles come from CARTO and
+OpenStreetMap, so the base map needs internet; everything else is local.
+
+## Live data
+
+**Forecast: ECMWF IFS 0.25° open data** (CC BY 4.0, © ECMWF), downloaded
+directly from ECMWF with the `ecmwf-opendata` client. Only `msl`, `sp` and
+`2t` are fetched (by byte range), cropped to the areas inside the
+Australian domain (110–155°E, 9–45°S). BoM doesn't publish its own
+forecast pressure field openly: ACCESS model output is for paid
+Registered Users.
+
+- **Run choice:** the newest run that is at least 8 hours old and started
+  before the window. If it isn't published yet, the previous run is used.
+- **3-hourly steps:** the steps around the window (e.g. +6, +9, +12 h for
+  a 07/10 window from the 00Z run) are interpolated linearly to hourly
+  values. The ±5 hPa check then runs on every hour from the window's
+  start to its end. Linear interpolation can't show a sub-3-hour wiggle
+  between steps; a margin of 0.5–1 hPa covers that.
+- **QNH:** computed from the model's surface pressure and terrain height
+  with the ICAO standard atmosphere. The open data has no orography, so the
+  terrain height is recovered from surface pressure, MSLP and 2 m
+  temperature (hypsometric equation).
+- **Mirrors:** `--mirror aws|azure|google` uses ECMWF's cloud mirrors.
+
+**Observations: BoM station QNH** from the anonymous FTP service
+(`ftp://ftp.bom.gov.au/anon/gen/fwo/IDx60920.xml`, one file per state,
+updated every 10 minutes; Bureau of Meteorology, © Commonwealth of
+Australia). The anonymous FTP terms allow personal, non-commercial use and
+no supplying to others, so observations are cached only on your machine
+(`~/.cache/areaqnh/bom-obs.csv`) and never committed or published. The
+files hold the latest observation only, so fetch every 10 minutes or so
+during a window to build up a verification set.
+
+```bash
+areaqnh fetch-field --areas areas.geojson --window 2026-12-22T10:00Z --out field.npz
+areaqnh fetch-obs --states VIC,NSW,TAS,SA
+areaqnh solve --field field.npz --areas areas.geojson --window 2026-12-22T10:00Z --geojson sol.geojson
+areaqnh verify --solution sol.geojson --obs ~/.cache/areaqnh/bom-obs.csv
+```
+
+`fetch-field --provider open-meteo` uses Open-Meteo's ECMWF IFS 9 km hourly
+data instead (CC BY 4.0, free for non-commercial use, 10,000 calls a day).
+
+Scraping bom.gov.au pages, including the station JSON and the issued Area
+QNH page, is ruled out by BoM's copyright terms and robots.txt, so the
+issued product isn't pulled for comparison.
 
 Solve your own field:
 
@@ -104,5 +165,7 @@ error, which is what the margin is for.
   examples but isn't the only legal split.
 - A band boundary with several separate contour pieces is described by the
   longest one (flagged as a note).
-- Needs real PCA area polygons, a PCA gazetteer, and a reader for a real
-  model (e.g. ACCESS) to run on live data.
+- Needs real PCA area polygons and a PCA gazetteer. Live runs use the
+  synthetic areas S1–S4 unless you load your own.
+- The live feeds couldn't be reached from the environment this was built
+  in, so they are tested against sample files, not live downloads.

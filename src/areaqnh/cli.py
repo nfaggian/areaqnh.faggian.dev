@@ -85,6 +85,44 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    from .web import serve
+
+    serve(args.host, args.port, verbose=args.verbose)
+    return 0
+
+
+def cmd_fetch_field(args) -> int:
+    from . import sources
+
+    if args.bbox:
+        bbox = tuple(float(v) for v in args.bbox.split(","))
+    else:
+        bbox = sources.bbox_of(load_areas(args.areas))
+    start = np.datetime64(args.window.rstrip("Z"), "m")
+    end = start + np.timedelta64(3, "h")
+    if args.provider == "open-meteo":
+        fld = sources.fetch_open_meteo_field(bbox, start, end, res=args.res)
+        credit = sources.OPEN_METEO_ATTRIBUTION
+    else:
+        fld = sources.fetch_ecmwf_field(bbox, start, end, source=args.mirror)
+        credit = sources.ECMWF_ATTRIBUTION
+    fld.save(args.out)
+    print(f"wrote {args.out}: {fld.lat.size} x {fld.lon.size} grid, {fld.times.size} hours")
+    print(credit)
+    return 0
+
+
+def cmd_fetch_obs(args) -> int:
+    from . import sources
+
+    obs = sources.fetch_bom_observations(args.states.split(","))
+    added = sources.append_observations(args.out, obs)
+    print(f"{len(obs)} stations reported QNH; {added} new rows in {args.out}")
+    print(sources.BOM_ATTRIBUTION)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="areaqnh", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -114,6 +152,29 @@ def main(argv=None) -> int:
     d.add_argument("--margin", type=float, default=0.0, help="as for solve")
     d.add_argument("scenarios", nargs="*", help=f"any of {', '.join(synthetic.SCENARIOS)} (default: all)")
     d.set_defaults(func=cmd_demo)
+
+    w = sub.add_parser("serve", help="run the local web page")
+    w.add_argument("--host", default="127.0.0.1")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--verbose", action="store_true")
+    w.set_defaults(func=cmd_serve)
+
+    ff = sub.add_parser("fetch-field", help="ECMWF IFS forecast QNH (Australian domain)")
+    ff.add_argument("--provider", choices=["ecmwf", "open-meteo"], default="ecmwf",
+                    help="ECMWF open data 0.25° 3-hourly (default) or Open-Meteo 9 km hourly")
+    ff.add_argument("--mirror", default="ecmwf", help="ecmwf-opendata source: ecmwf, aws, azure, google")
+    ff.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T10:00Z")
+    g = ff.add_mutually_exclusive_group(required=True)
+    g.add_argument("--areas", help="GeoJSON areas; the grid covers them, clipped to Australia")
+    g.add_argument("--bbox", help="west,south,east,north")
+    ff.add_argument("--res", type=float, default=0.5, help="Open-Meteo grid spacing in degrees (default 0.5)")
+    ff.add_argument("--out", required=True, help=".npz to write")
+    ff.set_defaults(func=cmd_fetch_field)
+
+    fo = sub.add_parser("fetch-obs", help="latest BoM station QNH (anonymous FTP, personal use)")
+    fo.add_argument("--states", default="VIC,NSW,TAS,SA", help="comma-separated, e.g. VIC,NSW")
+    fo.add_argument("--out", default=str(Path.home() / ".cache" / "areaqnh" / "bom-obs.csv"))
+    fo.set_defaults(func=cmd_fetch_obs)
 
     args = ap.parse_args(argv)
     return args.func(args)
