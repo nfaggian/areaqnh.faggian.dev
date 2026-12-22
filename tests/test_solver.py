@@ -126,7 +126,8 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     gaz = zones.load_points()
     fld = synthetic.field("front")
     window = np.datetime64("2026-12-22T01:00")
-    sol = solve(fld, synthetic.areas(), window, points=gaz)
+    # Weigh only line complexity, so named points win wherever they fit.
+    sol = solve(fld, synthetic.areas(), window, points=gaz, weights="mae=0,bias=0,worst=0")
     assert sol.ok
     text = sol.messages(gazetteer=gaz)
     snapped = [p for p in sol.pieces if p.line_labels]
@@ -135,7 +136,8 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     for p in snapped:
         for labels in p.line_labels:
             # A corner is a named point, or a coordinate where none fitted.
-            assert all(lbl in names or re.fullmatch(r"\d{4}S\d{5}E", lbl) for lbl in labels)
+            # (whole degrees drop the minutes, e.g. 27S131E).
+            assert all(lbl in names or re.fullmatch(r"\d{2}(\d{2})?S\d{3}(\d{2})?E", lbl) for lbl in labels)
             assert all(lbl in text for lbl in labels)
     used = [lbl for p in snapped for labels in p.line_labels for lbl in labels]
     assert sum(lbl in names for lbl in used) > len(used) / 2

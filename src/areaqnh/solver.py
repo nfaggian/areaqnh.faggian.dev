@@ -18,11 +18,14 @@ from .bands import (
     MAX_NEIGHBOUR_DIFF_HPA,
     TOLERANCE_HPA,
     Band,
+    banding_options,
+    best_value,
     feasible_interval,
     preferred_value,
     solve_bands,
 )
-from .geometry import band_polygons, boundary_line, cell_mask
+from .geometry import band_polygons, boundary_line, cell_mask, describe_line
+from .scoring import Complexity, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
@@ -224,38 +227,70 @@ def solve_area(
     bin_width: float = 0.1,
     tighten: float = 0,
     points=None,
+    weights: SplitWeights | None = None,
 ) -> list[Piece]:
-    """Best pieces for one area: no time split if possible, then fewest bands.
+    """Simplest, lowest-error valid pieces for one area.
 
-    With ``points`` (a :class:`~areaqnh.geometry.Gazetteer`), split lines
-    are re-drawn through named points where the tolerance still holds.
+    Every candidate (time partition, band count per period, split-line
+    shape) meets the tolerance and the neighbour limit between its bands;
+    :mod:`areaqnh.scoring` picks among them. With ``points`` (a
+    :class:`~areaqnh.geometry.Gazetteer`), split lines are re-drawn through
+    named points where the tolerance still holds.
     """
+    w = SplitWeights.parse(weights)
     mask = cell_mask(area.polygon, fld.lon, fld.lat) & (fld.elev_ft < low_level_ft)
     if not mask.any():
         return [
             Piece(area.id, start, end, [], [], ["no low-level grid points in this area"])
         ]
+    xx, yy = np.meshgrid(fld.lon, fld.lat)
+    cells_x, cells_y = xx[mask], yy[mask]
+    cell = _cell_size(fld)
 
-    best = None
-    best_key = None
-    best_periods = None
+    options: dict[tuple, list | None] = {}
+
+    def period_options(s, e):
+        """Bandings for one period, cheapest estimate first."""
+        if (s, e) not in options:
+            idx = fld.period_slice(s, e)
+            q = fld.qnh[idx]
+            hi_grid, lo_grid = q.max(axis=0), q.min(axis=0)
+            samples = q[:, mask].T
+            opts = banding_options(
+                hi_grid[mask], lo_grid[mask], samples, tol - tighten, max_diff, bin_width,
+                extra=w.max_extra_bands, worst_weight=w.value_worst,
+            )
+            if not opts:
+                options[(s, e)] = None
+            else:
+                mid = (hi_grid + lo_grid) / 2
+                found = []
+                for k, banding in opts.items():
+                    bands = banding.bands
+                    if tighten:
+                        bands = [_widen(b, tol) for b in bands]
+                        bands = [_prefer(b, samples, mid[mask], w) for b in bands]
+                    est = w.band * (k - 1) + w.mae * banding.mae
+                    found.append((est, _PeriodResult(s, e, bands, mid), samples))
+                found.sort(key=lambda t: t[0])
+                options[(s, e)] = found
+        return options[(s, e)]
+
+    # Quick estimates (bands and banding error, no geometry) for every
+    # time partition; only the promising ones are drawn and scored in full.
+    # BoM rule: no split at all when one value meets the tolerance for the window.
+    whole = period_options(start, end)
+    one_value = whole is not None and any(len(r.bands) == 1 for _, r, _ in whole)
+    estimates = []
     for partition in time_partitions(start, end):
-        if best_periods is not None and len(partition) > best_periods:
+        if one_value and len(partition) > 1:
             break
-        results = []
-        for s, e in partition:
-            r = _solve_period(fld, mask, s, e, tol, max_diff, bin_width, tighten)
-            if r is None:
-                break
-            results.append(r)
-        else:
-            n_pieces = sum(len(r.bands) for r in results)
-            err = max(b.error() for r in results for b in r.bands)
-            key = (n_pieces, err)
-            if best_key is None or key < best_key:
-                best, best_key, best_periods = results, key, len(partition)
-
-    if best is None:
+        per = [period_options(s, e) for s, e in partition]
+        if any(p is None for p in per):
+            continue
+        est = w.period * (len(partition) - 1) + sum(p[0][0] for p in per)
+        estimates.append((est, len(partition), partition))
+    if not estimates:
         return [
             Piece(
                 area.id,
@@ -266,53 +301,115 @@ def solve_area(
                 ["no feasible forecast even with hourly time splits"],
             )
         ]
+    estimates.sort(key=lambda t: (t[0], t[1]))
+    floor_est = estimates[0][0]
 
-    pieces = []
-    for r in best:
-        thresholds = [
-            (lo_band.m_max + hi_band.m_min) / 2
-            for lo_band, hi_band in zip(r.bands[:-1], r.bands[1:])
-        ]
-        polys = band_polygons(fld.lon, fld.lat, r.mid, thresholds, area.polygon)
-        lines, warnings = [], []
-        for t in thresholds:
-            line, n = boundary_line(fld.lon, fld.lat, r.mid, t, area.polygon)
-            lines.append(line)
-            if n > 1:
-                warnings.append(f"the {t:.1f} hPa boundary has {n} pieces; described by the longest")
-            if line is None:
-                warnings.append(f"no boundary line found at {t:.1f} hPa")
-        bands, labels = r.bands, None
-        if len(r.bands) > 1:
-            snapped = _snap(fld, area, mask, r, polys, lines, points, tol, max_diff)
-            if snapped is not None:
-                bands, polys, lines, labels = snapped.bands, snapped.polygons, snapped.lines, snapped.labels
-                warnings = [w for w in warnings if "pieces" not in w]
-            else:
-                warnings.append("split lines kept as isobars: no simplified line met the tolerance")
-        issued = [IssuedBand(b.value, b, poly) for b, poly in zip(bands, polys)]
-        pieces.append(Piece(area.id, r.start, r.end, issued, lines, warnings, labels))
-    return pieces
+    drawn: dict[tuple, list] = {}
+
+    def period_candidates(s, e):
+        if (s, e) not in drawn:
+            opts = period_options(s, e)
+            best_est = opts[0][0]
+            cands = []
+            for est, r, samples in opts:
+                if est > best_est + w.slack and cands:
+                    continue
+                cands += _draw(fld, area, mask, cells_x, cells_y, cell, r, samples, points, tol, max_diff, w)
+            cands.sort(key=lambda c: c[0].total(w))
+            drawn[(s, e)] = cands
+        return drawn[(s, e)]
+
+    best, best_score = None, None
+    for est, _, partition in estimates:
+        if best is not None and est > floor_est + w.slack:
+            break
+        chosen = [period_candidates(s, e)[0] for s, e in partition]
+        score = Score()
+        for sc, _ in chosen:
+            score = score + sc
+        total = score.total(w)
+        if best_score is None or total < best_score - 1e-9:
+            best, best_score = [piece for _, piece in chosen], total
+    return [dataclasses.replace(p, area_id=area.id) for p in best]
 
 
-def _snap(fld: Field, area: Area, mask, r: "_PeriodResult", polys, lines, points, tol, max_diff):
-    """Snapped split lines for a piece: largest radius that keeps the tolerance."""
-    from .snapping import SNAP_RADII_KM, snap_piece
+def _cell_size(fld: Field) -> float:
+    return float(max(np.abs(np.diff(fld.lon)).min(), np.abs(np.diff(fld.lat)).min()))
 
-    idx = fld.period_slice(r.start, r.end)
-    q = fld.qnh[idx]
-    hi, lo = q.max(axis=0)[mask], q.min(axis=0)[mask]
-    xx, yy = np.meshgrid(fld.lon, fld.lat)
-    cell = float(max(np.abs(np.diff(fld.lon)).min(), np.abs(np.diff(fld.lat)).min()))
+
+def _prefer(band: Band, samples: np.ndarray, cell_mid: np.ndarray, w: SplitWeights) -> Band:
+    """``band`` with its preferred value re-picked by mean error."""
+    sel = (cell_mid >= band.m_min - 1e-9) & (cell_mid <= band.m_max + 1e-9)
+    if not sel.any():
+        return band
+    pref = best_value(samples[sel], band.hi, band.lo, band.lower, band.upper, w.value_worst)
+    return dataclasses.replace(band, preferred=pref)
+
+
+def _draw(fld, area, mask, cells_x, cells_y, cell, r, samples, points, tol, max_diff, w):
+    """Every valid drawing of one banding, as ``(Score, Piece)`` pairs."""
+    cell_mid = r.mid[mask]
+    if len(r.bands) == 1:
+        piece = Piece(area.id, r.start, r.end, [IssuedBand(r.bands[0].value, r.bands[0], area.polygon)], [])
+        errs = piece_errors([r.bands[0].preferred], np.zeros(cell_mid.size, dtype=int), samples)
+        return [(Score([Complexity(1)], errs), piece)]
+
+    thresholds = [
+        (lo_band.m_max + hi_band.m_min) / 2 for lo_band, hi_band in zip(r.bands[:-1], r.bands[1:])
+    ]
+    polys = band_polygons(fld.lon, fld.lat, r.mid, thresholds, area.polygon)
+    lines, warnings = [], []
+    for t in thresholds:
+        line, n = boundary_line(fld.lon, fld.lat, r.mid, t, area.polygon)
+        lines.append(line)
+        if n > 1:
+            warnings.append(f"the {t:.1f} hPa boundary has {n} pieces; described by the longest")
+        if line is None:
+            warnings.append(f"no boundary line found at {t:.1f} hPa")
+    min_part = 0.25 * cell * cell
+    out = []
+    for snapped in _snap_options(area, cell, cells_x, cells_y, r, samples, polys, lines, points, tol, max_diff, w):
+        corners, unnamed = line_complexity(snapped.labels)
+        cx = Complexity(len(snapped.bands), corners, unnamed, extra_parts(snapped.polygons, min_part))
+        errs = piece_errors([b.preferred for b in snapped.bands], snapped.cell_band, samples)
+        issued = [IssuedBand(b.value, b, poly) for b, poly in zip(snapped.bands, snapped.polygons)]
+        notes = [x for x in warnings if "pieces" not in x]
+        piece = Piece(area.id, r.start, r.end, issued, snapped.lines, notes, snapped.labels)
+        out.append((Score([cx], errs), piece))
+    if out:
+        return out
+    # Isobars as drawn: only when no simplified line meets the tolerance.
+    labels = [describe_line(x, points).split("/") if x is not None else [] for x in lines]
+    corners, unnamed = line_complexity(labels)
+    cx = Complexity(len(r.bands), corners, unnamed, extra_parts(polys, min_part))
+    cell_band = np.searchsorted(np.asarray(thresholds), cell_mid)
+    errs = piece_errors([b.preferred for b in r.bands], cell_band, samples)
+    issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
+    warnings = warnings + ["split lines kept as isobars: no simplified line met the tolerance"]
+    return [(Score([cx], errs), Piece(area.id, r.start, r.end, issued, lines, warnings))]
+
+
+def _snap_options(area, cell, cells_x, cells_y, r, samples, polys, lines, points, tol, max_diff, w):
+    """Snapped split lines for a piece at every radius and line shape that keep the tolerance."""
+    from .snapping import SNAP_RADII_KM, SNAP_SHAPES, snap_piece
+
+    hi, lo = samples.max(axis=1), samples.min(axis=1)
     radii = SNAP_RADII_KM if points is not None else (0.0,)
-    for radius in radii:
-        out = snap_piece(
-            area.polygon, cell, xx[mask], yy[mask], hi, lo, polys, lines,
-            points, radius, tol, max_diff,
-        )
-        if out is not None:
-            return out
-    return None
+    out, seen = [], set()
+    for simplify_deg, max_points in SNAP_SHAPES:
+        for radius in radii:
+            snapped = snap_piece(
+                area.polygon, cell, cells_x, cells_y, hi, lo, polys, lines,
+                points, radius, tol, max_diff, samples, simplify_deg, max_points, w.value_worst,
+            )
+            if snapped is None:
+                continue
+            key = tuple(tuple(names) for names in snapped.labels)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(snapped)
+    return out
 
 
 def _overlaps(a: Piece, b: Piece) -> bool:
@@ -375,6 +472,7 @@ def solve(
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
     points=None,
+    weights: SplitWeights | str | dict | None = None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -384,6 +482,7 @@ def solve(
     which gives its bands more room, and the reconciliation is retried.
     """
     start, end = window_for(window_start, hours)
+    weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
     by_id = {a.id: a for a in areas}
     cache: dict[tuple[str, float], list[Piece]] = {}
@@ -393,7 +492,7 @@ def solve(
         if key not in cache:
             cache[key] = solve_area(
                 fld, by_id[aid], start, end, tol, max_diff, low_level_ft, bin_width, tighten[aid],
-                points,
+                points, weights,
             )
         return [dataclasses.replace(p, bands=[dataclasses.replace(b) for b in p.bands]) for p in cache[key]]
 

@@ -74,21 +74,68 @@ Choose bands `B_1..B_k` and values `v_1..v_k` such that
 2. neighbouring bands differ by at most 5 hPa, `|v_{j+1} - v_j| <= 5`
    (we apply the neighbour rule inside an area too, as the BoM examples do),
 
-and minimise, lexicographically,
+and, among the bandings with the fewest bands (the BoM rule: split only
+when one value can't meet the tolerance), pick the one with the least
+total mean absolute error, where a cell's error at value `v` is the mean
+of `|q_t - v|` over the period's time steps. This is solved exactly by
+dynamic programming over (number of bands, sorted position, issued value),
+using prefix sums of each bin's error at each value. Cells are pre-binned
+on `m` at 0.1 hPa so the cost stays small for large grids.
 
-1. `k`, the number of subdivisions, then
-2. the worst-case error `max_j max_{i in B_j} max(hi_i - v_j, v_j - lo_i)`.
-
-This is solved exactly by dynamic programming over (sorted position,
-issued value). Cells are pre-binned on `m` at 0.1 hPa so the cost stays
-small for large grids.
+Each band's preferred value is the one in its accepted range with the
+least mean absolute error plus `value_worst` x its worst-case error
+(default 0.25), so it sits near the median of its points but keeps some
+room for forecast error. The old rule, the value with the smallest
+worst-case error, is `value_worst` set high.
 
 ## Time subdivision
 
-If the full window is infeasible, try splitting it on whole hours
-(`01/04` -> `01/02 + 02/04`, `01/03 + 03/04`, `01/02 + 02/03 + 03/04`) and
-solve each part. Preference order: fewest message pieces (periods x bands),
-then fewest periods, then smallest worst-case error.
+The window may also be split on whole hours (`01/04` -> `01/02 + 02/04`,
+`01/03 + 03/04`, `01/02 + 02/03 + 03/04`) when one period can't meet the
+tolerance, or when splitting it scores better (below).
+
+## Choosing among valid splits
+
+Every candidate (time partition, banding of each period, shape of each
+split line) meets the ±5 hPa rule at every low-level point and keeps
+neighbouring bands within 5 hPa. The solver issues the candidate with the
+lowest score (`areaqnh.scoring`):
+
+    score = period  x (time periods - 1)
+          + band    x (bands - 1, summed over periods)
+          + corner  x (corners in the split lines)
+          + unnamed x (corners written as coordinates, not named points)
+          + part    x (extra separate pieces of a band)
+          + mae     x (mean absolute error, hPa)
+          + bias    x |mean error| (hPa)
+          + worst   x (worst error, hPa)
+
+| Weight | Default | Meaning |
+| --- | --- | --- |
+| `period` | 1.5 | an extra time period repeats every band in another message block |
+| `band` | 1.0 | an extra band (message piece) |
+| `corner` | 0.1 | a corner of a split line |
+| `unnamed` | 0.25 | extra for a corner written as a coordinate |
+| `part` | 0.5 | a band that falls in separate pieces |
+| `mae` | 1.0 | per hPa of mean absolute error over the area's low points and hours |
+| `bias` | 0.5 | per hPa of mean error |
+| `worst` | 0.05 | per hPa of worst error |
+| `value_worst` | 0.25 | when picking each band's value (see above) |
+| `max_extra_bands` | 0 | bands beyond the fewest to consider per period |
+
+So complexity is counted in bands and error in hPa: by default the solver
+keeps the fewest bands, takes a time split only when it saves about 1.5
+bands' worth of message, and among equally simple splittings takes the one
+with the least error. A split line is re-drawn through named points
+(aerodromes, navaids) with up to three corners, four or five, at snap
+radii from 75 km down to none; a named point beats a coordinate unless it
+costs more than 0.15 hPa of mean error. Setting `max_extra_bands=1` lets
+an extra band in when it cuts the area's mean error by more than its cost
+(`band` plus its line).
+
+Weights are set with `--weights 'mae=2,unnamed=0.5'` on `areaqnh solve`
+and `areaqnh demo`, `split_weights` in a web request, or
+`solve(..., weights=SplitWeights(...))`.
 
 ## Neighbouring areas
 
