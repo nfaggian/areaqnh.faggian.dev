@@ -62,21 +62,39 @@ def band_polygons(
     for lower, upper in zip(edges[:-1], edges[1:]):
         points, offsets = gen.filled(lower, upper)
         region = _polygons_from_filled(points, offsets)
-        out.append(shapely.make_valid(region.intersection(area)))
+        out.append(polygonal(shapely.make_valid(region.intersection(area))))
     return out
 
 
-def boundary_line(
+def polygonal(geom: BaseGeometry) -> BaseGeometry:
+    """The polygon parts of ``geom`` (drops stray points and lines)."""
+    if geom.is_empty:
+        return Polygon()
+    if geom.geom_type in ("Polygon", "MultiPolygon"):
+        return geom
+    parts = [g for g in getattr(geom, "geoms", []) if g.geom_type in ("Polygon", "MultiPolygon")]
+    return shapely.unary_union(parts) if parts else Polygon()
+
+
+def faces(geom: BaseGeometry, min_area: float = 1e-9) -> list[Polygon]:
+    """Separate connected parts of a (multi)polygon, largest first."""
+    geom = polygonal(geom)
+    parts = list(geom.geoms) if geom.geom_type == "MultiPolygon" else [geom]
+    parts = [g for g in parts if g.area > min_area]
+    return sorted(parts, key=lambda g: -g.area)
+
+
+def boundary_lines(
     lon: np.ndarray,
     lat: np.ndarray,
     mid: np.ndarray,
     threshold: float,
     area: BaseGeometry,
-) -> tuple[LineString | None, int]:
-    """Longest piece of the ``threshold`` contour inside ``area``.
+) -> list[LineString]:
+    """Every piece of the ``threshold`` contour inside ``area``, longest first.
 
-    Returns the line and the number of separate pieces found, so callers can
-    warn when a boundary is not a single line.
+    A contour can cross an area several times (a trough) or close on itself
+    (around a high or low), so there may be more than one piece.
     """
     gen = contour_generator(x=lon, y=lat, z=mid, line_type=LineType.Separate)
     pieces: list[LineString] = []
@@ -91,9 +109,54 @@ def boundary_line(
         elif hasattr(clipped, "geoms"):
             pieces.extend(g for g in clipped.geoms if isinstance(g, LineString))
     pieces = [p for p in pieces if p.length > 0]
+    if len(pieces) > 1:
+        # Clipping can cut one isobar where it grazes the area boundary.
+        merged = shapely.line_merge(MultiLineString(pieces))
+        pieces = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+    return sorted(pieces, key=lambda p: -p.length)
+
+
+def boundary_line(
+    lon: np.ndarray,
+    lat: np.ndarray,
+    mid: np.ndarray,
+    threshold: float,
+    area: BaseGeometry,
+) -> tuple[LineString | None, int]:
+    """Longest piece of the ``threshold`` contour inside ``area``.
+
+    Returns the line and the number of separate pieces found. Prefer
+    :func:`boundary_lines`: a message built from the longest piece alone
+    leaves the other pieces of the band on the wrong side.
+    """
+    pieces = boundary_lines(lon, lat, mid, threshold, area)
     if not pieces:
         return None, 0
-    return max(pieces, key=lambda p: p.length), len(pieces)
+    return pieces[0], len(pieces)
+
+
+def refine_axis(a: np.ndarray, factor: int) -> np.ndarray:
+    """Grid axis with ``factor`` steps for every original step."""
+    n = a.size
+    return np.interp(np.arange((n - 1) * factor + 1) / factor, np.arange(n), a)
+
+
+def refine(arr: np.ndarray, factor: int) -> np.ndarray:
+    """Bilinear supersample of a ``(lat, lon)`` grid, nodes kept in place."""
+    ny, nx = arr.shape
+    if ny < 2 or nx < 2:
+        raise ValueError("refine needs at least a 2 x 2 grid")
+    yi = np.arange((ny - 1) * factor + 1) / factor
+    xi = np.arange((nx - 1) * factor + 1) / factor
+    y0 = np.minimum(yi.astype(int), ny - 2)
+    x0 = np.minimum(xi.astype(int), nx - 2)
+    wy = (yi - y0)[:, None]
+    wx = (xi - x0)[None, :]
+    a = arr[y0]
+    b = arr[y0 + 1]
+    top = a[:, x0] * (1 - wx) + a[:, x0 + 1] * wx
+    bot = b[:, x0] * (1 - wx) + b[:, x0 + 1] * wx
+    return top * (1 - wy) + bot * wy
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

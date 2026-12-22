@@ -45,9 +45,17 @@ REST 997
   elevation `elev[y, x]` in feet AMSL.
 * **Window** start hour (UTC), default 3-hour length.
 
-Only grid cells below 1,000 ft count (the "low-level points"). A cell
-counts for an area when its centre lies inside the area buffered by half a
-grid cell, which covers points on the boundary.
+Only points below 1,000 ft count (the "low-level points"). The rule is
+about every point, not only grid nodes, so the field is treated as bilinear
+between nodes and sampled 4 times finer than the grid in each direction
+(`solver.REFINE`). At a sample point, the highest value over the period is
+the bilinear value of the nodes' highest values, and likewise the lowest
+and the elevation. The bilinear value of the nodes' maxima is never below
+the maximum over time of the bilinear field (the reverse for minima), so
+the sampled range can only be wider than the true one: errors measured this
+way are safe upper bounds. A sample point counts for an area when it lies
+inside the area buffered by half a grid cell, which covers points on the
+boundary. "Cell" below means one of these sample points.
 
 ## Per-cell feasible interval
 
@@ -66,7 +74,8 @@ and the period must be split in time.
 Subdivisions follow isobars, like the BoM examples. Sort cells by their
 mid-period value `m_i = (hi_i + lo_i) / 2` and cut the sorted list into
 contiguous **bands**. Band boundaries are therefore contours of the `m`
-field, which is how a forecaster would draw them.
+field, which is how a forecaster would draw them. Which contour is decided
+only once the values are final (see "Final boundaries").
 
 Choose bands `B_1..B_k` and values `v_1..v_k` such that
 
@@ -85,10 +94,14 @@ small for large grids.
 
 ## Time subdivision
 
-If the full window is infeasible, try splitting it on whole hours
-(`01/04` -> `01/02 + 02/04`, `01/03 + 03/04`, `01/02 + 02/03 + 03/04`) and
-solve each part. Preference order: fewest message pieces (periods x bands),
-then fewest periods, then smallest worst-case error.
+The window can be split on whole hours (`01/04` -> `01/02 + 02/04`,
+`01/03 + 03/04`, `01/02 + 02/03 + 03/04`), each part solved on its own.
+All four splits of a 3-hour window are compared. Preference order: fewest
+message pieces (the number of bands summed over the periods), then fewest
+periods, then smallest worst-case error. A split into `n` periods has at
+least `n` pieces, so a split is skipped only when that bound already rules
+it out. Three single-value hours therefore beat one hour plus a two-hour
+period that needs three bands.
 
 ## Neighbouring areas
 
@@ -99,8 +112,54 @@ difference constraints: interval propagation reaches a fixpoint that is
 non-empty exactly when a joint assignment exists. Values are then fixed
 one band at a time, each as close as possible to its own error-minimising
 value, re-propagating after each choice. If propagation empties an
-interval, the solver reports the conflict rather than issuing a
-non-compliant forecast.
+interval, the clashing area is re-banded to a tolerance 1 hPa stricter
+(narrower bands, each accepting more values under the real tolerance) and
+the step is retried, up to 4 hPa stricter. A stricter level is never used
+when it would leave any period of that area with no banding (a fast-changing
+area whose range over an hour exceeds twice the stricter tolerance): the
+area keeps its last workable level and another area at the clash is tried.
+When nothing more can be tightened the solver reports the neighbour
+conflict rather than issuing a non-compliant forecast, and the areas keep
+their forecasts.
+
+## Final boundaries
+
+The error of a value `v` at a point is
+
+    err(v) = max(hi - v, v - lo) = |v - m| + (hi - lo) / 2,   m = (hi + lo) / 2
+
+so of two values the one nearer `m` is never the worse one. Once the
+neighbour step has fixed the values, each piece is redrawn from them:
+
+* the distinct values are taken in increasing order (bands that ended with
+  the same value merge; if the neighbour step left values out of order,
+  the order is restored here);
+* the boundary between consecutive values `a < b` is where
+  `err(a) = err(b)`, which is the contour of `m` at `(a + b) / 2`, drawn on
+  the refined grid;
+* a value with no region inside the area is dropped.
+
+Every point then carries the issued value with the smallest error at that
+point. The banding guaranteed each cell a value it accepts, and the redraw
+can only swap it for a better one, so the accuracy rule still holds at
+every cell. Consecutive values stay within 5 hPa (they come from a chain
+of bands each within 5 hPa of the next).
+
+Two checks run on the final geometry:
+
+1. **Neighbour rule.** Redrawing can make bands touch across an area
+   boundary that did not touch before. Touching issued bands more than
+   5 hPa apart are linked as an extra constraint between the bands they
+   came from and the values are reconciled again; if no new link can be
+   added the clash is reported as a conflict.
+2. **Accuracy between grid nodes.** For every issued polygon, the worst
+   `err` over the low-level sample points inside it is computed and
+   reported (`max_error_hpa` in the GeoJSON, `IssuedBand.max_error`). A
+   value above the tolerance is a conflict.
+
+Limits: the field between nodes is assumed bilinear, and the sample points
+are 4 per grid step, so a point between samples can exceed the reported
+worst error by a small amount (second order in the sample spacing).
 
 ## Message output
 
@@ -116,6 +175,34 @@ locations from an optional gazetteer (ICAO codes, PCA waypoints). `SIDE`
 is the compass direction from the line to the band. `AMD` is prefixed for
 amendments.
 
+A band is not always one region. A trough leaves the higher band on both
+sides, and closed isobars cut islands out of a band. A boundary can
+likewise be several separate lines. The text is built region by region so
+that it never puts part of a band under another band's value:
+
+* `REST` goes to the end band (lowest or highest value) with the larger
+  area;
+* every other band is written one clause per separate region, each with
+  that band's value, listing every boundary line that bounds the region:
+  - one open line: `<SIDE> OF <line> <v>`,
+  - one closed line: `WITHIN <line> <v>` (or `OUTSIDE <line> <v>`),
+  - two or more lines: `BETWEEN <line> AND <line> [AND <line> ...] <v>`.
+
+So a band in two parts appears twice (`SE OF a 1007, NW OF b 1007, REST
+1004`), and a trough band is `BETWEEN a AND b 1003, REST 1007`. Because
+each region is bounded exactly by the lines named, the text and the
+GeoJSON polygons describe the same split.
+
+One case cannot be written: a region with no boundary line inside the
+area (a detached part of the area lying wholly in one band). The text
+leaves it under `REST`. The solver then checks the `REST` value at the
+low-level sample points of that region: within tolerance it adds a warning
+(the map and the text differ there), otherwise a conflict.
+
+Not checked: the lines are simplified to a few points and may be snapped
+to named locations, so the written line can sit some kilometres from the
+contour.
+
 ## Verification
 
 Given an issued solution (band polygons and values) and observed station
@@ -123,6 +210,31 @@ QNH (`lon, lat, elev_ft, time, qnh`), score each low-level observation
 against the piece that covers it: error, absolute error, and whether it is
 within ±5 hPa. Reports overall and per-area hit rate, bias, MAE and worst
 error. Also checks the issued values themselves for the neighbour rule.
+A station with no known height (`elev_ft` empty or `nan`) cannot be called
+low-level: it is not scored and is counted as `no_height_obs`.
+
+## Model terrain and QNH (ECMWF open data)
+
+QNH is computed from the model's surface pressure and terrain height with
+the ICAO standard atmosphere. The open data has no orography field, so the
+height `z` is recovered from surface pressure `sp` and mean sea level
+pressure `msl` by inverting ECMWF's own reduction (IFS documentation,
+after Trenberth et al. 1993). With `T*` the surface temperature,
+`gamma = 0.0065 K/m` and `T0 = T* + gamma z`:
+
+* if `T* < 255`: `T* = (T* + 255) / 2`;
+* if `T0 > 290.5`: when `T* > 290.5`, `gamma = 0` and
+  `T* = (290.5 + T*) / 2`; otherwise `gamma = (290.5 - T*) / z`;
+* `x = gamma z / T*`, `msl = sp exp(g z / (R T*) (1 - x/2 + x^2/3))`.
+
+The right-hand side increases with `z`, so `z` is found by bisection at
+every grid point. A plain standard-lapse hypsometric inversion ignores the
+290.5 K cap and overestimates `z` in hot weather (about 11 m at 300 m and
+310 K, which is about 1.3 hPa of QNH).
+
+Assumption: the 2 m temperature is used for `T*`. ECMWF takes `T*` from the
+lowest model level, which the open data does not carry, so a residual
+error remains where the two differ (about 0.35% of the height per kelvin).
 
 ## Defaults and assumptions
 
@@ -135,4 +247,5 @@ error. Also checks the issued values themselves for the neighbour rule.
   not openly licensed and are not included.
 * When the neighbour rule can't be met, the clashing area is re-banded with
   a stricter tolerance (narrower bands, wider accepted ranges) before a
-  conflict is reported.
+  conflict is reported, but never to a level that leaves it with no
+  forecast.
