@@ -210,6 +210,21 @@ def value_errors(samples: np.ndarray, values: np.ndarray) -> np.ndarray:
     return out / samples.shape[1]
 
 
+TIE_HPA = 1e-9
+"""Costs closer than this are ties, as in the dynamic programme's updates."""
+
+
+def _first_min(a: np.ndarray, axis: int | None = None):
+    """Index of the first entry within :data:`TIE_HPA` of the minimum.
+
+    A plain ``argmin`` would let rounding (about 1e-11 here) pick between
+    bandings of equal cost; this keeps the first, whatever the rounding.
+    All-``inf`` runs give index 0, as ``argmin`` does.
+    """
+    m = np.min(a, axis=axis, keepdims=axis is not None)
+    return np.argmax(a <= m + TIE_HPA, axis=axis)
+
+
 def bin_value_costs(
     samples: np.ndarray, inv: np.ndarray, nb: int, vmin: int, nv: int
 ) -> np.ndarray:
@@ -222,8 +237,8 @@ def bin_value_costs(
     the samples of each bin by ``floor(q)``, with their sums, gives
     ``sum |q - v|`` for every ``v`` from cumulative sums.
 
-    ``inv`` gives each cell's bin; ``vmin`` must be at or below every
-    sample's floor and ``vmin + nv`` above every sample.
+    ``inv`` gives each cell's bin; the values are ``vmin`` to
+    ``vmin + nv - 1`` (samples may lie outside them).
     """
     samples = np.asarray(samples, dtype=float)
     if samples.ndim == 1:
@@ -234,7 +249,11 @@ def bin_value_costs(
     q = (samples - vmin).ravel()
     k = np.floor(q).astype(np.int64)
     if k.size and (k.min() < 0 or k.max() >= nv):
-        raise ValueError("samples outside the value range")
+        # Samples beyond the values: work on a range that holds them all,
+        # then keep the columns asked for.
+        below = int(min(k.min(), 0))
+        wide = bin_value_costs(samples, inv, nb, vmin + below, int(max(k.max() + 1, nv)) - below)
+        return wide[:, -below : -below + nv]
     b = np.repeat(np.asarray(inv, dtype=np.int64), nt)
     flat = b * nv + k
     cnt = np.bincount(flat, minlength=nb * nv).reshape(nb, nv).astype(float)
@@ -367,7 +386,7 @@ def banding_options(
         if k > 1:
             # Best predecessor value within max_diff, for every start at once.
             cand = np.where(sh_valid[None, :, :], prev[:, sh_idx], np.inf)
-            pick = np.argmin(cand, axis=1)
+            pick = _first_min(cand, axis=1)
             pv_all = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
             pj_all = sh_idx[pick, cols[None, :]]
             live = np.isfinite(prev).any(axis=1)
@@ -394,7 +413,7 @@ def banding_options(
         layers.append((cur, par_s, par_j))
         prev = cur
         if np.isfinite(cur[nb]).any():
-            found[k] = int(np.argmin(cur[nb]))
+            found[k] = int(_first_min(cur[nb]))
             if kmin is None:
                 kmin = k
         if kmin is not None and k >= kmin + extra:

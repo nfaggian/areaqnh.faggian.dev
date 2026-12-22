@@ -127,3 +127,26 @@ def test_bin_value_costs_match_summed_value_errors():
         ref = np.add.reduceat(value_errors(samples[order], np.arange(vmin, vmin + nv)), starts, axis=0)
         got = bin_value_costs(samples, inv, uniq.size, vmin, nv)
         assert np.allclose(got, ref, rtol=0, atol=1e-9), trial
+
+
+def test_bin_value_costs_take_samples_beyond_the_values():
+    from areaqnh.bands import bin_value_costs, value_errors
+
+    samples = np.array([[990.2, 1001.0], [1012.7, 1020.0], [1005.0, 1005.5]])
+    inv = np.array([0, 1, 1])
+    vmin, nv = 1000, 10  # values 1000..1009; samples lie on both sides
+    vals = np.arange(vmin, vmin + nv)
+    ref = np.vstack([value_errors(samples[:1], vals).sum(0), value_errors(samples[1:], vals).sum(0)])
+    assert np.allclose(bin_value_costs(samples, inv, 2, vmin, nv), ref, rtol=0, atol=1e-9)
+
+
+def test_banding_options_break_exact_ties_by_the_first_value():
+    from areaqnh.bands import banding_options
+
+    # Two cells at 1012 and two at 1008: every value from 1008 to 1012 has
+    # the same mean error for the one-band banding, so the lowest is kept.
+    hi = np.array([1012.0, 1008.0, 1012.0, 1008.0])
+    lo = hi.copy()
+    for _ in range(3):
+        (one,) = banding_options(hi, lo, tol=5, extra=0)[1].bands
+        assert one.value == 1008

@@ -1049,6 +1049,33 @@ def solve(
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
+    See :func:`_solve`. The buffered band outlines kept by :func:`_grown`
+    are dropped when the solve ends, whether it succeeds or raises.
+    """
+    try:
+        return _solve(
+            fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
+            refine_factor, points, weights,
+        )
+    finally:
+        _buffer_cache.clear()
+
+
+def _solve(
+    fld: Field,
+    areas: list[Area],
+    window_start: np.datetime64,
+    hours: int = WINDOW_HOURS,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    low_level_ft: float = LOW_LEVEL_FT,
+    bin_width: float = 0.1,
+    refine_factor: int = REFINE,
+    points=None,
+    weights: SplitWeights | str | dict | None = None,
+) -> Solution:
+    """Solve every area for one validity window and reconcile neighbours.
+
     Each area is banded on its own, then touching bands are reconciled.
     When the neighbour rule can't be met, the area at the conflict is
     re-banded more finely (``TIGHTEN_STEP`` stricter each time, up to ``tol - 1``),
@@ -1236,5 +1263,4 @@ def solve(
     for p in final:
         if not p.bands:
             conflicts.append(f"area {p.area_id} {p.period}: {'; '.join(p.warnings)}")
-    _buffer_cache.clear()
     return Solution(start, end, final, conflicts)
