@@ -776,7 +776,7 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
     """
     from .message import plan
     from .snapping import (
-        FALLBACK_SHAPES, RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, line_vertices, make_parts,
+        FALLBACK_SHAPES, RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, fit_circles, line_vertices, make_parts,
         straight_piece,
     )
 
@@ -806,16 +806,17 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
         tiers[0] = (SNAP_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
         tiers[1] = (FALLBACK_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
         tiers += [
-            (SNAP_SHAPES, [("polygon", None), ("circle", None)]),
+            (SNAP_SHAPES, [("polygon", None), ("circle", None), ("fitted", 5), ("fitted", 1)]),
             (FALLBACK_SHAPES, [("polygon", None)]),
         ]
     seen = set()
 
-    def evaluate(parts):
+    def evaluate(parts, use_values=values):
         """``(score, result)`` for one drawing, or ``None`` when it breaks a rule."""
+        use_polys = polys + [shapely.Polygon()] * (len(use_values) - len(polys))
         out = straight_piece(
             area, zone, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
-            values, polys, parts, tol, max_diff, 0.0,
+            use_values, use_polys, parts, tol, max_diff, 0.0,
         )
         if out is None:
             return None
@@ -844,17 +845,41 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
             for radius in radii:
                 for ring_mode, angle in modes:
                     args = (simplify_deg, max_points, radius, ring_mode, angle)
+                    fitted, use_values = None, values
+                    if ring_mode == "fitted":
+                        # The circles must not cross the other split lines as drawn.
+                        open_parts = make_parts(
+                            [p for p in contour_parts if not is_closed(p)], points, radius, zone,
+                            simplify_deg, max_points, area=area,
+                        )
+                        if open_parts is None:
+                            continue
+                        avoid = shapely.unary_union(
+                            [shapely.intersection(p.noding, zone) for p in open_parts]
+                        ) if open_parts else None
+                        got_fit = fit_circles(
+                            contour_parts, polys, values, grid.xx[cells], grid.yy[cells],
+                            hi[cells], lo[cells], tol, max_diff, area, points, radius,
+                            step_nm=angle, avoid=avoid,
+                        )
+                        if got_fit is None:
+                            continue
+                        fitted, changed = got_fit
+                        n_extra = max([j + 1 for j in changed] + [len(values)]) - len(values)
+                        use_values = [changed.get(j, v) for j, v in enumerate(values)] + [
+                            changed[len(values) + i] for i in range(n_extra)
+                        ]
                     parts = make_parts(
                         contour_parts, points, radius, zone, simplify_deg, max_points,
-                        ring_mode, angle, area,
+                        "circle" if fitted else ring_mode, None if fitted else angle, area, None, fitted,
                     )
                     if parts is None:
                         continue
-                    key = tuple(p.text for p in parts)
+                    key = (tuple(p.text for p in parts), tuple(use_values))
                     if key in seen:
                         continue
                     seen.add(key)
-                    got = evaluate(parts)
+                    got = evaluate(parts, use_values)
                     if got is not None and (best_score is None or got[0] < best_score - 1e-9):
                         best_score, best = got
                         best_args = args
@@ -866,6 +891,8 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
         # try moving each corner still written as a coordinate onto a named
         # point on its own, keeping each move that holds and scores lower.
         simplify_deg, max_points, radius, ring_mode, angle = best_args
+        if ring_mode == "fitted":
+            return best
         overrides: dict = {}
         for n, part in enumerate(contour_parts):
             if is_closed(part) and ring_mode == "circle":
@@ -884,7 +911,7 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
                     )
                     if parts is None:
                         continue
-                    key = tuple(p.text for p in parts)
+                    key = (tuple(p.text for p in parts), tuple(values))
                     if key in seen:
                         continue
                     seen.add(key)
