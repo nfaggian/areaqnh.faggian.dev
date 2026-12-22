@@ -24,7 +24,7 @@ from .bands import (
     preferred_value,
     solve_bands,
 )
-from .geometry import band_polygons, boundary_lines, refine, refine_axis
+from .geometry import band_polygons, boundary_lines, is_closed, refine, refine_axis
 from .scoring import Complexity, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 
 LOW_LEVEL_FT = 1000.0
@@ -135,6 +135,12 @@ class Piece:
     high_ground_split: bool = False
     """True when the area's high ground was split off as a band of its own
     (see :func:`_split_high_ground`); its geometry is then final as drawn."""
+    part_texts: dict = field(default_factory=dict)
+    """How the message writes each straight split line (keyed by the line's
+    WKB): ``A/B/C`` for a polyline or ring, ``30NM OF YSSY`` for a circle."""
+    part_cutters: dict = field(default_factory=dict)
+    """Where each straight split line cuts the area (keyed like ``part_texts``):
+    an open line carried straight on past its end corners to the area's edge."""
 
     @property
     def period(self) -> str:
@@ -639,14 +645,23 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
         else:
             lines.append(parts[0] if len(parts) == 1 else MultiLineString(parts))
     warnings = list(piece.warnings)
-    labels = None
+    labels, texts, cutters = None, {}, {}
     if len(bands) > 1:
         snapped = _snap(grid, piece, bands, lines, points, tol, max_diff, weights)
         if snapped is not None:
-            bands, lines, labels = snapped
+            bands, lines, labels, texts, cutters = snapped
         else:
-            warnings.append("split lines kept as isobars: no simplified line met the tolerance")
-    return Piece(piece.area_id, piece.start, piece.end, bands, lines, warnings, labels)
+            warnings.append(CURVED_SPLIT)
+    return Piece(
+        piece.area_id, piece.start, piece.end, bands, lines, warnings, labels,
+        part_texts=texts, part_cutters=cutters,
+    )
+
+
+CURVED_SPLIT = (
+    "split lines kept as isobars: no straight line, ring or circle kept every "
+    "low-level point within the tolerance"
+)
 
 
 def _components(lab: np.ndarray) -> np.ndarray:
@@ -754,56 +769,170 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
 
 
 def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, weights=None):
-    """Split lines through named points (or plain coordinates), if they hold.
+    """Straight split lines through named points (or plain coordinates), if they hold.
 
-    Runs on the final values: a snapped line is used only if every band
-    still accepts its final value at all its low-level sample points.
-    Every snap radius and line shape that holds is scored (corners, corners
-    written as coordinates, split-up bands, and the mean error, bias and
-    worst error of the final values; see :mod:`areaqnh.scoring`) and the
-    lowest score is used. Lines with several separate parts are left as
-    isobars.
+    Every boundary piece (an isobar between two final values) is redrawn as
+    a polyline with a few corners, a polygon ring, or for a closed isobar a
+    circle round a point. The area is then cut along those lines and each
+    part takes a final value (see :func:`~areaqnh.snapping.straight_piece`).
+    A drawing is used only if every low-level sample point keeps a value
+    within the tolerance, touching bands stay within ``max_diff`` and the
+    message can describe every part of every band. Every snap radius and
+    line shape that holds is scored (bands, corners, corners written as
+    coordinates, split-up bands, and the mean error, bias and worst error;
+    see :mod:`areaqnh.scoring`) and the lowest score is used. Lines with
+    more corners are tried only when no ordinary shape holds.
+
+    Returns ``(bands, lines, labels, texts, cutters)`` or ``None``.
     """
-    from .snapping import SNAP_RADII_KM, SNAP_SHAPES, snap_piece
+    from .message import plan
+    from .snapping import (
+        FALLBACK_SHAPES, RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, fit_circles, line_vertices, make_parts,
+        straight_piece,
+    )
 
     w = SplitWeights.parse(weights)
-    if any(line is None or line.geom_type != "LineString" for line in lines):
+    contour_parts = []
+    for line in lines:
+        if line is not None:
+            contour_parts += [g for g in getattr(line, "geoms", [line]) if g.geom_type == "LineString"]
+    if not contour_parts:
         return None
     hi, lo = grid.hi_lo(piece.start, piece.end)
     cells = grid.cells
     samples = grid.samples(piece.start, piece.end)
     step = float(max(np.abs(np.diff(grid.fld.lon)).min(), np.abs(np.diff(grid.fld.lat)).min()))
     min_part = 0.25 * step * step
+    area = grid.area.polygon
+    zone = area.buffer(step)
+    area_edge = area.buffer(1e-9)
     values = [b.value for b in bands]
+    polys = [b.polygon for b in bands]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
-    best, best_score, seen, cache = None, None, set(), {}
-    for simplify_deg, max_points in SNAP_SHAPES:
-        for radius in radii:
-            out = snap_piece(
-                grid.area.polygon, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
-                [b.polygon for b in bands], lines, points, radius, tol, max_diff,
-                samples, simplify_deg, max_points, w.value_worst, cache,
-            )
-            if out is None:
+    has_rings = any(is_closed(p) for p in contour_parts)
+    # Lines first. A closed isobar is cut off by a straight line; only when
+    # no all-line split holds is it written as a polygon (WITHIN) or circle.
+    tiers = [(SNAP_SHAPES, [("line", None)]), (FALLBACK_SHAPES, [("line", None)])]
+    if has_rings:
+        tiers[0] = (SNAP_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
+        tiers[1] = (FALLBACK_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
+        tiers += [
+            (SNAP_SHAPES, [("polygon", None), ("circle", None), ("fitted", 5), ("fitted", 1)]),
+            (FALLBACK_SHAPES, [("polygon", None)]),
+        ]
+    seen = set()
+
+    def evaluate(parts, use_values=values):
+        """``(score, result)`` for one drawing, or ``None`` when it breaks a rule."""
+        use_polys = polys + [shapely.Polygon()] * (len(use_values) - len(polys))
+        out = straight_piece(
+            area, zone, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
+            use_values, use_polys, parts, tol, max_diff, 0.0,
+        )
+        if out is None:
+            return None
+        texts = {p.line.wkb: p.text for p in out.parts}
+        cutters = {p.line.wkb: shapely.intersection(p.cutter, area_edge) for p in out.parts}
+        issued = [IssuedBand(sb.value, sb, poly) for sb, poly in zip(out.bands, out.polygons)]
+        trial = Piece(
+            piece.area_id, piece.start, piece.end, issued, out.lines,
+            part_texts=texts, part_cutters=cutters,
+        )
+        clauses, unwritten = plan(trial)
+        if unwritten:
+            return None  # part of a band the message could not describe
+        used = {ln.wkb for c in clauses for ln in c.lines}
+        if any(p.line.wkb not in used for p in out.parts):
+            return None  # a line on the map that the message leaves out
+        labels = [p.names for p in out.parts]
+        corners, unnamed = line_complexity(labels)
+        cx = Complexity(len(out.bands), corners, unnamed, extra_parts(out.polygons, min_part))
+        score = Score([cx], piece_errors(out.values, out.cell_band, samples)).total(w)
+        return score, (issued, list(out.lines), labels, texts, cutters)
+
+    for shapes, modes in tiers:
+        best, best_score, best_args = None, None, None
+        for simplify_deg, max_points in shapes:
+            for radius in radii:
+                for ring_mode, angle in modes:
+                    args = (simplify_deg, max_points, radius, ring_mode, angle)
+                    fitted, use_values = None, values
+                    if ring_mode == "fitted":
+                        # The circles must not cross the other split lines as drawn.
+                        open_parts = make_parts(
+                            [p for p in contour_parts if not is_closed(p)], points, radius, zone,
+                            simplify_deg, max_points, area=area,
+                        )
+                        if open_parts is None:
+                            continue
+                        avoid = shapely.unary_union(
+                            [shapely.intersection(p.noding, zone) for p in open_parts]
+                        ) if open_parts else None
+                        got_fit = fit_circles(
+                            contour_parts, polys, values, grid.xx[cells], grid.yy[cells],
+                            hi[cells], lo[cells], tol, max_diff, area, points, radius,
+                            step_nm=angle, avoid=avoid,
+                        )
+                        if got_fit is None:
+                            continue
+                        fitted, changed = got_fit
+                        n_extra = max([j + 1 for j in changed] + [len(values)]) - len(values)
+                        use_values = [changed.get(j, v) for j, v in enumerate(values)] + [
+                            changed[len(values) + i] for i in range(n_extra)
+                        ]
+                    parts = make_parts(
+                        contour_parts, points, radius, zone, simplify_deg, max_points,
+                        "circle" if fitted else ring_mode, None if fitted else angle, area, None, fitted,
+                    )
+                    if parts is None:
+                        continue
+                    key = (tuple(p.text for p in parts), tuple(use_values))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    got = evaluate(parts, use_values)
+                    if got is not None and (best_score is None or got[0] < best_score - 1e-9):
+                        best_score, best = got
+                        best_args = args
+        if best is None:
+            continue
+        if points is None:
+            return best
+        # One radius for every corner can fail for the sake of one corner:
+        # try moving each corner still written as a coordinate onto a named
+        # point on its own, keeping each move that holds and scores lower.
+        simplify_deg, max_points, radius, ring_mode, angle = best_args
+        if ring_mode == "fitted":
+            return best
+        overrides: dict = {}
+        for n, part in enumerate(contour_parts):
+            if is_closed(part) and ring_mode == "circle":
                 continue
-            if not all(sb.lower <= b.value <= sb.upper for sb, b in zip(out.bands, bands)):
-                continue
-            key = tuple(tuple(names) for names in out.labels)
-            if key in seen:
-                continue
-            seen.add(key)
-            corners, unnamed = line_complexity(out.labels)
-            cx = Complexity(len(bands), corners, unnamed, extra_parts(out.polygons, min_part))
-            score = Score([cx], piece_errors(values, out.cell_band, samples)).total(w)
-            if best_score is None or score < best_score - 1e-9:
-                best, best_score = out, score
-    if best is None:
-        return None
-    issued = [
-        IssuedBand(b.value, dataclasses.replace(sb, value=b.value), poly)
-        for b, sb, poly in zip(bands, best.bands, best.polygons)
-    ]
-    return issued, list(best.lines), best.labels
+            corners, _ = line_vertices(part, simplify_deg, max_points)
+            if is_closed(part) and ring_mode == "line":
+                corners = [None, None]
+            for i in range(len(corners)):
+                for r in SNAP_RADII_KM:
+                    if r <= overrides.get((n, i), radius):
+                        break
+                    trial_over = {**overrides, (n, i): r}
+                    parts = make_parts(
+                        contour_parts, points, radius, zone, simplify_deg, max_points,
+                        ring_mode, angle, area, trial_over,
+                    )
+                    if parts is None:
+                        continue
+                    key = (tuple(p.text for p in parts), tuple(values))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    got = evaluate(parts)
+                    if got is not None and got[0] < best_score - 1e-9:
+                        best_score, best = got
+                        overrides = trial_over
+                        break
+        return best
+    return None
 
 
 def solve_area(
@@ -1249,6 +1378,29 @@ def _solve(
                     final = trial
                     continue
             split_high[aid], extra = True, kept_extra
+
+        # A split that could only be drawn along the isobars: band the area
+        # more strictly (narrower bands leave the values room to spare), so
+        # that a straight line can be drawn, while the whole solution holds.
+        def curved(pieces) -> int:
+            return sum(CURVED_SPLIT in p.warnings for p in pieces)
+
+        for aid in sorted({p.area_id for p in final if CURVED_SPLIT in p.warnings}):
+            kept_level, kept_extra = tighten[aid], extra
+            before = curved(final)
+            while can_tighten(aid):
+                tighten[aid] += TIGHTEN_STEP
+                extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+                pieces, conflict = reconcile_all()
+                if conflict is not None:
+                    continue
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                if _neighbour_breaks(trial, max_diff) or curved(trial) >= before:
+                    continue
+                final = trial
+                break
+            else:
+                tighten[aid], extra = kept_level, kept_extra
 
     if conflicts:
         # The values were left unreconciled: say where they clash.
