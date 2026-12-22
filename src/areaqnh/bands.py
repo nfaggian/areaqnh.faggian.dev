@@ -210,6 +210,64 @@ def value_errors(samples: np.ndarray, values: np.ndarray) -> np.ndarray:
     return out / samples.shape[1]
 
 
+TIE_HPA = 1e-9
+"""Costs closer than this are ties, as in the dynamic programme's updates."""
+
+
+def _first_min(a: np.ndarray, axis: int | None = None):
+    """Index of the first entry within :data:`TIE_HPA` of the minimum.
+
+    A plain ``argmin`` would let rounding (about 1e-11 here) pick between
+    bandings of equal cost; this keeps the first, whatever the rounding.
+    All-``inf`` runs give index 0, as ``argmin`` does.
+    """
+    m = np.min(a, axis=axis, keepdims=axis is not None)
+    return np.argmax(a <= m + TIE_HPA, axis=axis)
+
+
+def bin_value_costs(
+    samples: np.ndarray, inv: np.ndarray, nb: int, vmin: int, nv: int
+) -> np.ndarray:
+    """``(nb, nv)``: for each bin, the sum over its cells of :func:`value_errors`.
+
+    The same numbers as summing ``value_errors(samples, vmin + arange(nv))``
+    over the cells of each bin (equal up to rounding, about 1e-10), without
+    the ``cells x values`` array. Every value is a whole hPa, so a sample
+    ``q`` lies above value ``v`` exactly when ``floor(q) >= v``: counting
+    the samples of each bin by ``floor(q)``, with their sums, gives
+    ``sum |q - v|`` for every ``v`` from cumulative sums.
+
+    ``inv`` gives each cell's bin; the values are ``vmin`` to
+    ``vmin + nv - 1`` (samples may lie outside them).
+    """
+    samples = np.asarray(samples, dtype=float)
+    if samples.ndim == 1:
+        samples = samples[:, None]
+    nt = samples.shape[1]
+    # Offsets from vmin keep the sums small, so the differences below lose
+    # almost nothing to rounding.
+    q = (samples - vmin).ravel()
+    k = np.floor(q).astype(np.int64)
+    if k.size and (k.min() < 0 or k.max() >= nv):
+        # Samples beyond the values: work on a range that holds them all,
+        # then keep the columns asked for.
+        below = int(min(k.min(), 0))
+        wide = bin_value_costs(samples, inv, nb, vmin + below, int(max(k.max() + 1, nv)) - below)
+        return wide[:, -below : -below + nv]
+    b = np.repeat(np.asarray(inv, dtype=np.int64), nt)
+    flat = b * nv + k
+    cnt = np.bincount(flat, minlength=nb * nv).reshape(nb, nv).astype(float)
+    tot = np.bincount(flat, weights=q, minlength=nb * nv).reshape(nb, nv)
+    # Samples with floor(q) >= j, and their sum: suffix sums along values.
+    n_ge = np.cumsum(cnt[:, ::-1], axis=1)[:, ::-1]
+    s_ge = np.cumsum(tot[:, ::-1], axis=1)[:, ::-1]
+    n_all, s_all = n_ge[:, :1], s_ge[:, :1]
+    j = np.arange(nv, dtype=float)[None, :]
+    above = s_ge - j * n_ge
+    below = j * (n_all - n_ge) - (s_all - s_ge)
+    return (above + below) / nt
+
+
 def best_value(
     samples: np.ndarray,
     hi: float,
@@ -289,9 +347,7 @@ def banding_options(
     nv = values.size
     cols = np.arange(nv)
 
-    order = np.argsort(inv, kind="stable")
-    starts = np.searchsorted(inv[order], np.arange(nb))
-    bin_cost = np.add.reduceat(value_errors(samples[order], values), starts, axis=0)
+    bin_cost = bin_value_costs(samples, inv, nb, vmin, nv)
     prefix = np.vstack([np.zeros((1, nv)), np.cumsum(bin_cost, axis=0)])
 
     shifts = np.arange(-max_diff, max_diff + 1)
@@ -312,9 +368,12 @@ def banding_options(
             mask = (cols[None, :] >= (lower[:n] - vmin)[:, None]) & (
                 cols[None, :] <= (upper[:n] - vmin)[:, None]
             )
-            runs.append((n, mask, prefix[s + 1 : s + n + 1] - prefix[s]))
+            # Values a band does not accept cost inf, so adding the best
+            # predecessor below gives inf there, as masking would.
+            cost = np.where(mask, prefix[s + 1 : s + n + 1] - prefix[s], np.inf)
+            runs.append((n, cost))
         else:
-            runs.append((0, None, None))
+            runs.append((0, None))
 
     layers: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     prev = None
@@ -324,6 +383,13 @@ def banding_options(
         cur = np.full((nb + 1, nv), np.inf)
         par_s = np.full((nb + 1, nv), -1, dtype=np.int64)
         par_j = np.full((nb + 1, nv), -1, dtype=np.int64)
+        if k > 1:
+            # Best predecessor value within max_diff, for every start at once.
+            cand = np.where(sh_valid[None, :, :], prev[:, sh_idx], np.inf)
+            pick = _first_min(cand, axis=1)
+            pv_all = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
+            pj_all = sh_idx[pick, cols[None, :]]
+            live = np.isfinite(prev).any(axis=1)
         for s in range(nb):
             if k == 1:
                 if s > 0:
@@ -331,17 +397,13 @@ def banding_options(
                 pv = np.zeros(nv)
                 pj = np.full(nv, -1, dtype=np.int64)
             else:
-                row = prev[s]
-                if not np.isfinite(row).any():
+                if not live[s]:
                     continue
-                cand = np.where(sh_valid, row[sh_idx], np.inf)
-                pick = np.argmin(cand, axis=0)
-                pv = cand[pick, cols]
-                pj = sh_idx[pick, cols]
-            n, mask, band_cost = runs[s]
+                pv, pj = pv_all[s], pj_all[s]
+            n, band_cost = runs[s]
             if not n:
                 continue
-            tot = np.where(mask, pv[None, :] + band_cost, np.inf)
+            tot = pv[None, :] + band_cost
             seg = cur[s + 1 : s + n + 1]
             better = tot < seg - 1e-9
             if better.any():
@@ -351,7 +413,7 @@ def banding_options(
         layers.append((cur, par_s, par_j))
         prev = cur
         if np.isfinite(cur[nb]).any():
-            found[k] = int(np.argmin(cur[nb]))
+            found[k] = int(_first_min(cur[nb]))
             if kmin is None:
                 kmin = k
         if kmin is not None and k >= kmin + extra:

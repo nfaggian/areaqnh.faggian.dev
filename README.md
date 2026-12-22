@@ -252,6 +252,47 @@ Verification uses made-up stations: the forecast plus a smooth forecast
 error and noise. The solver is exact against the *forecast*; misses come
 from forecast error, which is what `--margin` is for.
 
+## Hard-case test set
+
+Every change to the solver is tested against a fixed set of the hardest
+windows (`tests/hardcases/`), on both grids where the data exists:
+
+| Case | Grids | Why it's hard |
+| --- | --- | --- |
+| `tc-zelia`, `tc-alfred`, `ecl-july-2025`, `troughs-dec-2025` | 0.25 | The four past events above (cyclones, east coast low, troughs) |
+| `today-22dec` | 0.25, 0.1 | 22 Dec 2026 00Z, 07Z and 10Z: Area 66's low corner clashing with its neighbours |
+| `bight-heat-low-21dec` | 0.25, 0.1 | Tightest gradient over the Bight in Oct-Dec 2026 and a 999 hPa inland heat low |
+| `bass-strait-6dec` | 0.25, 0.1 | Tightest gradient over Bass Strait in Oct-Dec 2026 |
+| `east-coast-18dec` | 0.25, 0.1 | Tightest coastal gradient off NSW and Queensland in Oct-Dec 2026 |
+| `hot-day-22nov` | 0.25, 0.1 | Hottest afternoon of Oct-Dec 2026 (47°C): terrain worked out from the pressures |
+| `synthetic-deepening-low`, `synthetic-front` | 0.25 | The made-up fields that exposed the between-grid-point and multi-piece band bugs |
+
+ECMWF's 0.1 degree open data starts on 21 October 2026, so the older
+events are 0.25 only. The raw `msl`, `sp`, `2t` (and `z` at 0.1) are saved
+in `tests/hardcases/data/` (7.6 MB, checked against `SHA256SUMS`) and
+rebuilt by `tools/build_hard_cases.py`.
+
+Each window is solved as the page solves it, then checked against every
+rule by a separate checker (`tests/hardcases/rules.py`) on its own sample
+points, offset from the solver's and packed along every band boundary:
+±5 hPa at every point below 1,000 ft, the neighbour rule, a value for
+every zone over the whole window, and a message clause for every piece of
+every band. Split shapes (straight lines, closed splits only where needed)
+are reported but not yet enforced. Band counts and message length are
+kept in `tests/hardcases/baselines.json`; a change that grows them by
+more than 25% fails, and the table of changes is printed after the tests
+and in GitHub's job summary.
+
+```bash
+pytest -q -m "not slow"              # everything but the 0.1 degree cases
+pytest -q -m slow                    # the 0.1 degree cases (a few minutes)
+python tests/hardcases/run.py        # the table for every case
+python tests/hardcases/run.py --update-baselines   # after an intended change
+```
+
+GitHub runs both on every pull request, the 0.1 degree cases in a job of
+their own per case.
+
 ## Limitations and next steps
 
 - Bands follow isobars of the mid-period field. That matches the BoM

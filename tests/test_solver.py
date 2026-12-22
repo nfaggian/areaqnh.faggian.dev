@@ -513,3 +513,51 @@ def test_straight_piece_cuts_along_the_drawn_line():
     cutter, noding = _open_cutter(coords, zone)
     part = SplitPart(shapely.LineString(coords), ["A", "B"], "A/B", cutter, noding=noding)
     assert straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6, 0.0) is None
+
+
+# ------------------------------------------------- connected components
+
+
+def _components_reference(lab: np.ndarray) -> np.ndarray:
+    """The original label propagation that :func:`_components` replaced."""
+    ny, nx = lab.shape
+    idx = np.arange(lab.size).reshape(ny, nx)
+    comp = np.where(lab >= 0, idx, -1)
+    big = lab.size + 1
+    down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
+    right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
+    while True:
+        cur = np.where(comp >= 0, comp, big)
+        new = cur.copy()
+        new[1:, :] = np.where(down, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
+        new[:-1, :] = np.where(down, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
+        new[:, 1:] = np.where(right, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
+        new[:, :-1] = np.where(right, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
+        new = np.where(comp >= 0, new, -1)
+        # Pointer jumping: follow each id to its own id until it settles.
+        flat = new.ravel()
+        while True:
+            jumped = np.where(flat >= 0, flat[np.maximum(flat, 0)], -1)
+            if np.array_equal(jumped, flat):
+                break
+            flat = jumped
+        new = flat.reshape(ny, nx)
+        if np.array_equal(new, comp):
+            return comp
+        comp = new
+
+
+def test_components_match_label_propagation():
+    from areaqnh.solver import _components
+
+    rng = np.random.default_rng(0)
+    for trial in range(200):
+        ny, nx = (int(n) for n in rng.integers(1, 40, 2))
+        k = int(rng.integers(1, 5))
+        if trial % 2:
+            lab = rng.integers(-1, k, (ny, nx))
+        else:  # blobs, like bands, with a few holes
+            wave = np.add.outer(np.sin(np.arange(ny) * rng.random()), np.cos(np.arange(nx) * rng.random()))
+            lab = (wave * k).astype(int) % k
+            lab[rng.random((ny, nx)) < 0.05] = -1
+        assert np.array_equal(_components(lab), _components_reference(lab)), trial

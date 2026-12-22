@@ -428,6 +428,7 @@ def _band_area(
     tighten: float = 0,
     weights: SplitWeights | None = None,
     split_high: bool = False,
+    solved: dict | None = None,
 ) -> list[Piece]:
     """Banding for one area, before the values are final.
 
@@ -444,6 +445,9 @@ def _band_area(
     (cut where the banding cut the sorted cells); they only say which bands
     touch, so that neighbours can be reconciled. The issued geometry comes
     from :func:`_finalise`.
+
+    ``solved`` caches the period bandings; it may be shared between calls
+    that differ only in ``split_high`` (the split works on the result).
     """
     w = SplitWeights.parse(weights)
     area = grid.area
@@ -452,7 +456,7 @@ def _band_area(
     if grid.no_low_ground:
         return [_free_piece(grid, start, end)]
 
-    solved: dict[tuple, list | None] = {}
+    solved = {} if solved is None else solved
 
     def period(s, e):
         if (s, e) not in solved:
@@ -720,32 +724,39 @@ CURVED_SPLIT = (
 
 
 def _components(lab: np.ndarray) -> np.ndarray:
-    """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere."""
+    """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere.
+
+    Each component's id is the smallest flat index in it. Union-find over
+    the grid edges, done on whole arrays: every round links the root of
+    each edge's larger end to the root of its smaller end, then compresses
+    the paths by pointer jumping. A root's parent only ever gets smaller
+    and comes from the same component, so the smallest index stays its
+    component's root.
+    """
     ny, nx = lab.shape
     idx = np.arange(lab.size).reshape(ny, nx)
-    comp = np.where(lab >= 0, idx, -1)
-    big = lab.size + 1
     down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
     right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
-    while True:
-        cur = np.where(comp >= 0, comp, big)
-        new = cur.copy()
-        new[1:, :] = np.where(down, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
-        new[:-1, :] = np.where(down, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
-        new[:, 1:] = np.where(right, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
-        new[:, :-1] = np.where(right, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
-        new = np.where(comp >= 0, new, -1)
-        # Pointer jumping: follow each id to its own id until it settles.
-        flat = new.ravel()
+    u = np.concatenate([idx[:-1, :][down], idx[:, :-1][right]])
+    v = np.concatenate([idx[1:, :][down], idx[:, 1:][right]])
+    parent = np.arange(lab.size)
+
+    def compress(par: np.ndarray) -> np.ndarray:
         while True:
-            jumped = np.where(flat >= 0, flat[np.maximum(flat, 0)], -1)
-            if np.array_equal(jumped, flat):
-                break
-            flat = jumped
-        new = flat.reshape(ny, nx)
-        if np.array_equal(new, comp):
-            return comp
-        comp = new
+            nxt = par[par]
+            if np.array_equal(nxt, par):
+                return par
+            par = nxt
+
+    while u.size:
+        ru, rv = parent[u], parent[v]
+        apart = ru != rv
+        if not apart.any():
+            break
+        u, v, ru, rv = u[apart], v[apart], ru[apart], rv[apart]
+        np.minimum.at(parent, np.maximum(ru, rv), np.minimum(ru, rv))
+        parent = compress(parent)
+    return np.where(lab >= 0, parent.reshape(ny, nx), -1)
 
 
 def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: int = 4, edges: bool = True):
@@ -1017,6 +1028,39 @@ def _overlaps(a: Piece, b: Piece) -> bool:
     return a.start < b.end and b.start < a.end
 
 
+_TOUCH_BUFFER = 1e-6
+_buffer_cache: dict[int, tuple[BaseGeometry, BaseGeometry, np.ndarray]] = {}
+
+
+def _grown(geom: BaseGeometry) -> tuple[BaseGeometry, np.ndarray]:
+    """``geom.buffer(1e-6)`` and its bounds, worked out once per geometry.
+
+    The neighbour checks compare every pair of bands, and the same band
+    polygons come back on every retry of the neighbour step, so the buffer
+    is kept (keyed by the geometry object, which the entry holds on to so
+    its id is not reused). :func:`solve` clears the cache when it is done.
+    """
+    hit = _buffer_cache.get(id(geom))
+    if hit is not None and hit[0] is geom:
+        return hit[1], hit[2]
+    if len(_buffer_cache) > 20000:
+        _buffer_cache.clear()
+    grown = geom.buffer(_TOUCH_BUFFER)
+    bounds = np.asarray(grown.bounds, dtype=float)
+    _buffer_cache[id(geom)] = (geom, grown, bounds)
+    return grown, bounds
+
+
+def _touches(a: BaseGeometry, b: BaseGeometry) -> bool:
+    """``shapely.intersects(a.buffer(1e-6), b)``, skipping pairs whose boxes are apart."""
+    grown, gb = _grown(a)
+    bb = b.bounds
+    # Disjoint bounding boxes cannot intersect: same answer, no GEOS call.
+    if bb[0] > gb[2] or bb[2] < gb[0] or bb[1] > gb[3] or bb[3] < gb[1]:
+        return False
+    return bool(shapely.intersects(grown, b))
+
+
 def _neighbour_edges(pieces: list[Piece]):
     """Bands that must stay within the neighbour limit of each other."""
     nodes = {(pi, j): b for pi, p in enumerate(pieces) for j, b in enumerate(p.bands)}
@@ -1032,7 +1076,7 @@ def _neighbour_edges(pieces: list[Piece]):
         ga, gb = nodes[a].polygon, nodes[b].polygon
         if ga.is_empty or gb.is_empty:
             continue
-        if shapely.intersects(ga.buffer(1e-6), gb):
+        if _touches(ga, gb):
             edges.append((a, b))
     return nodes, edges
 
@@ -1079,7 +1123,7 @@ def _neighbour_breaks(pieces: list[Piece], max_diff: int) -> list[tuple[int, int
                 continue
         if a.polygon.is_empty or b.polygon.is_empty:
             continue
-        if shapely.intersects(a.polygon.buffer(1e-6), b.polygon):
+        if _touches(a.polygon, b.polygon):
             out.append((pa, ja, pb, jb))
     return out
 
@@ -1125,26 +1169,94 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
     return conflicts
 
 
-def _finalise_all(grids, pieces, tol, max_diff, points, weights) -> list[Piece]:
+def _copy_piece(piece: Piece) -> Piece:
+    """A copy whose bands, lines, labels and warnings can be changed freely."""
+    return dataclasses.replace(
+        piece,
+        bands=[dataclasses.replace(b) for b in piece.bands],
+        lines=list(piece.lines),
+        warnings=list(piece.warnings),
+        line_labels=None if piece.line_labels is None else [list(n) for n in piece.line_labels],
+    )
+
+
+def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="edges") -> Piece:
+    """:func:`_finalise`, reusing an earlier result for the same inputs.
+
+    Apart from the fixed solve settings, the redrawn piece depends only on
+    the area, the period, the set of final values and the piece's warnings
+    (a high-ground split keeps its geometry and is cheap, so it is not
+    cached). The neighbour step re-finalises every piece on each retry while
+    usually changing only one area, so most redraws repeat. A copy is
+    returned, as the final checks set errors and add warnings in place.
+    """
+    if cache is None or piece.high_ground_split or not piece.bands:
+        return _finalise(grid, piece, tol, max_diff, points, weights, fold)
+    key = (
+        piece.area_id,
+        piece.start,
+        piece.end,
+        tuple(sorted({int(b.value) for b in piece.bands})),
+        tuple(piece.warnings),
+        fold,
+    )
+    if key not in cache:
+        cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
+    return _copy_piece(cache[key])
+
+
+def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None) -> list[Piece]:
     """Final geometry for every piece, folding stray band pieces where it is safe.
 
     Folding a piece at an area's edge into another value can make bands
     touch across the edge that break the neighbour rule. Pieces in such a
     clash are redrawn folding only pieces inside the area, then not folding
-    at all, before the clash is left to the neighbour step.
+    at all, before the clash is left to the neighbour step. ``cache`` (a
+    dict kept for one :func:`solve`) lets repeated redraws be reused.
     """
-    final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+    final = [
+        _finalise_cached(cache, grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces
+    ]
     for fold in ("interior", "none"):
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
         for i in {i for pa, _, pb, _ in breaks for i in (pa, pb)}:
             p = pieces[i]
-            final[i] = _finalise(grids[p.area_id], p, tol, max_diff, points, weights, fold)
+            final[i] = _finalise_cached(
+                cache, grids[p.area_id], p, tol, max_diff, points, weights, fold
+            )
     return final
 
 
 def solve(
+    fld: Field,
+    areas: list[Area],
+    window_start: np.datetime64,
+    hours: int = WINDOW_HOURS,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    low_level_ft: float = LOW_LEVEL_FT,
+    bin_width: float = 0.1,
+    refine_factor: int = REFINE,
+    points=None,
+    weights: SplitWeights | str | dict | None = None,
+) -> Solution:
+    """Solve every area for one validity window and reconcile neighbours.
+
+    See :func:`_solve`. The buffered band outlines kept by :func:`_grown`
+    are dropped when the solve ends, whether it succeeds or raises.
+    """
+    try:
+        return _solve(
+            fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
+            refine_factor, points, weights,
+        )
+    finally:
+        _buffer_cache.clear()
+
+
+def _solve(
     fld: Field,
     areas: list[Area],
     window_start: np.datetime64,
@@ -1175,15 +1287,19 @@ def solve(
     weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
     grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
-    cache: dict[tuple[str, float], list[Piece]] = {}
+    cache: dict[tuple[str, float, bool], list[Piece]] = {}
+    drawn: dict[tuple, Piece] = {}  # finalised pieces, see _finalise_cached
 
     split_high = {a.id: False for a in areas}
+
+    periods: dict[tuple[str, float], dict] = {}
 
     def banded(aid: str, level: float, split: bool = False) -> list[Piece]:
         key = (aid, level, split)
         if key not in cache:
             cache[key] = _band_area(
-                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split
+                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split,
+                periods.setdefault((aid, level), {}),
             )
         return cache[key]
 
@@ -1262,12 +1378,12 @@ def solve(
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
-                final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
                 break
             continue
 
 
-        final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+        final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
@@ -1309,7 +1425,7 @@ def solve(
                 tighten[aid] = level
                 pieces, conflict = reconcile_all()
                 if conflict is None:
-                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
                         break
@@ -1323,7 +1439,7 @@ def solve(
             split_high[aid] = False
             pieces, conflict = reconcile_all()
             if conflict is None:
-                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
                 if not _neighbour_breaks(trial, max_diff):
                     final = trial
                     continue
