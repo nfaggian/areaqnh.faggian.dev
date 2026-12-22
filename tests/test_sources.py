@@ -167,12 +167,50 @@ def _write_grib(path, run, steps, bbox=(140.0, -40.0, 142.0, -38.0)):
                 eccodes.codes_release(gid)
 
 
-def test_terrain_from_pressures_round_trips():
-    h = np.array([0.0, 300.0, 1200.0])
-    t2 = np.full(3, 288.0)
-    msl = np.full(3, 1015.0)
-    sp = msl * np.exp(-9.80665 * h / (287.05 * (t2 + 0.5 * 0.0065 * h)))
-    np.testing.assert_allclose(sources.terrain_from_pressures(sp, msl, t2), h, atol=0.5)
+def _ecmwf_msl(sp, z, t_star):
+    """Scalar forward copy of the IFS reduction to mean sea level."""
+    gamma = 0.0065
+    t0 = t_star + gamma * z
+    if t_star < 255.0:
+        t_star = 0.5 * (t_star + 255.0)
+    if t0 > 290.5:
+        if t_star > 290.5:
+            gamma = 0.0
+            t_star = 0.5 * (290.5 + t_star)
+        else:
+            gamma = (290.5 - t_star) / z
+    x = gamma * z / t_star
+    return sp * np.exp(9.80665 * z / (287.05 * t_star) * (1 - x / 2 + x**2 / 3))
+
+
+@pytest.mark.parametrize("z", [0.0, 100.0, 200.0, 300.0, 600.0])
+def test_terrain_from_pressures_inverts_the_ecmwf_reduction(z):
+    for t in range(270, 316):
+        sp = 1013.25 * np.exp(-z / 8400.0)
+        msl = _ecmwf_msl(sp, z, float(t))
+        got = sources.terrain_from_pressures(sp, msl, float(t))
+        assert abs(float(got) - z) < 0.5, (z, t, got)
+
+
+def test_terrain_from_pressures_is_vectorised_and_zero_at_sea_level():
+    z = np.array([[0.0, 300.0], [1200.0, 2500.0]])
+    t2 = np.array([[300.0, 310.0], [288.0, 250.0]])
+    sp = np.full((2, 2), 900.0)
+    msl = np.vectorize(_ecmwf_msl)(sp, z, t2)
+    np.testing.assert_allclose(sources.terrain_from_pressures(sp, msl, t2), z, atol=0.5)
+    assert abs(float(sources.terrain_from_pressures(1011.0, 1011.0, 305.0))) < 1e-6
+
+
+def test_hot_weather_no_longer_biases_qnh_high():
+    # A plain standard-lapse inversion puts 300 m terrain at 310 K about
+    # 11 m too high, which is about 1.3 hPa of QNH.
+    sp, z, t = 975.0, 300.0, 310.0
+    msl = _ecmwf_msl(sp, z, t)
+    naive = 287.05 * (t + 0.5 * 0.0065 * z) / 9.80665 * np.log(msl / sp)
+    assert naive - z > 9.0
+    got = float(sources.terrain_from_pressures(sp, msl, t))
+    qnh_err = sources.qnh_from_station_pressure(sp, got) - sources.qnh_from_station_pressure(sp, z)
+    assert abs(qnh_err) < 0.05
 
 
 def test_run_selection_uses_runs_before_the_window():
