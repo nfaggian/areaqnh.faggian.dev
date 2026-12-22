@@ -2,7 +2,8 @@
 
 A small standard-library HTTP server. It serves the static page in
 ``areaqnh/static`` and one JSON endpoint, ``POST /api/solve``, which runs
-the solver on a synthetic scenario or on uploaded files and returns the
+the solver on a synthetic scenario, a named past-event example or on
+uploaded files and returns the
 messages, the band polygons, isobars and the verification report.
 """
 
@@ -23,7 +24,7 @@ import shapely
 from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
-from . import sources, synthetic, zones
+from . import examples, sources, synthetic, zones
 from .geometry import Gazetteer, Location
 from .labels import add_label_points
 from .solver import Area, Field, solve
@@ -198,6 +199,11 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
 
 def _load_inputs(req: dict):
     """Field, areas and observations for a request."""
+    name = req.get("example")
+    if name:
+        if name not in examples.EXAMPLES:
+            raise BadRequest(f"unknown example {name!r}")
+        return examples.field(name), synthetic.areas(), examples.check_observations(name), False
     scenario = req.get("scenario")
     if scenario:
         if scenario not in synthetic.SCENARIOS:
@@ -282,6 +288,12 @@ def _provenance(fld: Field) -> str | None:
     prov = getattr(fld, "provenance", None)
     if not prov:
         return None
+    if prov["source"] == "example":
+        return (
+            f"Past event, not the live forecast. ECMWF run {prov['run']}, from ECMWF's copy on "
+            f"Google Cloud. Stations are the {prov['check_run']} run's QNH at aerodromes below "
+            "1,000 ft, standing in for observations."
+        )
     if prov["source"] == "cache":
         text = f"ECMWF run {prov['run']}, from the copy saved on this machine."
     else:
@@ -300,7 +312,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         source = "live"
     else:
         fld, areas, obs, synthetic_obs = _load_inputs(req)
-        source = "synthetic" if synthetic_obs else "upload"
+        source = "example" if req.get("example") else "synthetic" if synthetic_obs else "upload"
         windows = _available_windows(fld)
         if not windows:
             raise BadRequest(
@@ -388,8 +400,10 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         "source": source,
         "obs_note": obs_note,
         "attribution": notes
-        + ([sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else []),
-        "provenance": _provenance(fld) if source == "live" else None,
+        + ([sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else [])
+        + ([examples.ATTRIBUTION] if source == "example" else []),
+        "provenance": _provenance(fld) if source in ("live", "example") else None,
+        "example": examples.EXAMPLES[req["example"]].to_dict() if source == "example" else None,
         "points": [
             [r["name"], round(float(r["lon"]), 4), round(float(r["lat"]), 4), r["kind"]]
             for r in zones.point_rows()
@@ -422,6 +436,9 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/scenarios":
             self._json(HTTPStatus.OK, {"scenarios": list(synthetic.SCENARIOS)})
+            return
+        if path == "/api/examples":
+            self._json(HTTPStatus.OK, {"examples": examples.catalogue()})
             return
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         if "/" in name or name.startswith("."):
