@@ -1,10 +1,15 @@
 """Real data sources.
 
 Forecast pressure (default): ECMWF open data
-    The ECMWF IFS 0.25 degree deterministic forecast, downloaded directly
-    from ECMWF's open-data service with the ``ecmwf-opendata`` client
-    (only the ``msl``, ``sp`` and ``2t`` fields, by byte range). Steps are
-    3-hourly; the solver interpolates linearly to hourly values so every
+    The ECMWF IFS deterministic forecast, downloaded directly from ECMWF's
+    open-data service with the ``ecmwf-opendata`` client (only the
+    ``msl``, ``sp`` and ``2t`` fields, by byte range). Two grids are open:
+    0.25 degree (the default) and, since 20 October 2026, 0.1 degree,
+    interpolated from the same 9 km model and published about two hours
+    after the 0.25 degree files. The 0.1 degree files also carry the
+    model's own orography (surface geopotential ``z`` at step 0), which
+    is used instead of the inferred terrain below. Steps are 3-hourly to
+    144 h; the solver interpolates linearly to hourly values so every
     window has its start, end and the hours between. Licence: CC BY 4.0
     (attribution: ECMWF). The Bureau of Meteorology does not publish its
     own forecast pressure field openly (ACCESS model output is for paid
@@ -16,7 +21,8 @@ Forecast pressure (default): ECMWF open data
     is how QNH is defined. The terrain height is recovered from the model's
     own surface pressure, mean sea level pressure and 2 m temperature by
     inverting ECMWF's reduction to mean sea level, since the open data has
-    no orography field.
+    no orography field at 0.25 degree. At 0.1 degree the model orography is
+    read directly.
 
 Forecast pressure (alternative): Open-Meteo
     Open-Meteo's forecast API with the ECMWF IFS HRES 9 km model
@@ -95,6 +101,10 @@ def qnh_from_station_pressure(p_hpa, elev_m):
 
 ECMWF_ATTRIBUTION = "Forecast: ECMWF IFS open data (CC BY 4.0), © ECMWF"
 ECMWF_PARAMS = ["msl", "sp", "2t"]
+ECMWF_GRIDS = {"0.25": "0p25", "0.1": "0p1"}
+"""Open-data grid spacing (degrees, as text) to the ``ecmwf-opendata`` resolution."""
+ECMWF_PUBLISH_LAG_H = {"0p25": 8, "0p1": 10}
+"""Hours after base time to wait before asking for a run (0.1 degree comes ~2 h later)."""
 RD = 287.05  # J/(kg K), dry air
 G0 = 9.80665
 LAPSE = 0.0065
@@ -267,9 +277,15 @@ def read_grib_fields(path, bbox):
 
 
 def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
-    """Hourly :class:`Field` over ``[start, end]`` from 3-hourly GRIB fields."""
+    """Hourly :class:`Field` over ``[start, end]`` from 3-hourly GRIB fields.
+
+    When ``fields`` holds the model orography (``z``, surface geopotential,
+    as in the 0.1 degree files) on the same grid, terrain heights come from
+    it; otherwise they are recovered from the pressures.
+    """
     run = np.datetime64(run, "m")
-    steps = sorted({s for (_, s) in fields})
+    orography = next((v for (n, _), v in fields.items() if n == "z"), None)
+    steps = sorted({s for (n, s) in fields if n in ECMWF_PARAMS})
     for name in ECMWF_PARAMS:
         missing = [s for s in steps if (name, s) not in fields]
         if missing:
@@ -298,8 +314,11 @@ def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
             res[:, j] = np.interp(xi, x, flat[:, j])
         return res.reshape((xi.size,) + a.shape[1:])
 
-    # Terrain is a model constant: average the estimate over the steps.
-    elev_m = terrain_from_pressures(sp, msl, t2).mean(axis=0)
+    if orography is not None and orography[2].shape == msl.shape[1:]:
+        elev_m = orography[2] / G0  # geopotential (m2/s2) to metres
+    else:
+        # Terrain is a model constant: average the estimate over the steps.
+        elev_m = terrain_from_pressures(sp, msl, t2).mean(axis=0)
     qnh = qnh_from_station_pressure(interp(sp), np.clip(elev_m, -100, None)[None])
     return Field(lon, lat, hours, qnh, low_level_heights(lon, lat, elev_m * FT_PER_M))
 
@@ -362,18 +381,28 @@ def fetch_ecmwf_field(
     client=None,
     now=None,
     make_client=None,
+    grid: str = "0.25",
 ) -> Field:
-    """Forecast QNH over ``bbox`` from ECMWF IFS 0.25 degree open data.
+    """Forecast QNH over ``bbox`` from ECMWF IFS open data.
+
+    ``grid`` is ``"0.25"`` (default) or ``"0.1"``. The 0.1 degree grid
+    is about 9 km, carries the model orography, and comes about two hours
+    later; when no source can supply it the 0.25 degree grid is used
+    instead, and ``provenance["failed"]`` says why.
 
     ``source`` is ``auto`` (try :data:`ECMWF_SOURCES` in turn, moving on
     when one is unreachable, throttled or failing) or one ``ecmwf-opendata``
     source: ``ecmwf``, ``google``, ``aws`` or ``azure``. Every source serves
     the same files, so a download cached from one is used for all. The
-    returned field carries ``provenance``: the source and run used, and
-    what failed on the way. ``res`` is ignored (the grid is the model's
-    0.25 degree); it is accepted so the call matches
+    returned field carries ``provenance``: the source, run and grid used,
+    and what failed on the way. ``res`` is ignored (the grid is the
+    model's); it is accepted so the call matches
     :func:`fetch_open_meteo_field`.
     """
+    if str(grid) not in ECMWF_GRIDS:
+        raise ValueError(f"unknown ECMWF grid {grid!r}; use one of {tuple(ECMWF_GRIDS)}")
+    grid = str(grid)
+    resol = ECMWF_GRIDS[grid]
     if source == "auto":
         names = ECMWF_SOURCES
     elif source in ECMWF_SOURCES:
@@ -384,39 +413,52 @@ def fetch_ecmwf_field(
         make_client = lambda _name: client  # noqa: E731
     make_client = make_client or _default_client
 
-    runs = ecmwf_run_and_steps(start, end, now=now)
+    runs = ecmwf_run_and_steps(start, end, now=now, lag_hours=ECMWF_PUBLISH_LAG_H[resol])
     # A run already downloaded needs no network at all.
     for run, steps in runs:
-        cache = _cache_path(cache_dir, run, steps)
+        cache = _cache_path(cache_dir, run, steps, resol)
         if cache is not None and cache.exists():
             fld = field_from_ecmwf(read_grib_fields(cache, bbox), run, start, end)
-            fld.provenance = {"source": "cache", "run": str(run) + "Z", "failed": []}
+            fld.provenance = {"source": "cache", "run": str(run) + "Z", "grid": grid, "failed": []}
             return fld
 
     failed = []
     for name in names:
         try:
-            fld = _fetch_from(make_client(name), name, runs, bbox, start, end, cache_dir)
+            fld = _fetch_from(make_client(name), name, runs, bbox, start, end, cache_dir, resol)
         except SourceUnavailable as exc:
             failed.append(f"{ECMWF_SOURCE_NAMES[name]}: {exc}")
             continue
         fld.provenance["failed"] = failed
+        fld.provenance["grid"] = grid
+        return fld
+    if grid != "0.25":
+        # The finer grid comes later and from fewer copies: fall back.
+        fld = fetch_ecmwf_field(
+            bbox, start, end, source=source, cache_dir=cache_dir, now=now,
+            make_client=make_client, grid="0.25",
+        )
+        fld.provenance["failed"] = [f"{grid}° grid: " + "; ".join(failed)] + fld.provenance["failed"]
         return fld
     raise RuntimeError("could not reach ECMWF open data from any source (" + "; ".join(failed) + ")")
 
 
-def _cache_path(cache_dir, run, steps):
+def _cache_path(cache_dir, run, steps, resol="0p25"):
     if cache_dir is None:
         return None
-    return Path(cache_dir) / f"ecmwf-{str(run).replace(':', '')}-{steps[0]}-{steps[-1]}.grib2"
+    tag = "" if resol == "0p25" else f"-{resol}"
+    return Path(cache_dir) / f"ecmwf{tag}-{str(run).replace(':', '')}-{steps[0]}-{steps[-1]}.grib2"
 
 
-def _fetch_from(client, name, runs, bbox, start, end, cache_dir) -> Field:
+def _fetch_from(client, name, runs, bbox, start, end, cache_dir, resol="0p25") -> Field:
     """Newest published run from one source; older runs when one is missing."""
     errors = []
+    # The 0.1 degree files are split into surface and pressure-level
+    # files; asking for the surface level reads only the surface index.
+    extra = {} if resol == "0p25" else {"resol": resol, "levtype": "sfc"}
     for run, steps in runs:
-        cache = _cache_path(cache_dir, run, steps)
-        target = cache or Path(tempfile_name(f"ecmwf-{str(run).replace(':', '')}"))
+        cache = _cache_path(cache_dir, run, steps, resol)
+        target = cache or Path(tempfile_name(f"ecmwf-{resol}-{str(run).replace(':', '')}"))
         target.parent.mkdir(parents=True, exist_ok=True)
         when = run.astype(object)
         try:
@@ -427,7 +469,10 @@ def _fetch_from(client, name, runs, bbox, start, end, cache_dir) -> Field:
                 step=steps,
                 param=ECMWF_PARAMS,
                 target=str(target),
+                **extra,
             )
+            if resol != "0p25":
+                _append_orography(client, when, target, extra)
         except Exception as exc:  # noqa: BLE001 - classify, then move on
             if target.exists():
                 target.unlink()
@@ -447,6 +492,25 @@ def _fetch_from(client, name, runs, bbox, start, end, cache_dir) -> Field:
         fld.provenance = {"source": name, "run": str(run) + "Z", "failed": []}
         return fld
     raise SourceUnavailable("no published run covers this window yet (" + "; ".join(errors) + ")")
+
+
+def _append_orography(client, when, target: Path, extra: dict) -> None:
+    """Add the run's surface geopotential (step 0 only) to ``target``."""
+    orog = target.with_name(target.stem + "-z.grib2")
+    try:
+        client.retrieve(
+            date=when.strftime("%Y%m%d"), time=when.hour, type="fc", step=0,
+            param="z", target=str(orog), **extra,
+        )
+        with open(target, "ab") as out:
+            out.write(orog.read_bytes())
+    except Exception as exc:  # noqa: BLE001
+        # Without it the terrain is inferred from the pressures, as at
+        # 0.25 degree; only an unreachable source is worth failing over.
+        if _is_network_failure(exc) or _is_server_failure(exc):
+            raise
+    finally:
+        orog.unlink(missing_ok=True)
 
 
 def _short(exc: BaseException) -> str:

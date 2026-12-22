@@ -174,7 +174,7 @@ def cmd_example(args) -> int:
 def cmd_serve(args) -> int:
     from .web import serve
 
-    serve(args.host, args.port, verbose=args.verbose)
+    serve(args.host, args.port, verbose=args.verbose, grid=args.grid)
     return 0
 
 
@@ -193,11 +193,11 @@ def cmd_fetch_field(args) -> int:
         fld = sources.fetch_open_meteo_field(bbox, start, end, res=args.res)
         credit = sources.OPEN_METEO_ATTRIBUTION
     else:
-        fld = sources.fetch_ecmwf_field(bbox, start, end, source=args.mirror)
+        fld = sources.fetch_ecmwf_field(bbox, start, end, source=args.mirror, grid=args.grid)
         credit = sources.ECMWF_ATTRIBUTION
         prov = fld.provenance
         name = sources.ECMWF_SOURCE_NAMES.get(prov["source"], "the local cache")
-        print(f"ECMWF run {prov['run']} from {name}")
+        print(f"ECMWF run {prov['run']} ({prov.get('grid', '0.25')}° grid) from {name}")
         for f in prov["failed"]:
             print(f"  skipped {f}")
     fld.save(args.out)
@@ -296,11 +296,16 @@ def main(argv=None) -> int:
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--port", type=int, default=8000)
     w.add_argument("--verbose", action="store_true")
+    w.add_argument("--grid", choices=["0.25", "0.1"], default="0.25",
+                   help="ECMWF open-data grid for live windows (0.1 falls back to 0.25 when missing)")
     w.set_defaults(func=cmd_serve)
 
     ff = sub.add_parser("fetch-field", help="ECMWF IFS forecast QNH (Australian domain)")
     ff.add_argument("--provider", choices=["ecmwf", "open-meteo"], default="ecmwf",
-                    help="ECMWF open data 0.25° 3-hourly (default) or Open-Meteo 9 km hourly")
+                    help="ECMWF open data 3-hourly (default) or Open-Meteo 9 km hourly")
+    ff.add_argument("--grid", choices=["0.25", "0.1"], default="0.25",
+                    help="ECMWF open-data grid: 0.25° (default) or 0.1° with model orography, "
+                    "about 2 h later; 0.1 falls back to 0.25 when missing")
     ff.add_argument("--mirror", default="auto",
                     help="auto (default: ECMWF, then its Google, Amazon and Azure copies), or one of ecmwf, google, aws, azure")
     ff.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T10:00Z")

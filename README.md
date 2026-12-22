@@ -145,7 +145,7 @@ Registered Users.
   start to its end. Linear interpolation can't show a sub-3-hour wiggle
   between steps; a margin of 0.5–1 hPa covers that.
 - **QNH:** computed from the model's surface pressure and terrain height
-  with the ICAO standard atmosphere. The open data has no orography, so the
+  with the ICAO standard atmosphere. The 0.25° open data has no orography, so the
   terrain height is recovered from surface pressure, MSLP and 2 m
   temperature by inverting ECMWF's reduction to mean sea level.
 - **Sources and fallback:** ECMWF's own server first, then the copies
@@ -155,6 +155,13 @@ Registered Users.
   download is cached in `~/.cache/areaqnh`, so the same window needs no
   network the second time. The page says which run and source it used.
   `--mirror ecmwf|google|aws|azure` forces one source.
+- **0.1° grid:** `--grid 0.1` (on `fetch-field` and `serve`) uses ECMWF's
+  0.1° open data, open since 20 October 2026 and interpolated from the same
+  9 km model. Those files carry the model's own orography (`z` at step
+  0), so the terrain height is read rather than inferred. They appear about
+  two hours after the 0.25° files, so the run must be at least 10 hours
+  old; when no source has them, the 0.25° grid is used and the page says
+  so. A 0.1° step is about 6 MB of global fields (only Australia is kept).
 - **Checking the sources:** `areaqnh check-sources` tries a small
   download from each forecast source and the BoM observations and
   prints which answered and how fast.
