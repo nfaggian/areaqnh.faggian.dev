@@ -1,0 +1,484 @@
+"""Real data sources.
+
+Forecast pressure (default): ECMWF open data
+    The ECMWF IFS 0.25 degree deterministic forecast, downloaded directly
+    from ECMWF's open-data service with the ``ecmwf-opendata`` client
+    (only the ``msl``, ``sp`` and ``2t`` fields, by byte range). Steps are
+    3-hourly; the solver interpolates linearly to hourly values so every
+    window has its start, end and the hours between. Licence: CC BY 4.0
+    (attribution: ECMWF). The Bureau of Meteorology does not publish its
+    own forecast pressure field openly (ACCESS model output is for paid
+    Registered Users), which is why an open model is used. Only the
+    Australian domain is kept.
+
+    QNH at each grid point is computed from the model's surface pressure
+    and the model terrain height with the ICAO standard atmosphere, which
+    is how QNH is defined. The terrain height is recovered from the model's
+    own surface pressure, mean sea level pressure and 2 m temperature
+    (hypsometric equation), since the open data has no orography field.
+
+Forecast pressure (alternative): Open-Meteo
+    Open-Meteo's forecast API with the ECMWF IFS HRES 9 km model
+    (``models=ecmwf_ifs``, hourly). CC BY 4.0, free for non-commercial use,
+    rate limited (600 calls a minute, 5,000 an hour, 10,000 a day).
+
+Station observations
+    Bureau of Meteorology latest-observation XML files on the anonymous
+    FTP service (``ftp://ftp.bom.gov.au/anon/gen/fwo/IDx60920.xml``, one per
+    state, updated every 10 minutes). Under the anonymous FTP terms this
+    material is for personal, non-commercial use and may not be supplied to
+    anyone else, so observations are only cached locally and never written
+    into anything meant for publishing. Source: Bureau of Meteorology,
+    © Commonwealth of Australia.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+
+from .solver import Field
+from .verify import Observation
+
+FT_PER_M = 3.28084
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_MODEL = "ecmwf_ifs"
+OPEN_METEO_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0), ECMWF IFS model"
+BOM_FTP = "ftp://ftp.bom.gov.au/anon/gen/fwo/"
+BOM_STATES = {
+    "NT": "IDD60920",
+    "NSW": "IDN60920",
+    "ACT": "IDN60920",
+    "QLD": "IDQ60920",
+    "SA": "IDS60920",
+    "TAS": "IDT60920",
+    "VIC": "IDV60920",
+    "WA": "IDW60920",
+}
+BOM_ATTRIBUTION = (
+    "Observations: Bureau of Meteorology, © Commonwealth of Australia. "
+    "Anonymous FTP data, personal non-commercial use only; not for redistribution."
+)
+USER_AGENT = "areaqnh/0.1 (+https://github.com/nfaggian/areaqnh.faggian.dev)"
+CACHE_DIR = Path.home() / ".cache" / "areaqnh"
+AUSTRALIA_BBOX = (110.0, -45.0, 155.0, -9.0)
+"""West, south, east, north: the Australian domain fetches are limited to."""
+
+
+# ---------------------------------------------------------------- physics
+
+
+def qnh_from_station_pressure(p_hpa, elev_m):
+    """QNH (hPa) from station pressure and elevation, ICAO standard atmosphere.
+
+    ``QNH = (p^0.190263 + 8.417286e-5 * h)^(1 / 0.190263)`` with ``p`` in hPa
+    and ``h`` in metres.
+    """
+    n = 0.190263
+    p = np.asarray(p_hpa, dtype=float)
+    h = np.asarray(elev_m, dtype=float)
+    return (p**n + 8.417286e-5 * h) ** (1.0 / n)
+
+
+# ---------------------------------------------------------------- ECMWF open data
+
+ECMWF_ATTRIBUTION = "Forecast: ECMWF IFS open data (CC BY 4.0), © ECMWF"
+ECMWF_PARAMS = ["msl", "sp", "2t"]
+RD = 287.05  # J/(kg K), dry air
+G0 = 9.80665
+LAPSE = 0.0065
+
+
+def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 4):
+    """Model terrain height (m) from surface pressure, MSLP and 2 m temperature.
+
+    Hypsometric equation with the layer mean temperature taken as the 2 m
+    temperature plus half a standard lapse over the height.
+    """
+    sp = np.asarray(sp_hpa, dtype=float)
+    msl = np.asarray(msl_hpa, dtype=float)
+    t2 = np.asarray(t2_k, dtype=float)
+    h = np.zeros(np.broadcast(sp, msl, t2).shape)
+    for _ in range(iterations):
+        tbar = t2 + 0.5 * LAPSE * h
+        h = RD * tbar / G0 * np.log(msl / sp)
+    return h
+
+
+def read_grib_fields(path, bbox):
+    """``{(shortName, step_h): (lon, lat, values[lat, lon])}`` inside ``bbox``.
+
+    Latitudes come back ascending (south to north). Needs ``eccodes``.
+    """
+    import eccodes
+
+    west, south, east, north = bbox
+    out = {}
+    with open(path, "rb") as fh:
+        while True:
+            gid = eccodes.codes_grib_new_from_file(fh)
+            if gid is None:
+                break
+            try:
+                name = eccodes.codes_get(gid, "shortName")
+                step = int(eccodes.codes_get(gid, "endStep"))
+                ni = eccodes.codes_get(gid, "Ni")
+                nj = eccodes.codes_get(gid, "Nj")
+                vals = eccodes.codes_get_values(gid).reshape(nj, ni)
+                lats = eccodes.codes_get_array(gid, "latitudes").reshape(nj, ni)[:, 0]
+                lons = eccodes.codes_get_array(gid, "longitudes").reshape(nj, ni)[0, :]
+            finally:
+                eccodes.codes_release(gid)
+            lons = np.where(lons > 180, lons - 360, lons)
+            order_x = np.argsort(lons)
+            lons, vals = lons[order_x], vals[:, order_x]
+            order_y = np.argsort(lats)
+            lats, vals = lats[order_y], vals[order_y]
+            xs = (lons >= west - 1e-6) & (lons <= east + 1e-6)
+            ys = (lats >= south - 1e-6) & (lats <= north + 1e-6)
+            out[(name, step)] = (lons[xs], lats[ys], vals[np.ix_(ys, xs)])
+    return out
+
+
+def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
+    """Hourly :class:`Field` over ``[start, end]`` from 3-hourly GRIB fields."""
+    run = np.datetime64(run, "m")
+    steps = sorted({s for (_, s) in fields})
+    for name in ECMWF_PARAMS:
+        missing = [s for s in steps if (name, s) not in fields]
+        if missing:
+            raise ValueError(f"ECMWF data is missing {name} at steps {missing}")
+    lon, lat, _ = fields[("msl", steps[0])]
+    step_times = np.array([run + np.timedelta64(s * 60, "m") for s in steps])
+
+    def stack(name, scale=1.0):
+        return np.stack([fields[(name, s)][2] * scale for s in steps])
+
+    msl = stack("msl", 0.01)  # Pa -> hPa
+    sp = stack("sp", 0.01)
+    t2 = stack("2t")
+    hours = np.arange(
+        np.datetime64(start, "h"), np.datetime64(end, "h") + np.timedelta64(1, "h"), np.timedelta64(1, "h")
+    ).astype("datetime64[m]")
+    if hours[0] < step_times[0] or hours[-1] > step_times[-1]:
+        raise ValueError("ECMWF steps do not cover the window")
+    x = (step_times - step_times[0]).astype(float)
+    xi = (hours - step_times[0]).astype(float)
+
+    def interp(a):
+        flat = a.reshape(a.shape[0], -1)
+        res = np.empty((xi.size, flat.shape[1]))
+        for j in range(flat.shape[1]):
+            res[:, j] = np.interp(xi, x, flat[:, j])
+        return res.reshape((xi.size,) + a.shape[1:])
+
+    # Terrain is a model constant: average the estimate over the steps.
+    elev_m = terrain_from_pressures(sp, msl, t2).mean(axis=0)
+    qnh = qnh_from_station_pressure(interp(sp), np.clip(elev_m, -100, None)[None])
+    return Field(lon, lat, hours, qnh, elev_m * FT_PER_M)
+
+
+def ecmwf_run_and_steps(start, end, now=None, lag_hours: int = 8):
+    """Candidate runs (newest first) and the 3-hourly steps covering the window.
+
+    A run is a candidate when its base time is at or before the window
+    start and at least ``lag_hours`` old (open data appears some hours
+    after base time). The caller falls back to older runs if a download
+    fails.
+    """
+    start = np.datetime64(start, "h")
+    end = np.datetime64(end, "h")
+    now = np.datetime64("now", "h") if now is None else np.datetime64(now, "h")
+    latest = min(now - np.timedelta64(lag_hours, "h"), start)
+    day = latest.astype("datetime64[D]").astype("datetime64[h]")
+    run = day + np.timedelta64((int((latest - day).astype(int)) // 6) * 6, "h")
+    out = []
+    for k in range(4):
+        r = run - np.timedelta64(6 * k, "h")
+        s0 = int((start - r).astype(int)) // 3 * 3
+        s1 = -(-int((end - r).astype(int)) // 3) * 3
+        if s1 <= 144:
+            out.append((r, list(range(s0, s1 + 1, 3))))
+    return out
+
+
+def fetch_ecmwf_field(
+    bbox: tuple[float, float, float, float],
+    start: np.datetime64,
+    end: np.datetime64,
+    res: float | None = None,
+    source: str = "ecmwf",
+    cache_dir: Path | None = CACHE_DIR,
+    client=None,
+    now=None,
+) -> Field:
+    """Forecast QNH over ``bbox`` from ECMWF IFS 0.25 degree open data.
+
+    ``source`` is any ``ecmwf-opendata`` source: ``ecmwf`` (ECMWF's own
+    server), ``aws``, ``azure`` or ``google`` mirrors. ``res`` is ignored
+    (the grid is the model's 0.25 degree); it is accepted so the call
+    matches :func:`fetch_open_meteo_field`.
+    """
+    if client is None:
+        from ecmwf.opendata import Client
+
+        # Few, short retries: a run that isn't published yet should fall
+        # back to the previous run quickly rather than wait for minutes.
+        client = Client(
+            source=source, model="ifs", resol="0p25", maximum_retries=2, retry_after=5
+        )
+    errors = []
+    for run, steps in ecmwf_run_and_steps(start, end, now=now):
+        key = f"ecmwf-{str(run).replace(':', '')}-{steps[0]}-{steps[-1]}"
+        cache = Path(cache_dir) / f"{key}.grib2" if cache_dir is not None else None
+        target = cache or Path(tempfile_name(key))
+        if cache is None or not cache.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            when = run.astype(object)
+            try:
+                client.retrieve(
+                    date=when.strftime("%Y%m%d"),
+                    time=when.hour,
+                    type="fc",
+                    step=steps,
+                    param=ECMWF_PARAMS,
+                    target=str(target),
+                )
+            except Exception as exc:  # noqa: BLE001 - try the previous run
+                errors.append(f"{run}Z: {exc}")
+                if target.exists():
+                    target.unlink()
+                continue
+        fields = read_grib_fields(target, bbox)
+        return field_from_ecmwf(fields, run, start, end)
+    raise RuntimeError("no ECMWF open-data run covers this window: " + "; ".join(errors))
+
+
+def tempfile_name(stem: str) -> str:
+    import tempfile
+
+    return str(Path(tempfile.gettempdir()) / f"{stem}.grib2")
+
+
+# ---------------------------------------------------------------- Open-Meteo
+
+
+def _grid(bbox, res):
+    west, south, east, north = bbox
+    lon = np.round(np.arange(west, east + res / 2, res), 4)
+    lat = np.round(np.arange(south, north + res / 2, res), 4)
+    return lon, lat
+
+
+def _http_json(url: str, timeout: float = 60.0):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def parse_open_meteo(batches: list, lon: np.ndarray, lat: np.ndarray) -> Field:
+    """Assemble Open-Meteo multi-location responses into a :class:`Field`.
+
+    ``batches`` are the decoded JSON responses in request order; together
+    they hold one entry per grid point in row-major (lat, lon) order.
+    """
+    points = []
+    for b in batches:
+        points.extend(b if isinstance(b, list) else [b])
+    ny, nx = lat.size, lon.size
+    if len(points) != ny * nx:
+        raise ValueError(f"expected {ny * nx} points, got {len(points)}")
+    times = np.array(points[0]["hourly"]["time"], dtype="datetime64[m]")
+    nt = times.size
+    sp = np.full((nt, ny * nx), np.nan)
+    elev = np.full(ny * nx, np.nan)
+    for i, p in enumerate(points):
+        if list(p["hourly"]["time"]) != list(points[0]["hourly"]["time"]):
+            raise ValueError("Open-Meteo points returned different time axes")
+        vals = p["hourly"].get("surface_pressure")
+        if vals is None:
+            raise ValueError("Open-Meteo response has no surface_pressure")
+        sp[:, i] = np.array([np.nan if v is None else v for v in vals], dtype=float)
+        elev[i] = p.get("elevation", 0.0) or 0.0
+    qnh = qnh_from_station_pressure(sp, elev[None, :]).reshape(nt, ny, nx)
+    if np.isnan(qnh).any():
+        # Fill the odd missing value from its neighbours in time.
+        for t in range(nt):
+            bad = np.isnan(qnh[t])
+            if bad.any():
+                ref = qnh[t - 1] if t > 0 else qnh[t + 1]
+                qnh[t][bad] = ref[bad]
+    return Field(lon, lat, times, qnh, (elev * FT_PER_M).reshape(ny, nx))
+
+
+def fetch_open_meteo_field(
+    bbox: tuple[float, float, float, float],
+    start: np.datetime64,
+    end: np.datetime64,
+    res: float = 0.5,
+    model: str = OPEN_METEO_MODEL,
+    batch: int = 100,
+    cache_dir: Path | None = CACHE_DIR,
+    max_calls_per_minute: int = 500,
+    fetch=_http_json,
+) -> Field:
+    """Forecast QNH on a regular grid over ``bbox`` (west, south, east, north).
+
+    Requests go out in batches of ``batch`` locations and are paced to stay
+    under Open-Meteo's free-tier per-minute limit. The assembled field is
+    cached on disk so repeat runs for the same window cost nothing.
+    """
+    lon, lat = _grid(bbox, res)
+    start = np.datetime64(start, "h")
+    end = np.datetime64(end, "h")
+    key = hashlib.sha1(
+        json.dumps([list(map(float, bbox)), res, model, str(start), str(end)]).encode()
+    ).hexdigest()[:16]
+    if cache_dir is not None:
+        cache = Path(cache_dir) / f"openmeteo-{key}.npz"
+        if cache.exists():
+            return Field.load(cache)
+
+    yy, xx = np.meshgrid(lat, lon, indexing="ij")
+    flat_lat, flat_lon = yy.ravel(), xx.ravel()
+    batches = []
+    calls_this_minute, minute_start = 0, time.monotonic()
+    for i in range(0, flat_lat.size, batch):
+        n = min(batch, flat_lat.size - i)
+        if calls_this_minute + n > max_calls_per_minute:
+            wait = 60 - (time.monotonic() - minute_start)
+            if wait > 0:
+                time.sleep(wait)
+            calls_this_minute, minute_start = 0, time.monotonic()
+        query = {
+            "latitude": ",".join(f"{v:.4f}" for v in flat_lat[i : i + n]),
+            "longitude": ",".join(f"{v:.4f}" for v in flat_lon[i : i + n]),
+            "hourly": "surface_pressure,pressure_msl",
+            "models": model,
+            "start_hour": str(start)[:13] + ":00",
+            "end_hour": str(end)[:13] + ":00",
+            "timezone": "GMT",
+        }
+        batches.append(fetch(OPEN_METEO_URL + "?" + urllib.parse.urlencode(query)))
+        calls_this_minute += n
+    fld = parse_open_meteo(batches, lon, lat)
+    if cache_dir is not None:
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        fld.save(cache)
+    return fld
+
+
+# ---------------------------------------------------------------- BoM obs
+
+
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_bom_observations(xml_bytes: bytes) -> list[Observation]:
+    """Stations' latest QNH from a BoM ``IDx60920.xml`` observations file.
+
+    Uses ``qnh_pres`` only (the actual QNH); stations that don't report it
+    are skipped. Station height (``stn-height``, metres) becomes ``elev_ft``.
+    """
+    root = ET.fromstring(xml_bytes)
+    out = []
+    for stn in root.iter("station"):
+        lat, lon = _float(stn.get("lat")), _float(stn.get("lon"))
+        height = _float(stn.get("stn-height"))
+        name = stn.get("description") or stn.get("stn-name") or stn.get("wmo-id") or ""
+        wmo = stn.get("wmo-id") or ""
+        if lat is None or lon is None:
+            continue
+        for period in stn.iter("period"):
+            t = period.get("time-utc")
+            if not t:
+                continue
+            qnh = None
+            for el in period.iter("element"):
+                if el.get("type") == "qnh_pres":
+                    qnh = _float(el.text)
+            if qnh is None:
+                continue
+            when = np.datetime64(t[:16], "m")
+            out.append(
+                Observation(
+                    when,
+                    lon,
+                    lat,
+                    (height or 0.0) * FT_PER_M,
+                    qnh,
+                    f"{wmo} {name}".strip(),
+                )
+            )
+    return out
+
+
+def _ftp_bytes(url: str, timeout: float = 60.0) -> bytes:
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        return resp.read()
+
+
+def fetch_bom_observations(states=("VIC", "NSW", "TAS", "SA"), fetch=_ftp_bytes):
+    """Latest QNH observations for the given states from the BoM anonymous FTP.
+
+    For personal, non-commercial use only (BoM anonymous FTP terms).
+    """
+    products = sorted({BOM_STATES[s.upper()] for s in states})
+    obs = []
+    for pid in products:
+        obs.extend(parse_bom_observations(fetch(f"{BOM_FTP}{pid}.xml")))
+    return obs
+
+
+OBS_COLUMNS = ["station", "time", "lon", "lat", "elev_ft", "qnh"]
+
+
+def append_observations(path: str | Path, obs: list[Observation]) -> int:
+    """Add observations to a local CSV, skipping (station, time) repeats.
+
+    Returns the number of new rows. BoM data stays on this machine.
+    """
+    path = Path(path)
+    seen = set()
+    if path.exists():
+        with open(path, newline="") as fh:
+            seen = {(r["station"], r["time"]) for r in csv.DictReader(fh)}
+    new = [o for o in obs if (o.station, str(o.time) + "Z") not in seen]
+    write_header = not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", newline="") as fh:
+        w = csv.writer(fh)
+        if write_header:
+            w.writerow(OBS_COLUMNS)
+        for o in new:
+            w.writerow(
+                [o.station, str(o.time) + "Z", o.lon, o.lat, round(o.elev_ft), round(o.qnh, 1)]
+            )
+    return len(new)
+
+
+def bbox_of(areas, pad: float = 0.5, domain=AUSTRALIA_BBOX):
+    """Bounding box of the areas (padded), clipped to the Australian domain."""
+    import shapely
+
+    minx, miny, maxx, maxy = shapely.unary_union([a.polygon for a in areas]).bounds
+    west = max(math.floor((minx - pad) * 4) / 4, domain[0])
+    south = max(math.floor((miny - pad) * 4) / 4, domain[1])
+    east = min(math.ceil((maxx + pad) * 4) / 4, domain[2])
+    north = min(math.ceil((maxy + pad) * 4) / 4, domain[3])
+    if west >= east or south >= north:
+        raise ValueError("the areas lie outside the Australian domain (110-155E, 9-45S)")
+    return (west, south, east, north)

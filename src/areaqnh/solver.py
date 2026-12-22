@@ -1,0 +1,320 @@
+"""Area QNH solver: areas x 3-hour windows -> issued whole-hPa values."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, mapping, shape
+from shapely.geometry.base import BaseGeometry
+
+from . import constraints
+from .bands import MAX_NEIGHBOUR_DIFF_HPA, TOLERANCE_HPA, Band, solve_bands
+from .geometry import band_polygons, boundary_line, cell_mask
+
+LOW_LEVEL_FT = 1000.0
+WINDOW_HOURS = 3
+
+
+@dataclass
+class Field:
+    """Forecast QNH on a regular lon/lat grid.
+
+    ``qnh`` has shape ``(time, lat, lon)``; ``elev_ft`` has shape
+    ``(lat, lon)``; ``times`` are ``numpy.datetime64`` in UTC.
+    """
+
+    lon: np.ndarray
+    lat: np.ndarray
+    times: np.ndarray
+    qnh: np.ndarray
+    elev_ft: np.ndarray
+
+    def __post_init__(self) -> None:
+        self.lon = np.asarray(self.lon, dtype=float)
+        self.lat = np.asarray(self.lat, dtype=float)
+        self.times = np.asarray(self.times, dtype="datetime64[m]")
+        self.qnh = np.asarray(self.qnh, dtype=float)
+        self.elev_ft = np.asarray(self.elev_ft, dtype=float)
+        nt, ny, nx = self.qnh.shape
+        if (nt, ny, nx) != (self.times.size, self.lat.size, self.lon.size):
+            raise ValueError("qnh must have shape (len(times), len(lat), len(lon))")
+        if self.elev_ft.shape != (ny, nx):
+            raise ValueError("elev_ft must have shape (len(lat), len(lon))")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Field":
+        """Load an ``.npz`` with arrays ``lon, lat, times, qnh, elev_ft``."""
+        with np.load(path) as data:
+            return cls(data["lon"], data["lat"], data["times"], data["qnh"], data["elev_ft"])
+
+    def save(self, path: str | Path) -> None:
+        np.savez_compressed(
+            path, lon=self.lon, lat=self.lat, times=self.times, qnh=self.qnh, elev_ft=self.elev_ft
+        )
+
+    def period_slice(self, start: np.datetime64, end: np.datetime64) -> np.ndarray:
+        """Indices of time steps in ``[start, end]`` (both ends inclusive)."""
+        idx = np.nonzero((self.times >= start) & (self.times <= end))[0]
+        if idx.size == 0:
+            raise ValueError(f"field has no time steps between {start} and {end}")
+        return idx
+
+
+@dataclass
+class Area:
+    id: str
+    polygon: BaseGeometry
+
+
+def load_areas(path: str | Path) -> list[Area]:
+    """Read areas from GeoJSON; each feature needs an ``id`` property."""
+    data = json.loads(Path(path).read_text())
+    return [
+        Area(str(f["properties"]["id"]), shape(f["geometry"])) for f in data["features"]
+    ]
+
+
+@dataclass
+class IssuedBand:
+    value: int
+    band: Band
+    polygon: BaseGeometry
+
+    @property
+    def max_error(self) -> float:
+        return self.band.error(self.value)
+
+
+@dataclass
+class Piece:
+    """The forecast for one area over one (sub-)period."""
+
+    area_id: str
+    start: np.datetime64
+    end: np.datetime64
+    bands: list[IssuedBand]
+    lines: list[LineString | None]
+    """Boundary between ``bands[j]`` and ``bands[j + 1]``."""
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def period(self) -> str:
+        end = _hour(self.end) or 24
+        return f"{_hour(self.start):02d}/{end:02d}"
+
+    @property
+    def max_error(self) -> float:
+        return max((b.max_error for b in self.bands), default=0.0)
+
+
+@dataclass
+class Solution:
+    window_start: np.datetime64
+    window_end: np.datetime64
+    pieces: list[Piece]
+    conflicts: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.conflicts and all(p.bands for p in self.pieces)
+
+    def messages(self, gazetteer=None, amendment: bool = False) -> str:
+        from .message import format_messages
+
+        return format_messages(self, gazetteer=gazetteer, amendment=amendment)
+
+    def to_geojson(self) -> dict:
+        features = []
+        for p in self.pieces:
+            for j, b in enumerate(p.bands):
+                features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": mapping(b.polygon),
+                        "properties": {
+                            "area_id": p.area_id,
+                            "start": str(p.start) + "Z",
+                            "end": str(p.end) + "Z",
+                            "period": p.period,
+                            "band": j,
+                            "value": b.value,
+                            "accepts": [b.band.lower, b.band.upper],
+                            "max_error_hpa": round(b.max_error, 2),
+                            "low_level_cells": b.band.n_cells,
+                        },
+                    }
+                )
+        return {"type": "FeatureCollection", "features": features}
+
+
+def _hour(t: np.datetime64) -> int:
+    return int((t - t.astype("datetime64[D]")).astype("timedelta64[h]").astype(int))
+
+
+def window_for(issue_or_start: np.datetime64, hours: int = WINDOW_HOURS) -> tuple:
+    start = np.datetime64(issue_or_start, "m")
+    return start, start + np.timedelta64(hours * 60, "m")
+
+
+def time_partitions(start: np.datetime64, end: np.datetime64, step_h: int = 1):
+    """All splits of ``[start, end]`` on whole hours, fewest periods first."""
+    n = int((end - start) / np.timedelta64(step_h, "h"))
+    cuts = [start + np.timedelta64(i * step_h, "h") for i in range(1, n)]
+    for k in range(0, len(cuts) + 1):
+        for chosen in itertools.combinations(cuts, k):
+            bounds = [start, *chosen, end]
+            yield list(zip(bounds[:-1], bounds[1:]))
+
+
+@dataclass
+class _PeriodResult:
+    start: np.datetime64
+    end: np.datetime64
+    bands: list[Band]
+    mid: np.ndarray
+
+
+def _solve_period(fld: Field, mask: np.ndarray, start, end, tol, max_diff, bin_width):
+    idx = fld.period_slice(start, end)
+    q = fld.qnh[idx]
+    hi_grid = q.max(axis=0)
+    lo_grid = q.min(axis=0)
+    bands = solve_bands(hi_grid[mask], lo_grid[mask], tol, max_diff, bin_width)
+    if bands is None:
+        return None
+    return _PeriodResult(start, end, bands, (hi_grid + lo_grid) / 2)
+
+
+def solve_area(
+    fld: Field,
+    area: Area,
+    start: np.datetime64,
+    end: np.datetime64,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    low_level_ft: float = LOW_LEVEL_FT,
+    bin_width: float = 0.1,
+) -> list[Piece]:
+    """Best pieces for one area: no time split if possible, then fewest bands."""
+    mask = cell_mask(area.polygon, fld.lon, fld.lat) & (fld.elev_ft < low_level_ft)
+    if not mask.any():
+        return [
+            Piece(area.id, start, end, [], [], ["no low-level grid points in this area"])
+        ]
+
+    best = None
+    best_key = None
+    best_periods = None
+    for partition in time_partitions(start, end):
+        if best_periods is not None and len(partition) > best_periods:
+            break
+        results = []
+        for s, e in partition:
+            r = _solve_period(fld, mask, s, e, tol, max_diff, bin_width)
+            if r is None:
+                break
+            results.append(r)
+        else:
+            n_pieces = sum(len(r.bands) for r in results)
+            err = max(b.error() for r in results for b in r.bands)
+            key = (n_pieces, err)
+            if best_key is None or key < best_key:
+                best, best_key, best_periods = results, key, len(partition)
+
+    if best is None:
+        return [
+            Piece(
+                area.id,
+                start,
+                end,
+                [],
+                [],
+                ["no feasible forecast even with hourly time splits"],
+            )
+        ]
+
+    pieces = []
+    for r in best:
+        thresholds = [
+            (lo_band.m_max + hi_band.m_min) / 2
+            for lo_band, hi_band in zip(r.bands[:-1], r.bands[1:])
+        ]
+        polys = band_polygons(fld.lon, fld.lat, r.mid, thresholds, area.polygon)
+        lines, warnings = [], []
+        for t in thresholds:
+            line, n = boundary_line(fld.lon, fld.lat, r.mid, t, area.polygon)
+            lines.append(line)
+            if n > 1:
+                warnings.append(f"the {t:.1f} hPa boundary has {n} pieces; described by the longest")
+            if line is None:
+                warnings.append(f"no boundary line found at {t:.1f} hPa")
+        issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
+        pieces.append(Piece(area.id, r.start, r.end, issued, lines, warnings))
+    return pieces
+
+
+def _overlaps(a: Piece, b: Piece) -> bool:
+    return a.start < b.end and b.start < a.end
+
+
+def solve(
+    fld: Field,
+    areas: list[Area],
+    window_start: np.datetime64,
+    hours: int = WINDOW_HOURS,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    low_level_ft: float = LOW_LEVEL_FT,
+    bin_width: float = 0.1,
+) -> Solution:
+    """Solve every area for one validity window and reconcile neighbours."""
+    start, end = window_for(window_start, hours)
+    pieces: list[Piece] = []
+    for area in areas:
+        pieces.extend(
+            solve_area(fld, area, start, end, tol, max_diff, low_level_ft, bin_width)
+        )
+
+    # Every issued band is a node; touching bands in overlapping periods
+    # (inside an area or across a shared boundary) must stay within max_diff.
+    nodes = {(pi, j): b for pi, p in enumerate(pieces) for j, b in enumerate(p.bands)}
+    edges = []
+    for pi, p in enumerate(pieces):
+        edges += [((pi, j), (pi, j + 1)) for j in range(len(p.bands) - 1)]
+    keys = list(nodes)
+    for a, b in itertools.combinations(keys, 2):
+        if a[0] == b[0]:
+            continue
+        pa, pb = pieces[a[0]], pieces[b[0]]
+        if pa.area_id == pb.area_id or not _overlaps(pa, pb):
+            continue
+        ga, gb = nodes[a].polygon, nodes[b].polygon
+        if ga.is_empty or gb.is_empty:
+            continue
+        if shapely.intersects(ga.buffer(1e-6), gb):
+            edges.append((a, b))
+
+    conflicts = []
+    if nodes:
+        bounds = {k: (b.band.lower, b.band.upper) for k, b in nodes.items()}
+        preferred = {k: b.band.preferred for k, b in nodes.items()}
+        try:
+            values = constraints.assign(bounds, preferred, edges, max_diff)
+        except constraints.InfeasibleError as exc:
+            pi, j = exc.node
+            conflicts.append(
+                f"area {pieces[pi].area_id} {pieces[pi].period}: neighbour rule cannot be met ({exc})"
+            )
+            values = {k: b.value for k, b in nodes.items()}
+        for (pi, j), v in values.items():
+            pieces[pi].bands[j].value = int(v)
+
+    for p in pieces:
+        if not p.bands:
+            conflicts.append(f"area {p.area_id} {p.period}: {'; '.join(p.warnings)}")
+    return Solution(start, end, pieces, conflicts)

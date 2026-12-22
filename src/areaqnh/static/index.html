@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Area QNH solver · Nathan Faggian</title>
+<meta name="description" content="Whole-hPa Area QNH forecasts that meet the Bureau of Meteorology ±5 hPa rules, with the bands on a map and a verification score.">
+<meta name="theme-color" content="#0b0d0e">
+<link rel="preload" href="/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="/favicon-48.png" sizes="48x48" type="image/png">
+<link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
+<script>try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/leaflet.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <div class="container">
+    <a class="brand" href="https://faggian.dev/" aria-label="faggian.dev home"><img src="/favicon-192.png" alt="" width="30" height="30"></a>
+    <ul>
+      <li><a href="https://faggian.dev/blog/">Blog</a></li>
+      <li><a href="https://github.com/nfaggian/areaqnh.faggian.dev">Source</a></li>
+      <li><button class="theme" id="theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Toggle light/dark"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button></li>
+    </ul>
+  </div>
+</nav>
+
+<main id="main">
+  <header class="post-head">
+    <canvas id="field" aria-hidden="true"></canvas>
+    <div class="container">
+      <p class="eyebrow">Aviation forecasting · Solver</p>
+      <h1>Area QNH solver</h1>
+      <p class="lede">One whole-hPa altimeter setting per area for each 3-hour window, within ±5&nbsp;hPa of every point below 1,000&nbsp;ft, with neighbours no more than 5&nbsp;hPa apart. Areas split along isobars, or in time, only when they have to.</p>
+    </div>
+  </header>
+
+  <div class="container">
+    <section class="app" aria-label="Solver">
+      <aside class="panel" aria-label="Inputs">
+        <div class="group">
+          <small class="k">Data</small>
+          <div class="chips" id="sources" role="group" aria-label="Data source">
+            <button type="button" data-src="calm" aria-pressed="false">Calm</button>
+            <button type="button" data-src="front" aria-pressed="true">Front</button>
+            <button type="button" data-src="deepening-low" aria-pressed="false">Deepening low</button>
+            <button type="button" data-src="live" aria-pressed="false">Live forecast</button>
+            <button type="button" data-src="upload" aria-pressed="false">Your files</button>
+          </div>
+          <p class="hint" id="src-note">Synthetic areas S1–S4 and a made-up pressure field. Not real PCA areas or weather.</p>
+          <div class="uploads" id="uploads" hidden>
+            <label data-for="upload">Forecast field <span>.npz: lon, lat, times, qnh, elev_ft</span><input type="file" id="f-field" accept=".npz"></label>
+            <label>Areas <span>.geojson with an id per area</span><input type="file" id="f-areas" accept=".geojson,.json"></label>
+            <label data-for="upload">Observations <span>optional .csv: time, lon, lat, elev_ft, qnh</span><input type="file" id="f-obs" accept=".csv"></label>
+            <label data-for="upload">Place names <span>optional .csv: name, lat, lon</span><input type="file" id="f-gaz" accept=".csv"></label>
+            <button class="btn" type="button" id="run-upload">Solve</button>
+            <div id="live-actions" hidden>
+              <button class="btn btn-sm" type="button" id="refresh-obs">Fetch latest BoM obs</button>
+              <p class="hint">BoM updates station QNH every 10 minutes. Each fetch adds to a cache on this machine.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <label class="row" for="window"><small class="k">Window (UTC)</small></label>
+          <select id="window" aria-label="Validity window"></select>
+        </div>
+
+        <div class="group">
+          <div class="row"><small class="k">Margin held back</small><output id="margin-out">0 hPa</output></div>
+          <input type="range" id="margin" min="0" max="2" step="0.5" value="0" aria-describedby="margin-note">
+          <p class="hint" id="margin-note">Solves to ±(5 − margin) so forecast error has room.</p>
+          <label class="check"><input type="checkbox" id="amd"> Issue as amendment (AMD)</label>
+        </div>
+
+        <div class="group">
+          <small class="k">Showing</small>
+          <div class="chips chips-sm" id="slots" role="group" aria-label="Hour within the window"></div>
+        </div>
+
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </aside>
+
+      <div class="mapwrap">
+        <div id="map" role="region" aria-label="Map of areas and bands"></div>
+        <div class="legend" id="legend" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="label"><small>01</small><h2>Message</h2></div>
+      <div>
+        <div class="msgbar"><button class="btn btn-sm" type="button" id="copy">Copy</button></div>
+        <pre class="msg" id="messages">…</pre>
+        <div id="flags"></div>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="label"><small>02</small><h2>Pieces</h2><p class="count">Each area and period, with the values issued and the worst error against the forecast.</p></div>
+      <div class="tablewrap"><table id="pieces"><thead><tr><th>Area</th><th>Period</th><th>Values (hPa)</th><th>Worst error</th></tr></thead><tbody></tbody></table></div>
+    </section>
+
+    <section class="block">
+      <div class="label"><small>03</small><h2>Verification</h2><p class="count" id="verify-note">Issued values against observed QNH at stations below 1,000 ft.</p></div>
+      <div>
+        <div class="bigs" id="bigs"></div>
+        <div class="tablewrap"><table id="byarea"><thead><tr><th>Area</th><th>Obs</th><th>Within tolerance</th><th>Bias</th><th>MAE</th><th>Worst</th></tr></thead><tbody></tbody></table></div>
+        <div id="misses"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <canvas id="strip" aria-hidden="true"></canvas>
+  <div class="container">
+    <span>© <span id="y">2026</span> Nathan Faggian · faggian.dev · Views are my own.</span>
+    <span>Rules: Bureau of Meteorology Area QNH guide · Live forecast: ECMWF open data (CC BY 4.0) · Map © OpenStreetMap contributors © CARTO</span>
+  </div>
+</footer>
+<script src="/leaflet.js"></script>
+<script src="/app.js" defer></script>
+</body>
+</html>
