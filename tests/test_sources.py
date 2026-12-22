@@ -288,6 +288,68 @@ def test_fetch_ecmwf_stops_when_the_server_is_unreachable(tmp_path):
         sources.fetch_ecmwf_field(
             (140.0, -40.0, 142.0, -38.0), np.datetime64("2026-12-22T10:00"),
             np.datetime64("2026-12-22T13:00"), cache_dir=tmp_path, client=Down(),
-            now=np.datetime64("2026-12-22T09:40"),
+            now=np.datetime64("2026-12-22T09:40"), source="ecmwf",
         )
     assert Down.calls == 1
+
+
+def test_fetch_ecmwf_falls_back_to_the_next_source(tmp_path):
+    pytest.importorskip("eccodes")
+
+    class Down:
+        def retrieve(self, **kw):
+            raise ConnectionError("proxy refused")
+
+    class Throttled:
+        calls = 0
+
+        def retrieve(self, **kw):
+            Throttled.calls += 1
+            raise RuntimeError("503 Server Error: Service Unavailable (SlowDown)")
+
+    good = _FakeClient(None)
+    clients = {"ecmwf": Down(), "google": Throttled(), "aws": good}
+    start = np.datetime64("2026-12-22T10:00")
+    fld = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 142.0, -38.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, make_client=clients.__getitem__,
+        now=np.datetime64("2026-12-22T09:40"),
+    )
+    assert fld.provenance["source"] == "aws"
+    assert fld.provenance["run"] == "2026-12-22T00Z"
+    assert len(fld.provenance["failed"]) == 2
+    assert Throttled.calls == 1  # a throttled source isn't hammered for older runs
+    # The next call is served from the cache, with no network at all.
+    again = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 142.0, -38.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, make_client=lambda name: Down(),
+        now=np.datetime64("2026-12-22T09:40"),
+    )
+    assert again.provenance["source"] == "cache"
+
+
+def test_fetch_ecmwf_reports_every_source_failing(tmp_path):
+    class Down:
+        def retrieve(self, **kw):
+            raise ConnectionError("proxy refused")
+
+    with pytest.raises(RuntimeError, match="any source") as err:
+        sources.fetch_ecmwf_field(
+            (140.0, -40.0, 142.0, -38.0), np.datetime64("2026-12-22T10:00"),
+            np.datetime64("2026-12-22T13:00"), cache_dir=tmp_path,
+            make_client=lambda name: Down(), now=np.datetime64("2026-12-22T09:40"),
+        )
+    for name in ("Google", "Amazon", "Azure"):
+        assert name in str(err.value)
+
+
+def test_bom_observations_keep_the_states_that_answer():
+    def fetch(url):
+        if "IDW" in url:
+            raise OSError("timed out")
+        return b"<product><observations></observations></product>"
+
+    obs = sources.fetch_bom_observations(["VIC", "WA"], fetch=fetch)
+    assert obs == [] and len(obs.failed) == 1 and "IDW60920" in obs.failed[0]
+    with pytest.raises(RuntimeError, match="could not fetch BoM"):
+        sources.fetch_bom_observations(["WA"], fetch=fetch)

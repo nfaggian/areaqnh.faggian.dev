@@ -51,7 +51,6 @@ def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, in
     if len(bands) < 2:
         return [Clause("REST", b.value, []) for b in bands], []
     lines = list(piece.lines) + [None] * (len(bands) - 1 - len(piece.lines))
-
     # "REST" goes to whichever end band covers more of the area.
     if bands[0].polygon.area > bands[-1].polygon.area:
         bands.reverse()
@@ -86,9 +85,14 @@ def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
     clauses, _ = plan(piece)
     if len(clauses) == 1:
         return f"AREA {piece.area_id}: {clauses[0].value}"
+    # Snapped lines carry the names of their corners.
+    named = {}
+    for line, names in zip(piece.lines, piece.line_labels or []):
+        if line is not None and names:
+            named[id(line)] = "/".join(names)
 
     def desc(line) -> str:
-        return describe_line(line, gazetteer)
+        return named.get(id(line)) or describe_line(line, gazetteer)
 
     parts = []
     for c in clauses:

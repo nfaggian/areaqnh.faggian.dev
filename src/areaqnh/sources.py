@@ -38,6 +38,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import math
 import time
 import urllib.parse
@@ -263,65 +264,143 @@ def ecmwf_run_and_steps(start, end, now=None, lag_hours: int = 8):
     return out
 
 
+# ECMWF's own server first, then the copies ECMWF publishes on public
+# clouds. Google's copy was the quickest and steadiest in testing; Amazon's
+# throttles bursts of the byte-range requests the client makes.
+ECMWF_SOURCES = ("ecmwf", "google", "aws", "azure")
+ECMWF_SOURCE_NAMES = {
+    "ecmwf": "ECMWF's own server",
+    "google": "ECMWF's copy on Google Cloud",
+    "aws": "ECMWF's copy on Amazon Web Services",
+    "azure": "ECMWF's copy on Microsoft Azure",
+}
+
+
+class SourceUnavailable(RuntimeError):
+    """A whole source failed (unreachable, throttled or erroring)."""
+
+
+def _default_client(source: str):
+    from ecmwf.opendata import Client
+
+    # Few, short retries: a run that isn't published yet should fall back
+    # to the previous run quickly rather than wait for minutes.
+    return Client(source=source, model="ifs", resol="0p25", maximum_retries=2, retry_after=5)
+
+
 def fetch_ecmwf_field(
     bbox: tuple[float, float, float, float],
     start: np.datetime64,
     end: np.datetime64,
     res: float | None = None,
-    source: str = "ecmwf",
+    source: str = "auto",
     cache_dir: Path | None = CACHE_DIR,
     client=None,
     now=None,
+    make_client=None,
 ) -> Field:
     """Forecast QNH over ``bbox`` from ECMWF IFS 0.25 degree open data.
 
-    ``source`` is any ``ecmwf-opendata`` source: ``ecmwf`` (ECMWF's own
-    server), ``aws``, ``azure`` or ``google`` mirrors. ``res`` is ignored
-    (the grid is the model's 0.25 degree); it is accepted so the call
-    matches :func:`fetch_open_meteo_field`.
+    ``source`` is ``auto`` (try :data:`ECMWF_SOURCES` in turn, moving on
+    when one is unreachable, throttled or failing) or one ``ecmwf-opendata``
+    source: ``ecmwf``, ``google``, ``aws`` or ``azure``. Every source serves
+    the same files, so a download cached from one is used for all. The
+    returned field carries ``provenance``: the source and run used, and
+    what failed on the way. ``res`` is ignored (the grid is the model's
+    0.25 degree); it is accepted so the call matches
+    :func:`fetch_open_meteo_field`.
     """
-    if client is None:
-        from ecmwf.opendata import Client
+    if source == "auto":
+        names = ECMWF_SOURCES
+    elif source in ECMWF_SOURCES:
+        names = (source,)
+    else:
+        raise ValueError(f"unknown ECMWF source {source!r}; use auto or one of {ECMWF_SOURCES}")
+    if client is not None:
+        make_client = lambda _name: client  # noqa: E731
+    make_client = make_client or _default_client
 
-        # Few, short retries: a run that isn't published yet should fall
-        # back to the previous run quickly rather than wait for minutes.
-        client = Client(
-            source=source, model="ifs", resol="0p25", maximum_retries=2, retry_after=5
-        )
+    runs = ecmwf_run_and_steps(start, end, now=now)
+    # A run already downloaded needs no network at all.
+    for run, steps in runs:
+        cache = _cache_path(cache_dir, run, steps)
+        if cache is not None and cache.exists():
+            fld = field_from_ecmwf(read_grib_fields(cache, bbox), run, start, end)
+            fld.provenance = {"source": "cache", "run": str(run) + "Z", "failed": []}
+            return fld
+
+    failed = []
+    for name in names:
+        try:
+            fld = _fetch_from(make_client(name), name, runs, bbox, start, end, cache_dir)
+        except SourceUnavailable as exc:
+            failed.append(f"{ECMWF_SOURCE_NAMES[name]}: {exc}")
+            continue
+        fld.provenance["failed"] = failed
+        return fld
+    raise RuntimeError("could not reach ECMWF open data from any source (" + "; ".join(failed) + ")")
+
+
+def _cache_path(cache_dir, run, steps):
+    if cache_dir is None:
+        return None
+    return Path(cache_dir) / f"ecmwf-{str(run).replace(':', '')}-{steps[0]}-{steps[-1]}.grib2"
+
+
+def _fetch_from(client, name, runs, bbox, start, end, cache_dir) -> Field:
+    """Newest published run from one source; older runs when one is missing."""
     errors = []
-    for run, steps in ecmwf_run_and_steps(start, end, now=now):
-        key = f"ecmwf-{str(run).replace(':', '')}-{steps[0]}-{steps[-1]}"
-        cache = Path(cache_dir) / f"{key}.grib2" if cache_dir is not None else None
-        target = cache or Path(tempfile_name(key))
-        if cache is None or not cache.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            when = run.astype(object)
-            try:
-                client.retrieve(
-                    date=when.strftime("%Y%m%d"),
-                    time=when.hour,
-                    type="fc",
-                    step=steps,
-                    param=ECMWF_PARAMS,
-                    target=str(target),
-                )
-            except Exception as exc:  # noqa: BLE001 - try the previous run
-                errors.append(f"{run}Z: {exc}")
-                if target.exists():
-                    target.unlink()
-                if _is_network_failure(exc):
-                    # The server is unreachable; older runs won't help.
-                    raise RuntimeError(
-                        f"could not reach ECMWF open data ({source} source)"
-                    ) from exc
-                continue
-        fields = read_grib_fields(target, bbox)
-        return field_from_ecmwf(fields, run, start, end)
-    raise RuntimeError(
-        "no published ECMWF open-data run covers this window yet ("
-        + "; ".join(e[:120] for e in errors)
-        + ")"
-    )
+    for run, steps in runs:
+        cache = _cache_path(cache_dir, run, steps)
+        target = cache or Path(tempfile_name(f"ecmwf-{str(run).replace(':', '')}"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        when = run.astype(object)
+        try:
+            client.retrieve(
+                date=when.strftime("%Y%m%d"),
+                time=when.hour,
+                type="fc",
+                step=steps,
+                param=ECMWF_PARAMS,
+                target=str(target),
+            )
+        except Exception as exc:  # noqa: BLE001 - classify, then move on
+            if target.exists():
+                target.unlink()
+            if _is_network_failure(exc):
+                raise SourceUnavailable("could not connect") from exc
+            if _is_server_failure(exc):
+                raise SourceUnavailable(f"server error ({_short(exc)})") from exc
+            errors.append(f"{run}Z: {_short(exc)}")  # not published yet: older run
+            continue
+        try:
+            fld = field_from_ecmwf(read_grib_fields(target, bbox), run, start, end)
+        except Exception as exc:  # noqa: BLE001 - a broken file is the source's fault
+            target.unlink(missing_ok=True)
+            raise SourceUnavailable(f"unreadable file for {run}Z ({_short(exc)})") from exc
+        if cache is None:
+            target.unlink(missing_ok=True)
+        fld.provenance = {"source": name, "run": str(run) + "Z", "failed": []}
+        return fld
+    raise SourceUnavailable("no published run covers this window yet (" + "; ".join(errors) + ")")
+
+
+def _short(exc: BaseException) -> str:
+    return str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__
+
+
+def _is_server_failure(exc: BaseException) -> bool:
+    """True for throttling or server errors (HTTP 429 or 5xx)."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status is not None and (status == 429 or status >= 500):
+            return True
+        if re.search(r"\b(429|50[0-4])\b|SlowDown|Service Unavailable", str(exc)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def _is_network_failure(exc: BaseException) -> bool:
@@ -336,6 +415,37 @@ def _is_network_failure(exc: BaseException) -> bool:
             return True
         exc = exc.__cause__ or exc.__context__
     return False
+
+
+def check_ecmwf_sources(start, end, make_client=None, now=None) -> list[dict]:
+    """Try a small download (one step of MSL pressure) from every source.
+
+    Returns one row per source: name, ok, seconds and the run or error.
+    """
+    import time as _time
+
+    make_client = make_client or _default_client
+    run, steps = ecmwf_run_and_steps(start, end, now=now)[-1]  # oldest: surely published
+    rows = []
+    for name in ECMWF_SOURCES:
+        t0 = _time.monotonic()
+        target = Path(tempfile_name(f"check-{name}"))
+        when = run.astype(object)
+        try:
+            make_client(name).retrieve(
+                date=when.strftime("%Y%m%d"), time=when.hour, type="fc",
+                step=steps[0], param="msl", target=str(target),
+            )
+            ok, detail = True, f"run {run}Z"
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, _short(exc)
+        finally:
+            target.unlink(missing_ok=True)
+        rows.append(
+            {"source": name, "name": ECMWF_SOURCE_NAMES[name], "ok": ok,
+             "seconds": round(_time.monotonic() - t0, 1), "detail": detail}
+        )
+    return rows
 
 
 def tempfile_name(stem: str) -> str:
@@ -508,15 +618,36 @@ def _ftp_bytes(url: str, timeout: float = 60.0) -> bytes:
         return resp.read()
 
 
-def fetch_bom_observations(states=("VIC", "NSW", "TAS", "SA"), fetch=_ftp_bytes):
+ALL_STATES = ("NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA")
+
+
+class Observations(list):
+    """Observations plus the products that could not be fetched."""
+
+    failed: list
+
+
+def fetch_bom_observations(states=ALL_STATES, fetch=_ftp_bytes, tries: int = 2):
     """Latest QNH observations for the given states from the BoM anonymous FTP.
 
-    For personal, non-commercial use only (BoM anonymous FTP terms).
+    Each state's product is tried ``tries`` times; a state that still fails
+    is listed in ``.failed`` and the others are kept. Raises only when every
+    product fails. For personal, non-commercial use only (BoM anonymous FTP
+    terms).
     """
     products = sorted({BOM_STATES[s.upper()] for s in states})
-    obs = []
+    obs = Observations()
+    obs.failed = []
     for pid in products:
-        obs.extend(parse_bom_observations(fetch(f"{BOM_FTP}{pid}.xml")))
+        for attempt in range(tries):
+            try:
+                obs.extend(parse_bom_observations(fetch(f"{BOM_FTP}{pid}.xml")))
+                break
+            except Exception as exc:  # noqa: BLE001 - keep the other states
+                if attempt == tries - 1:
+                    obs.failed.append(f"{pid}: {_short(exc)}")
+    if products and len(obs.failed) == len(products):
+        raise RuntimeError("could not fetch BoM observations (" + "; ".join(obs.failed) + ")")
     return obs
 
 

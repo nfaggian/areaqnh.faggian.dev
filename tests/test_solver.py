@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 import shapely
@@ -329,3 +331,28 @@ def test_plan_key_orders_pieces_then_periods_then_error():
     assert _plan_key(three_periods) < _plan_key(two_periods_four_pieces)
     assert _plan_key(two_periods_three_pieces) < _plan_key(three_periods)
     assert _plan_key([result(2, 1.0)]) < _plan_key([result(2, 2.0)])
+def test_split_lines_are_named_by_points_and_match_the_map():
+    from areaqnh import synthetic, zones
+    from areaqnh.solver import solve
+
+    gaz = zones.load_points()
+    fld = synthetic.field("front")
+    window = np.datetime64("2026-12-22T01:00")
+    sol = solve(fld, synthetic.areas(), window, points=gaz)
+    assert sol.ok
+    text = sol.messages(gazetteer=gaz)
+    snapped = [p for p in sol.pieces if p.line_labels]
+    assert snapped, "expected at least one snapped split line"
+    names = {loc.name for loc in gaz.locations}
+    for p in snapped:
+        for labels in p.line_labels:
+            # A corner is a named point, or a coordinate where none fitted.
+            assert all(lbl in names or re.fullmatch(r"\d{4}S\d{5}E", lbl) for lbl in labels)
+            assert all(lbl in text for lbl in labels)
+    used = [lbl for p in snapped for labels in p.line_labels for lbl in labels]
+    assert sum(lbl in names for lbl in used) > len(used) / 2
+    # Every low cell still accepts its band's value: checked by the solver's
+    # own bounds on each band.
+    for p in sol.pieces:
+        for b in p.bands:
+            assert b.band.lower <= b.value <= b.band.upper

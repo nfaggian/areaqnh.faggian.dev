@@ -54,13 +54,23 @@ areaqnh demo                    # synthetic scenarios -> examples/output/
 http://127.0.0.1:8000, styled like faggian.dev/blog: a full-screen map of
 Australia with floating panels.
 
-- **Top bar:** data source. It opens on the ECMWF live forecast; if that
-  can't be reached it falls back to the front example. Three made-up
-  examples and your own files are one click away.
+- **Top bar:** data source: the real ECMWF forecast, or your own files.
+  If no ECMWF source can be reached the page says so; it never swaps in
+  made-up data. The made-up examples are for testing only: open
+  `/?example=front` (or `calm`, `deepening-low`).
 - **Map:** the issued values shaded by QNH (lighter is lower), forecast
   isobars every 2 hPa for the hour shown, zone outlines, stations within
   or outside ±5 hPa, and optional aerodromes and navaids. Hover for
   details; click a zone for its values.
+- **Forecast error layer:** the issued Area QNH minus the forecast QNH at
+  every grid point below 1,000 ft, for the hour on the timeline, blue
+  (issued below the forecast) through grey to red (above), −5 to +5 hPa.
+  Ground above 1,000 ft is hatched, since the ±5 hPa rule doesn't apply
+  there. Hover for the value.
+- **Base map:** land, country borders and state borders from
+  [Natural Earth](https://www.naturalearthdata.com) (public domain),
+  bundled in `static/basemap.json` by `tools/build_basemap.py`, so they
+  show with no internet. Map tiles are a separate switch.
 - **Timeline:** the current 3-hour window and the next ones, hour by hour,
   with a play button.
 - **Left panel:** margin, amendment and layer switches.
@@ -68,7 +78,7 @@ Australia with floating panels.
   error, and verification against observations.
 
 The server listens on 127.0.0.1 only. Map tiles come from CARTO and
-OpenStreetMap, so the base map needs internet.
+OpenStreetMap and need internet; the bundled base map doesn't.
 
 ## Zones and named points
 
@@ -86,7 +96,15 @@ PCA locations". `src/areaqnh/data/au_points.csv` holds 1,998 Australian
 aerodromes (ICAO codes such as YSMI) and navaids from
 [OurAirports](https://ourairports.com/data/) (public domain), built by
 `tools/build_points.py`. Split-line corners within 25 km of one are named
-after it; the rest are written as coordinates. Airservices' own geographic
+after it; the rest are written as coordinates.
+
+**Snapped split lines:** each split line is simplified to a few corners,
+and each corner is moved to the nearest named point (within 75 km, then
+50, 30 and 15 km). The zone is then re-split along that named line and
+every low-level grid point is checked again: the snapped line is kept
+only if every band still meets ±5 hPa and neighbouring bands stay within
+5 hPa. So the map and the message show the same line. Where no named
+line passes, the isobar is kept and the message says so. Airservices' own geographic
 location codes and waypoints (such as MARR or MIKIS in the BoM examples)
 come from the AIP, which is copyright Airservices with no open licence,
 so they aren't included.
@@ -111,7 +129,16 @@ Registered Users.
   with the ICAO standard atmosphere. The open data has no orography, so the
   terrain height is recovered from surface pressure, MSLP and 2 m
   temperature by inverting ECMWF's reduction to mean sea level.
-- **Mirrors:** `--mirror aws|azure|google` uses ECMWF's cloud mirrors.
+- **Sources and fallback:** ECMWF's own server first, then the copies
+  ECMWF keeps on Google Cloud, Amazon and Azure. A source that can't be
+  reached, is throttled or errors is skipped for the next one; a run not
+  published yet falls back to the previous run on the same source. A
+  download is cached in `~/.cache/areaqnh`, so the same window needs no
+  network the second time. The page says which run and source it used.
+  `--mirror ecmwf|google|aws|azure` forces one source.
+- **Checking the sources:** `areaqnh check-sources` tries a small
+  download from each forecast source and the BoM observations and
+  prints which answered and how fast.
 
 **Observations: BoM station QNH** from the anonymous FTP service
 (`ftp://ftp.bom.gov.au/anon/gen/fwo/IDx60920.xml`, one file per state,
@@ -124,7 +151,7 @@ during a window to build up a verification set.
 
 ```bash
 areaqnh fetch-field --areas areas.geojson --window 2026-12-22T10:00Z --out field.npz
-areaqnh fetch-obs --states VIC,NSW,TAS,SA
+areaqnh fetch-obs            # all states; one that fails doesn't stop the rest
 areaqnh solve --field field.npz --areas areas.geojson --window 2026-12-22T10:00Z --geojson sol.geojson
 areaqnh verify --solution sol.geojson --obs ~/.cache/areaqnh/bom-obs.csv
 ```

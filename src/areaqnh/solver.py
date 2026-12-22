@@ -121,6 +121,8 @@ class Piece:
     """Boundary between ``bands[j]`` and ``bands[j + 1]``: every piece of it
     (a ``MultiLineString`` when the isobar crosses the area more than once)."""
     warnings: list[str] = field(default_factory=list)
+    line_labels: list[list[str]] | None = None
+    """Names or coordinates of each line's corners, when lines were snapped."""
 
     @property
     def period(self) -> str:
@@ -387,7 +389,9 @@ def _band_stats(value: int, hi: np.ndarray, lo: np.ndarray, tol: float) -> Band:
     )
 
 
-def _finalise(grid: _AreaGrid, piece: Piece, tol: float) -> Piece:
+def _finalise(
+    grid: _AreaGrid, piece: Piece, tol: float, max_diff: int = MAX_NEIGHBOUR_DIFF_HPA, points=None
+) -> Piece:
     """Redraw one piece from its final values.
 
     The error of a value ``v`` at a point is ``err(v) = max(hi - v, v - lo)
@@ -426,7 +430,47 @@ def _finalise(grid: _AreaGrid, piece: Piece, tol: float) -> Piece:
             lines.append(None)
         else:
             lines.append(parts[0] if len(parts) == 1 else MultiLineString(parts))
-    return Piece(piece.area_id, piece.start, piece.end, bands, lines, list(piece.warnings))
+    warnings = list(piece.warnings)
+    labels = None
+    if len(bands) > 1:
+        snapped = _snap(grid, piece, bands, lines, points, tol, max_diff)
+        if snapped is not None:
+            bands, lines, labels = snapped
+        else:
+            warnings.append("split lines kept as isobars: no simplified line met the tolerance")
+    return Piece(piece.area_id, piece.start, piece.end, bands, lines, warnings, labels)
+
+
+def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff):
+    """Split lines through named points (or plain coordinates), if they hold.
+
+    Runs on the final values: a snapped line is used only if every band
+    still accepts its final value at all its low-level sample points.
+    Lines with several separate parts are left as isobars.
+    """
+    from .snapping import SNAP_RADII_KM, snap_piece
+
+    if any(line is None or line.geom_type != "LineString" for line in lines):
+        return None
+    hi, lo = grid.hi_lo(piece.start, piece.end)
+    cells = grid.cells
+    step = float(max(np.abs(np.diff(grid.fld.lon)).min(), np.abs(np.diff(grid.fld.lat)).min()))
+    radii = SNAP_RADII_KM if points is not None else (0.0,)
+    for radius in radii:
+        out = snap_piece(
+            grid.area.polygon, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
+            [b.polygon for b in bands], lines, points, radius, tol, max_diff,
+        )
+        if out is None:
+            continue
+        if not all(sb.lower <= b.value <= sb.upper for sb, b in zip(out.bands, bands)):
+            continue
+        issued = [
+            IssuedBand(b.value, dataclasses.replace(sb, value=b.value), poly)
+            for b, sb, poly in zip(bands, out.bands, out.polygons)
+        ]
+        return issued, list(out.lines), out.labels
+    return None
 
 
 def solve_area(
@@ -439,11 +483,16 @@ def solve_area(
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
     tighten: float = 0,
+    points=None,
 ) -> list[Piece]:
-    """Best pieces for one area on its own (no neighbours considered)."""
+    """Best pieces for one area on its own (no neighbours considered).
+
+    With ``points`` (a :class:`~areaqnh.geometry.Gazetteer`), split lines
+    are re-drawn through named points where the tolerance still holds.
+    """
     grid = _AreaGrid(fld, area, low_level_ft)
     pieces = _band_area(grid, start, end, tol, max_diff, bin_width, tighten)
-    return [_finalise(grid, p, tol) for p in pieces]
+    return [_finalise(grid, p, tol, max_diff, points) for p in pieces]
 
 
 def _overlaps(a: Piece, b: Piece) -> bool:
@@ -565,6 +614,7 @@ def solve(
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
     refine_factor: int = REFINE,
+    points=None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -649,11 +699,11 @@ def solve(
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
-                final = [_finalise(grids[p.area_id], p, tol) for p in pieces]
+                final = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
                 break
             continue
 
-        final = [_finalise(grids[p.area_id], p, tol) for p in pieces]
+        final = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
