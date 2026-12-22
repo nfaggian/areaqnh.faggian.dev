@@ -41,6 +41,11 @@ bilinear between grid nodes and sampled this finely for the banding, the
 band boundaries and the final check."""
 
 
+EDGE_SAMPLES = 12
+"""Points per grid step at which band edges are checked (see
+:meth:`_AreaGrid.worst`)."""
+
+
 @dataclass
 class Field:
     """Forecast QNH on a regular lon/lat grid.
@@ -251,7 +256,9 @@ class _AreaGrid:
         self.x = refine_axis(fld.lon[self.xs], factor)
         self.y = refine_axis(fld.lat[self.ys], factor)
         self.xx, self.yy = np.meshgrid(self.x, self.y)
-        self.low = refine(fld.elev_ft[self.ys, self.xs], factor) < low_level_ft
+        self.elev = refine(fld.elev_ft[self.ys, self.xs], factor)
+        self.low_level_ft = low_level_ft
+        self.low = self.elev < low_level_ft
         grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
         inside = shapely.contains_xy(grown, self.xx, self.yy)
         self.inside = inside
@@ -286,21 +293,73 @@ class _AreaGrid:
             )
         return self._periods[key]
 
-    def worst(self, polygon: BaseGeometry, value: float, start, end) -> float:
-        """Worst error of ``value`` over the low-level points inside ``polygon``."""
+    def worst(self, polygon: BaseGeometry, value: float, start, end, along: BaseGeometry | None = None) -> float:
+        """Worst error of ``value`` over the low-level points inside ``polygon``.
+
+        Checked at the sample points inside it and, with ``along`` (the
+        split lines), every ``1 / EDGE_SAMPLES`` of a grid step just inside
+        its edges where they run along those lines. The field is bilinear
+        between sample points, so within a polygon its highest and lowest
+        values lie at sample points or on the edges: a straight split line
+        that passes between sample points is checked where it runs, not
+        only at the points either side of it.
+        """
         if polygon.is_empty:
             return 0.0
+        hi, lo = self.hi_lo(start, end)
+        worst = 0.0
         minx, miny, maxx, maxy = polygon.bounds
         xs = np.nonzero((self.x >= minx) & (self.x <= maxx))[0]
         ys = np.nonzero((self.y >= miny) & (self.y <= maxy))[0]
-        if xs.size == 0 or ys.size == 0:
-            return 0.0
-        sl = np.ix_(ys, xs)
-        inside = self.low[sl] & shapely.contains_xy(polygon, self.xx[sl], self.yy[sl])
-        if not inside.any():
-            return 0.0
-        hi, lo = self.hi_lo(start, end)
-        return float(np.maximum(hi[sl][inside] - value, value - lo[sl][inside]).max())
+        if xs.size and ys.size:
+            sl = np.ix_(ys, xs)
+            inside = self.low[sl] & shapely.contains_xy(polygon, self.xx[sl], self.yy[sl])
+            if inside.any():
+                worst = float(np.maximum(hi[sl][inside] - value, value - lo[sl][inside]).max())
+        x, y = self._edge_points(polygon) if along is not None and not along.is_empty else (np.empty(0), np.empty(0))
+        if x.size:
+            near = shapely.dwithin(shapely.points(x, y), along, 1e-4)
+            x, y = x[near], y[near]
+        if x.size:
+            if not self.no_low_ground:
+                low = self._at(self.elev, x, y) < self.low_level_ft
+                x, y = x[low], y[low]
+            if x.size:
+                e = np.maximum(self._at(hi, x, y) - value, value - self._at(lo, x, y))
+                worst = max(worst, float(e.max()))
+        return worst
+
+    def _edge_points(self, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
+        """Points just inside ``polygon``'s edges, ``EDGE_SAMPLES`` per grid step."""
+        spacing = float(abs(self.x[1] - self.x[0])) * self.factor / EDGE_SAMPLES if self.x.size > 1 else 0.01
+        inner = polygon.buffer(-1e-6)
+        if inner.is_empty:
+            return np.empty(0), np.empty(0)
+        pts = []
+        for poly in getattr(inner, "geoms", [inner]):
+            if poly.geom_type != "Polygon":
+                continue
+            for ring in [poly.exterior, *poly.interiors]:
+                n = max(int(ring.length / spacing), 4)
+                d = np.linspace(0.0, ring.length, n, endpoint=False)
+                pts.append(shapely.get_coordinates(shapely.line_interpolate_point(ring, d)))
+        if not pts:
+            return np.empty(0), np.empty(0)
+        xy = np.concatenate(pts)
+        keep = (xy[:, 0] >= self.x.min()) & (xy[:, 0] <= self.x.max()) & (xy[:, 1] >= self.y.min()) & (xy[:, 1] <= self.y.max())
+        return xy[keep, 0], xy[keep, 1]
+
+    def _at(self, arr: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Bilinear value of a refined ``(lat, lon)`` array at points."""
+        fx = np.interp(x, self.x, np.arange(self.x.size)) if self.x[0] < self.x[-1] else np.interp(x, self.x[::-1], np.arange(self.x.size)[::-1])
+        fy = np.interp(y, self.y, np.arange(self.y.size)) if self.y[0] < self.y[-1] else np.interp(y, self.y[::-1], np.arange(self.y.size)[::-1])
+        i0 = np.clip(np.floor(fx).astype(int), 0, self.x.size - 2)
+        j0 = np.clip(np.floor(fy).astype(int), 0, self.y.size - 2)
+        wx, wy = np.clip(fx - i0, 0, 1), np.clip(fy - j0, 0, 1)
+        return (
+            arr[j0, i0] * (1 - wx) * (1 - wy) + arr[j0, i0 + 1] * wx * (1 - wy)
+            + arr[j0 + 1, i0] * (1 - wx) * wy + arr[j0 + 1, i0 + 1] * wx * wy
+        )
 
 
 def _window(axis: np.ndarray, span) -> slice:
@@ -820,6 +879,12 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
         )
         if out is None:
             return None
+        along = shapely.unary_union([p.cutter for p in out.parts]) if out.parts else None
+        if not grid.no_low_ground and along is not None and any(
+            grid.worst(poly, v, piece.start, piece.end, along) > tol + 1e-9
+            for poly, v in zip(out.polygons, out.values)
+        ):
+            return None  # out between the sample points, along a split line
         texts = {p.line.wkb: p.text for p in out.parts}
         cutters = {p.line.wkb: shapely.intersection(p.cutter, area_edge) for p in out.parts}
         issued = [IssuedBand(sb.value, sb, poly) for sb, poly in zip(out.bands, out.polygons)]
@@ -1031,8 +1096,9 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
         if not p.bands:
             continue
         grid = grids[p.area_id]
+        along = shapely.unary_union(list(p.part_cutters.values())) if p.part_cutters else None
         for b in p.bands:
-            b.checked_error = grid.worst(b.polygon, b.value, p.start, p.end)
+            b.checked_error = grid.worst(b.polygon, b.value, p.start, p.end, along)
             if grid.no_low_ground:
                 continue  # no low-level points: nothing for the rule to hold at
             if b.checked_error > tol + 1e-6:
