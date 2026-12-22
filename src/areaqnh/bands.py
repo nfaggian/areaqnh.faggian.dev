@@ -349,9 +349,12 @@ def banding_options(
             mask = (cols[None, :] >= (lower[:n] - vmin)[:, None]) & (
                 cols[None, :] <= (upper[:n] - vmin)[:, None]
             )
-            runs.append((n, mask, prefix[s + 1 : s + n + 1] - prefix[s]))
+            # Values a band does not accept cost inf, so adding the best
+            # predecessor below gives inf there, as masking would.
+            cost = np.where(mask, prefix[s + 1 : s + n + 1] - prefix[s], np.inf)
+            runs.append((n, cost))
         else:
-            runs.append((0, None, None))
+            runs.append((0, None))
 
     layers: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     prev = None
@@ -361,6 +364,13 @@ def banding_options(
         cur = np.full((nb + 1, nv), np.inf)
         par_s = np.full((nb + 1, nv), -1, dtype=np.int64)
         par_j = np.full((nb + 1, nv), -1, dtype=np.int64)
+        if k > 1:
+            # Best predecessor value within max_diff, for every start at once.
+            cand = np.where(sh_valid[None, :, :], prev[:, sh_idx], np.inf)
+            pick = np.argmin(cand, axis=1)
+            pv_all = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
+            pj_all = sh_idx[pick, cols[None, :]]
+            live = np.isfinite(prev).any(axis=1)
         for s in range(nb):
             if k == 1:
                 if s > 0:
@@ -368,17 +378,13 @@ def banding_options(
                 pv = np.zeros(nv)
                 pj = np.full(nv, -1, dtype=np.int64)
             else:
-                row = prev[s]
-                if not np.isfinite(row).any():
+                if not live[s]:
                     continue
-                cand = np.where(sh_valid, row[sh_idx], np.inf)
-                pick = np.argmin(cand, axis=0)
-                pv = cand[pick, cols]
-                pj = sh_idx[pick, cols]
-            n, mask, band_cost = runs[s]
+                pv, pj = pv_all[s], pj_all[s]
+            n, band_cost = runs[s]
             if not n:
                 continue
-            tot = np.where(mask, pv[None, :] + band_cost, np.inf)
+            tot = pv[None, :] + band_cost
             seg = cur[s + 1 : s + n + 1]
             better = tot < seg - 1e-9
             if better.any():

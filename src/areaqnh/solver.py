@@ -363,6 +363,7 @@ def _band_area(
     tighten: float = 0,
     weights: SplitWeights | None = None,
     split_high: bool = False,
+    solved: dict | None = None,
 ) -> list[Piece]:
     """Banding for one area, before the values are final.
 
@@ -379,6 +380,9 @@ def _band_area(
     (cut where the banding cut the sorted cells); they only say which bands
     touch, so that neighbours can be reconciled. The issued geometry comes
     from :func:`_finalise`.
+
+    ``solved`` caches the period bandings; it may be shared between calls
+    that differ only in ``split_high`` (the split works on the result).
     """
     w = SplitWeights.parse(weights)
     area = grid.area
@@ -387,7 +391,7 @@ def _band_area(
     if grid.no_low_ground:
         return [_free_piece(grid, start, end)]
 
-    solved: dict[tuple, list | None] = {}
+    solved = {} if solved is None else solved
 
     def period(s, e):
         if (s, e) not in solved:
@@ -1061,16 +1065,19 @@ def solve(
     weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
     grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
-    cache: dict[tuple[str, float], list[Piece]] = {}
+    cache: dict[tuple[str, float, bool], list[Piece]] = {}
     drawn: dict[tuple, Piece] = {}  # finalised pieces, see _finalise_cached
 
     split_high = {a.id: False for a in areas}
+
+    periods: dict[tuple[str, float], dict] = {}
 
     def banded(aid: str, level: float, split: bool = False) -> list[Piece]:
         key = (aid, level, split)
         if key not in cache:
             cache[key] = _band_area(
-                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split
+                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split,
+                periods.setdefault((aid, level), {}),
             )
         return cache[key]
 
