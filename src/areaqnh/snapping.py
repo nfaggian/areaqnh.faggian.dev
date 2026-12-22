@@ -24,10 +24,13 @@ from shapely.geometry import LineString, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import split
 
-from .bands import Band, feasible_interval, preferred_value
+from .bands import Band, best_value, feasible_interval, preferred_value
 from .geometry import Gazetteer, format_point, haversine_km, is_closed
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
+SNAP_SHAPES = ((0.25, 5), (0.5, 4), (1.0, 3))
+"""``(simplify_deg, max_points)`` pairs tried for each split line: the
+default detailed line, and two coarser ones with fewer corners."""
 
 
 @dataclass
@@ -37,6 +40,8 @@ class SnappedPiece:
     lines: list[LineString]
     labels: list[list[str]]
     radius_km: float
+    cell_band: np.ndarray | None = None
+    """Band index of each low-level cell passed to :func:`snap_piece`."""
 
 
 def line_vertices(line: LineString, simplify_deg: float = 0.25, max_points: int = 5):
@@ -121,6 +126,10 @@ def snap_piece(
     radius_km: float,
     tol: float,
     max_diff: int,
+    cells_samples: np.ndarray | None = None,
+    simplify_deg: float = 0.25,
+    max_points: int = 5,
+    worst_weight: float = 0.0,
 ) -> SnappedPiece | None:
     """Re-draw one piece's bands from snapped split lines, or ``None``."""
     k = len(contour_polys)
@@ -131,7 +140,7 @@ def snap_piece(
     zone = area_polygon.buffer(cell_size)
     lines, labels, lows = [], [], []
     for j, line in enumerate(contour_lines):
-        corners, closed = line_vertices(line)
+        corners, closed = line_vertices(line, simplify_deg, max_points)
         snapped, names = snap_vertices(corners, gazetteer, radius_km)
         lower_ref = shapely.unary_union(contour_polys[: j + 1]).buffer(1.5 * cell_size)
         low = _low_side(zone, snapped, closed, lower_ref)
@@ -157,7 +166,10 @@ def snap_piece(
         lower, upper = feasible_interval(hi, lo, tol)
         if lower > upper:
             return None
-        pref = preferred_value(hi, lo, lower, upper)
+        if cells_samples is None:
+            pref = preferred_value(hi, lo, lower, upper)
+        else:
+            pref = best_value(cells_samples[sel], hi, lo, lower, upper, worst_weight)
         bands.append(
             Band(pref, lower, upper, pref, hi, lo, float(mid[sel].min()), float(mid[sel].max()), int(sel.sum()))
         )
@@ -172,7 +184,7 @@ def snap_piece(
             region = region.difference(taken)
         taken = region if taken is None else taken.union(region)
         polys.append(shapely.make_valid(region.intersection(area_polygon)))
-    return SnappedPiece(bands, polys, lines, labels, radius_km)
+    return SnappedPiece(bands, polys, lines, labels, radius_km, band_of)
 
 
 def nearest_km(gazetteer: Gazetteer, lon: float, lat: float) -> float:
