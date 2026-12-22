@@ -356,3 +356,19 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     for p in sol.pieces:
         for b in p.bands:
             assert b.band.lower <= b.value <= b.band.upper
+
+
+def test_area_with_no_low_ground_still_gets_a_value():
+    lon = np.round(np.arange(0.0, 2.01, 0.25), 4)
+    lat = np.round(np.arange(0.0, 2.01, 0.25), 4)
+    times = np.datetime64("2026-12-22T01:00") + np.arange(4).astype("timedelta64[h]")
+    xx, _ = np.meshgrid(lon, lat)
+    qnh = np.stack([1012.0 + 0.5 * xx for _ in times])
+    elev = np.full((lat.size, lon.size), 1600.0)  # a plateau, all above 1,000 ft
+    fld = Field(lon, lat, times, qnh, elev)
+    area = Area("66", shapely.box(0.3, 0.3, 1.7, 1.7))
+    sol = solve(fld, [area], times[0])
+    assert sol.ok, sol.conflicts
+    (piece,) = sol.pieces
+    assert piece.bands and 1011 <= piece.bands[0].value <= 1014
+    assert any("no ground below 1,000 ft" in w for w in piece.warnings)

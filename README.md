@@ -109,6 +109,17 @@ location codes and waypoints (such as MARR or MIKIS in the BoM examples)
 come from the AIP, which is copyright Airservices with no open licence,
 so they aren't included.
 
+**Low ground:** the ±5 hPa rule applies at ground below 1,000 ft, and a
+0.25 degree model cell only knows its average height. For live data, each
+grid node is tested against `src/areaqnh/data/low_ground.npz`, a 0.02
+degree mask of ground below 1,000 ft built by `tools/build_low_ground.py`
+from the [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)
+(Mapzen). Attribution: Australia terrain data © Commonwealth of Australia
+(Geoscience Australia) 2017; ETOPO1 (NOAA); GMTED2010 and SRTM (U.S.
+Geological Survey). An area with no low ground at all, such as area 66 on
+the Murchison plateau, still gets a value, with a warning that the
+accuracy rule has no points to hold at there.
+
 ## Live data
 
 **Forecast: ECMWF IFS 0.25° open data** (CC BY 4.0, © ECMWF), downloaded
