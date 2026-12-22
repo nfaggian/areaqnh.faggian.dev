@@ -17,5 +17,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
-      - run: pytest -q
+      # Everything but the 0.1 degree hard cases, which run below.
+      - run: pytest -q -rx -m "not slow"
       - run: areaqnh demo --out /tmp/demo
+
+  # The hard-case test set on the 0.1 degree grid, one job per case so
+  # they run side by side. Every pull request runs these too.
+  hard-cases-0p1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [today-22dec, bight-heat-low-21dec, bass-strait-6dec, east-coast-18dec, hot-day-22nov]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - run: pytest -q -rx -m slow -k "${{ matrix.case }}" tests/test_hard_cases.py
