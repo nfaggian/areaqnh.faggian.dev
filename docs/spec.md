@@ -138,6 +138,12 @@ When nothing more can be tightened the solver reports the neighbour
 conflict rather than issuing a non-compliant forecast, and the areas keep
 their forecasts.
 
+Once the clashes are resolved, every tightened area is relaxed again to the
+loosest level at which the whole solution still meets the neighbour rule
+(including on the final boundaries). A step taken early in the retry can
+become unnecessary once other areas were tightened, and this keeps each
+area split no more finely than its clashes need.
+
 ## Final boundaries
 
 The error of a value `v` at a point is

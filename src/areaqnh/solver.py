@@ -26,6 +26,9 @@ from .geometry import band_polygons, boundary_lines, refine, refine_axis
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
+TIGHTEN_STEP = 1.0
+"""hPa by which the neighbour retry makes an area's banding stricter each time."""
+
 REFINE = 4
 """Sample points per grid step in each direction. The field is taken as
 bilinear between grid nodes and sampled this finely for the banding, the
@@ -631,7 +634,7 @@ def solve(
 
     Each area is banded on its own, then touching bands are reconciled.
     When the neighbour rule can't be met, the area at the conflict is
-    re-banded more finely (1 hPa stricter each time, up to ``tol - 1``),
+    re-banded more finely (``TIGHTEN_STEP`` stricter each time, up to ``tol - 1``),
     which gives its bands more room, and the reconciliation is retried. A
     stricter level that leaves the area with no forecast is never used.
 
@@ -658,14 +661,14 @@ def solve(
             for p in banded(aid, tighten[aid])
         ]
 
-    max_tighten = max(0, int(tol) - 1)
+    max_tighten = max(0.0, float(tol) - 1.0)
     stuck: set[str] = set()
 
     def can_tighten(aid: str) -> bool:
         """True when one more level still gives every piece of the area a forecast."""
-        if aid in stuck or tighten[aid] >= max_tighten:
+        if aid in stuck or tighten[aid] + TIGHTEN_STEP > max_tighten + 1e-9:
             return False
-        if all(p.bands for p in banded(aid, tighten[aid] + 1)):
+        if all(p.bands for p in banded(aid, tighten[aid] + TIGHTEN_STEP)):
             return True
         # A fast-changing area can become infeasible under a stricter
         # tolerance. Keep its last good level.
@@ -690,7 +693,7 @@ def solve(
 
     conflicts: list[str] = []
     final: list[Piece] = []
-    for _ in range(8 * len(areas) + 8):
+    for _ in range(int(4 / TIGHTEN_STEP) * len(areas) + 8):
         pieces, conflict = reconcile_all()
         if conflict is not None:
             pi, message = conflict
@@ -702,7 +705,7 @@ def solve(
             ]
             for aid in candidates:
                 if can_tighten(aid):
-                    tighten[aid] += 1
+                    tighten[aid] += TIGHTEN_STEP
                     # Band indices change with the banding.
                     extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
                     break
@@ -742,6 +745,27 @@ def solve(
             break
     else:  # pragma: no cover - the loop always breaks
         conflicts = ["neighbour rule could not be reconciled"]
+
+    if not conflicts:
+        # Each clash tightened one area a step at a time, and a step taken
+        # early may no longer be needed once others were taken. Relax every
+        # tightened area to the loosest level at which the whole solution
+        # still holds, so no area is split more finely than the clashes need.
+        for aid in sorted((a for a in tighten if tighten[a] > 0), key=lambda a: -tighten[a]):
+            kept_level, kept_extra = tighten[aid], extra
+            extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+            level = 0.0
+            while level < kept_level - 1e-9:
+                tighten[aid] = level
+                pieces, conflict = reconcile_all()
+                if conflict is None:
+                    trial = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
+                    if not _neighbour_breaks(trial, max_diff):
+                        final = trial
+                        break
+                level += TIGHTEN_STEP
+            else:
+                tighten[aid], extra = kept_level, kept_extra
 
     if conflicts:
         # The values were left unreconciled: say where they clash.
