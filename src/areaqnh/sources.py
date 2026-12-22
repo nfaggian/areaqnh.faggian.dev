@@ -14,8 +14,9 @@ Forecast pressure (default): ECMWF open data
     QNH at each grid point is computed from the model's surface pressure
     and the model terrain height with the ICAO standard atmosphere, which
     is how QNH is defined. The terrain height is recovered from the model's
-    own surface pressure, mean sea level pressure and 2 m temperature
-    (hypsometric equation), since the open data has no orography field.
+    own surface pressure, mean sea level pressure and 2 m temperature by
+    inverting ECMWF's reduction to mean sea level, since the open data has
+    no orography field.
 
 Forecast pressure (alternative): Open-Meteo
     Open-Meteo's forecast API with the ECMWF IFS HRES 9 km model
@@ -99,20 +100,71 @@ G0 = 9.80665
 LAPSE = 0.0065
 
 
-def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 4):
+T_COLD = 255.0
+T_WARM = 290.5
+
+
+def ecmwf_reduction_exponent(z_m, t_star_k):
+    """``ln(msl / sp)`` of the IFS reduction to mean sea level.
+
+    ECMWF does not reduce with a plain standard lapse rate. Following
+    Trenberth et al. (1993), as documented for the IFS: with ``T*`` the
+    surface temperature, ``gamma`` = 0.0065 K/m and ``T0 = T* + gamma z``,
+
+    * a cold surface is warmed: ``T* < 255`` gives ``T* = (T* + 255) / 2``;
+    * a warm sea-level temperature is capped: when ``T0 > 290.5``, either
+      ``T* > 290.5`` and then ``gamma = 0`` and ``T* = (290.5 + T*) / 2``, or
+      ``gamma = (290.5 - T*) / z``;
+
+    then ``x = gamma z / T*`` and
+    ``msl = sp * exp(g z / (R T*) * (1 - x / 2 + x^2 / 3))``.
+    """
+    z = np.asarray(z_m, dtype=float)
+    t_star = np.asarray(t_star_k, dtype=float)
+    t0 = t_star + LAPSE * z
+    ts = np.where(t_star < T_COLD, 0.5 * (t_star + T_COLD), t_star)
+    hot = (t0 > T_WARM) & (t_star > T_WARM)
+    capped = (t0 > T_WARM) & ~hot
+    gamma_z = np.where(hot, 0.0, np.where(capped, T_WARM - ts, LAPSE * z))
+    ts = np.where(hot, 0.5 * (T_WARM + ts), ts)
+    x = gamma_z / ts
+    return G0 * z / (RD * ts) * (1 - x / 2 + x**2 / 3)
+
+
+def ecmwf_msl_from_surface(sp_hpa, z_m, t_star_k):
+    """MSLP the IFS reduction gives for surface pressure, height and ``T*``."""
+    return np.asarray(sp_hpa, dtype=float) * np.exp(ecmwf_reduction_exponent(z_m, t_star_k))
+
+
+def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
     """Model terrain height (m) from surface pressure, MSLP and 2 m temperature.
 
-    Hypsometric equation with the layer mean temperature taken as the 2 m
-    temperature plus half a standard lapse over the height.
+    Inverts the IFS reduction to mean sea level (see
+    :func:`ecmwf_reduction_exponent`) by bisection on the height, so the
+    height is the one that turns ``sp`` into ``msl`` under ECMWF's own
+    rule. A plain standard-lapse hypsometric inversion overestimates the
+    height in hot weather (about 11 m at 300 m and 310 K), which would put
+    QNH about 1.3 hPa too high.
+
+    Assumption: the 2 m temperature stands in for ``T*``. ECMWF derives
+    ``T*`` from the lowest model level, which the open data does not
+    carry, so a residual height error remains where the two differ (about
+    0.35% of the height per kelvin).
     """
     sp = np.asarray(sp_hpa, dtype=float)
     msl = np.asarray(msl_hpa, dtype=float)
     t2 = np.asarray(t2_k, dtype=float)
-    h = np.zeros(np.broadcast(sp, msl, t2).shape)
+    target = np.log(msl / sp)
+    shape = np.broadcast(sp, msl, t2).shape
+    t2 = np.broadcast_to(t2, shape)
+    lo = np.full(shape, -1000.0)
+    hi = np.full(shape, 9000.0)
     for _ in range(iterations):
-        tbar = t2 + 0.5 * LAPSE * h
-        h = RD * tbar / G0 * np.log(msl / sp)
-    return h
+        mid = 0.5 * (lo + hi)
+        above = ecmwf_reduction_exponent(mid, t2) > target
+        hi = np.where(above, mid, hi)
+        lo = np.where(above, lo, mid)
+    return 0.5 * (lo + hi)
 
 
 def read_grib_fields(path, bbox):
@@ -524,7 +576,9 @@ def parse_bom_observations(xml_bytes: bytes) -> list[Observation]:
     """Stations' latest QNH from a BoM ``IDx60920.xml`` observations file.
 
     Uses ``qnh_pres`` only (the actual QNH); stations that don't report it
-    are skipped. Station height (``stn-height``, metres) becomes ``elev_ft``.
+    are skipped. Station height (``stn-height``, metres) becomes ``elev_ft``;
+    a station with no height gets ``nan``, which verification does not score
+    (it cannot tell whether the station is low-level).
     """
     root = ET.fromstring(xml_bytes)
     out = []
@@ -551,7 +605,7 @@ def parse_bom_observations(xml_bytes: bytes) -> list[Observation]:
                     when,
                     lon,
                     lat,
-                    (height or 0.0) * FT_PER_M,
+                    float("nan") if height is None else height * FT_PER_M,
                     qnh,
                     f"{wmo} {name}".strip(),
                 )
@@ -619,7 +673,14 @@ def append_observations(path: str | Path, obs: list[Observation]) -> int:
             w.writerow(OBS_COLUMNS)
         for o in new:
             w.writerow(
-                [o.station, str(o.time) + "Z", o.lon, o.lat, round(o.elev_ft), round(o.qnh, 1)]
+                [
+                    o.station,
+                    str(o.time) + "Z",
+                    o.lon,
+                    o.lat,
+                    "nan" if math.isnan(o.elev_ft) else round(o.elev_ft),
+                    round(o.qnh, 1),
+                ]
             )
     return len(new)
 

@@ -27,9 +27,9 @@ Rules come from the BoM note
    bands. A dynamic programme finds the fewest bands, then the smallest
    worst-case error, with neighbouring bands at most 5 hPa apart. It is
    exact for this banding (tests check it against brute force).
-3. **Time splits:** only when no banding of the full window works, the
-   window is split on whole hours (01/02 + 02/04, ...), fewest periods
-   first.
+3. **Time splits:** the window can be split on whole hours (01/02 +
+   02/04, ...). The split with the fewest message pieces wins, then the
+   fewest periods, then the smallest worst-case error.
 4. **Neighbours:** touching bands across areas become difference
    constraints `|a - b| <= 5`; interval propagation finds a joint
    assignment. When none exists, the area at the clash is re-banded 1 hPa
@@ -128,7 +128,7 @@ Registered Users.
 - **QNH:** computed from the model's surface pressure and terrain height
   with the ICAO standard atmosphere. The open data has no orography, so the
   terrain height is recovered from surface pressure, MSLP and 2 m
-  temperature (hypsometric equation).
+  temperature by inverting ECMWF's reduction to mean sea level.
 - **Sources and fallback:** ECMWF's own server first, then the copies
   ECMWF keeps on Google Cloud, Amazon and Azure. A source that can't be
   reached, is throttled or errors is skipped for the next one; a run not
@@ -197,8 +197,8 @@ from forecast error, which is what `--margin` is for.
 
 - Bands follow isobars of the mid-period field. That matches the BoM
   examples but isn't the only legal split.
-- A band boundary with several separate contour pieces is described by the
-  longest one (flagged as a note).
+- A band in several separate parts gets one clause per part, so messages
+  grow when isobars cross an area more than once.
 - Zone boundaries are traced, not official, and Airservices' own location
   codes and waypoints aren't included (see above).
 - The live feeds couldn't be reached from the environment this was built

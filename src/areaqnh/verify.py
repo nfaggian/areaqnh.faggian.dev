@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import itertools
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,12 +23,16 @@ class Observation:
     lon: float
     lat: float
     elev_ft: float
+    """Station height in feet; ``nan`` when it is not known."""
     qnh: float
     station: str = ""
 
 
 def load_observations(path: str | Path) -> list[Observation]:
-    """CSV with columns ``time,lon,lat,elev_ft,qnh`` and optional ``station``."""
+    """CSV with columns ``time,lon,lat,elev_ft,qnh`` and optional ``station``.
+
+    An empty or ``nan`` ``elev_ft`` means the station height is not known.
+    """
     out = []
     with open(path, newline="") as fh:
         for row in csv.DictReader(fh):
@@ -36,7 +41,7 @@ def load_observations(path: str | Path) -> list[Observation]:
                     np.datetime64(row["time"].rstrip("Z"), "m"),
                     float(row["lon"]),
                     float(row["lat"]),
-                    float(row["elev_ft"]),
+                    float(row["elev_ft"].strip() or "nan"),
                     float(row["qnh"]),
                     row.get("station", ""),
                 )
@@ -75,12 +80,15 @@ class Report:
     unmatched: int
     neighbour_violations: list[str]
     misses: list[dict]
+    no_height: int = 0
+    """Observations left out because the station height is not known."""
 
     def to_dict(self) -> dict:
         return {
             "overall": self.overall.summary(),
             "by_area": {k: v.summary() for k, v in sorted(self.by_area.items())},
             "unmatched_low_level_obs": self.unmatched,
+            "no_height_obs": self.no_height,
             "neighbour_violations": self.neighbour_violations,
             "misses": self.misses,
         }
@@ -93,7 +101,11 @@ def verify(
     max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
     low_level_ft: float = LOW_LEVEL_FT,
 ) -> Report:
-    """Error is issued minus observed; a hit is within ``tol``."""
+    """Error is issued minus observed; a hit is within ``tol``.
+
+    Only stations known to be below ``low_level_ft`` are scored. A station
+    with no height (``nan``) is counted in ``no_height`` and not scored.
+    """
     feats = []
     for f in solution_geojson["features"]:
         p = f["properties"]
@@ -109,7 +121,11 @@ def verify(
         )
 
     overall, by_area, unmatched, misses = Stats(), {}, 0, []
+    no_height = 0
     for ob in observations:
+        if ob.elev_ft is None or math.isnan(ob.elev_ft):
+            no_height += 1
+            continue
         if ob.elev_ft >= low_level_ft:
             continue
         pt = shapely.Point(ob.lon, ob.lat)
@@ -151,7 +167,7 @@ def verify(
                 f"area {a['area']} {a['period']} ({a['value']}) touches "
                 f"area {b['area']} {b['period']} ({b['value']})"
             )
-    return Report(overall, by_area, unmatched, violations, misses)
+    return Report(overall, by_area, unmatched, violations, misses, no_height)
 
 
 def verify_files(solution_path: str | Path, obs_path: str | Path, **kw) -> Report:
