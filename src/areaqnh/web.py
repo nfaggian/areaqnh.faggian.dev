@@ -23,7 +23,7 @@ import shapely
 from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
-from . import sources, synthetic
+from . import sources, synthetic, zones
 from .geometry import Gazetteer, Location
 from .solver import Area, Field, solve
 from .verify import Observation, verify
@@ -49,19 +49,15 @@ def _available_windows(fld: Field, hours: int = 3) -> list[np.datetime64]:
     return out
 
 
-def _isobars(fld: Field, start, end, bbox, step: float = 2.0) -> dict:
-    idx = fld.period_slice(start, end)
-    mean = fld.qnh[idx].mean(axis=0)
-    gen = contour_generator(x=fld.lon, y=fld.lat, z=mean, line_type=LineType.Separate)
-    lo = np.floor(mean.min() / step) * step
-    hi = np.ceil(mean.max() / step) * step
-    clip = shapely.box(*bbox)
+def _isobar_lines(gen, mean, clip, step):
+    lo = np.floor(np.nanmin(mean) / step) * step
+    hi = np.ceil(np.nanmax(mean) / step) * step
     feats = []
     for level in np.arange(lo, hi + step / 2, step):
         for arr in gen.lines(float(level)):
             if len(arr) < 2:
                 continue
-            geom = shapely.LineString(arr).intersection(clip)
+            geom = shapely.LineString(arr).simplify(0.05).intersection(clip)
             if geom.is_empty:
                 continue
             feats.append(
@@ -72,6 +68,29 @@ def _isobars(fld: Field, start, end, bbox, step: float = 2.0) -> dict:
                 }
             )
     return {"type": "FeatureCollection", "features": feats}
+
+
+def _isobars(fld: Field, start, end, bbox, step: float = 2.0) -> dict:
+    """Forecast isobars averaged over the window (kept for the API)."""
+    idx = fld.period_slice(start, end)
+    mean = fld.qnh[idx].mean(axis=0)
+    gen = contour_generator(x=fld.lon, y=fld.lat, z=mean, line_type=LineType.Separate)
+    return _isobar_lines(gen, mean, shapely.box(*bbox), step)
+
+
+def _hourly_isobars(fld: Field, start, hours: int, bbox, step: float = 2.0) -> list[dict]:
+    """Isobars at each whole hour from the window start to its end."""
+    clip = shapely.box(*bbox)
+    out = []
+    for h in range(hours + 1):
+        t = start + np.timedelta64(h * 60, "m")
+        idx = np.argmin(np.abs((fld.times - t).astype("timedelta64[m]").astype(float)))
+        q = fld.qnh[idx]
+        gen = contour_generator(x=fld.lon, y=fld.lat, z=q, line_type=LineType.Separate)
+        fc = _isobar_lines(gen, q, clip, step)
+        fc["time"] = str(fld.times[idx]) + "Z"
+        out.append(fc)
+    return out
 
 
 def _areas_geojson(areas: list[Area]) -> dict:
@@ -156,7 +175,7 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
     except BadRequest:
         raise
     except Exception as exc:  # noqa: BLE001 - network problems go back to the page
-        raise BadRequest(f"could not fetch the ECMWF forecast: {exc}") from exc
+        raise BadRequest(f"Live forecast unavailable: {exc}.") from exc
     obs_note = None
     if req.get("refresh_obs"):
         states = req.get("states") or ["VIC", "NSW", "TAS", "SA"]
@@ -222,7 +241,12 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     margin = float(req.get("margin", 0) or 0)
     if not 0 <= margin < 5:
         raise BadRequest("margin must be at least 0 and below 5 hPa")
-    gaz = _parse_gazetteer(req["gazetteer_csv"]) if req.get("gazetteer_csv") else None
+    if req.get("gazetteer_csv"):
+        gaz = _parse_gazetteer(req["gazetteer_csv"])
+    elif req.get("points", True):
+        gaz = zones.load_points()
+    else:
+        gaz = None
 
     sol = solve(fld, areas, window, tol=5 - margin)
     geo = sol.to_geojson()
@@ -257,6 +281,11 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     minx, miny, maxx, maxy = union.bounds
     pad = 0.5
     bbox = (minx - pad, miny - pad, maxx + pad, maxy + pad)
+    notes = []
+    if {a.id for a in areas} == {a.id for a in zones.load_zones()}:
+        notes.append(zones.ZONES_NOTE)
+    if gaz is not None and not req.get("gazetteer_csv"):
+        notes.append(zones.POINTS_NOTE)
 
     return {
         "window": str(window) + "Z",
@@ -281,15 +310,21 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         "solution": geo,
         "areas": _areas_geojson(areas),
         "isobars": _isobars(fld, window, end, bbox),
+        "isobars_hourly": _hourly_isobars(fld, window, 3, bbox),
         "bbox": bbox,
         "verification": report.to_dict() if report else None,
         "observations": obs_points,
         "synthetic": synthetic_obs,
         "source": source,
         "obs_note": obs_note,
-        "attribution": (
-            [sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else []
-        ),
+        "attribution": notes
+        + ([sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else []),
+        "points": [
+            [r["name"], round(float(r["lon"]), 4), round(float(r["lat"]), 4), r["kind"]]
+            for r in zones.point_rows()
+        ]
+        if gaz is not None and not req.get("gazetteer_csv")
+        else [],
         "tolerance_hpa": 5 - margin,
     }
 

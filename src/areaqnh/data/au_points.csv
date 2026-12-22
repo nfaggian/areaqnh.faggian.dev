@@ -1,0 +1,1999 @@
+name,title,lat,lon,kind
+ABA,Albany,-34.9522,117.8110,NDB-DME
+AD,Adelaide,-34.9469,138.5240,VOR-DME
+AF,Archerfield,-27.5703,153.0160,NDB
+AMB,Amberley,-27.6417,152.7160,TACAN
+AMK,Andamooka,-30.4535,137.1670,NDB
+ARG,Argyle,-16.6317,128.4490,VOR-DME
+ARM,Armidale,-30.5278,151.6150,NDB-DME
+ARS,Ardrossan,-34.4165,137.8933,VOR
+AS,Alice Springs,-23.7929,133.8780,VOR-DME
+AV,Avalon,-38.0489,144.4590,VOR-DME
+AY,Albury,-36.0681,146.9660,VOR-DME
+AYE,Ayers Rock,-25.1728,130.9750,NDB-DME
+BAR,Barcaldine,-23.5583,145.2980,NDB
+BCK,Blackall,-24.4261,145.4360,NDB
+BDG,Bendigo,-36.7428,144.3260,NDB
+BDV,Birdsville,-25.8964,139.3530,NDB
+BGO,Balgo Hill,-20.1359,127.9890,NDB
+BGT,Bagot,-12.4067,130.8570,NDB
+BHI,Broken Hill,-32.0006,141.4800,VOR-DME
+BIB,Biboohra,-16.9167,145.4120,VOR
+BIK,Bindook,-34.1786,150.1070,VOR-DME
+BIU,Ballidu,-30.5940,116.7800,VOR
+BK,Bankstown,-33.9283,150.9890,NDB
+BKE,Bourke,-30.0433,145.9490,NDB
+BKT,Burketown,-17.7511,139.5320,NDB
+BLN,Busselton,-33.6925,115.3950,NDB
+BLT,Ballarat,-37.5136,143.7910,NDB
+BML,Bromelton,-27.9661,152.9010,NDB
+BN,Brisbane,-27.3658,153.1390,VOR-DME
+BNA,Ballina,-28.8344,153.5620,NDB
+BNS,Bairnsdale,-37.8811,147.5690,NDB
+BOL,Bolinda,-37.4622,144.7980,NDB
+BOR,Bordertown,-36.3928,140.7420,VOR
+BOU,Boulia,-22.9147,139.9070,NDB
+BRL,Borroloola,-16.0772,136.3050,NDB
+BRM,Broome,-17.9464,122.2350,NDB-DME
+BRW,Brewarrina,-29.9747,146.8120,NDB
+BTH,Bathurst,-33.4142,149.6570,NDB
+BUD,Bundaberg,-24.8967,152.3210,NDB
+BWN,Bowen,-20.0211,148.2150,NDB
+BWX,Barrow Island,-20.8563,115.4060,NDB
+CAA,Calga (Closed May 2016),-33.4028,151.2110,NDB
+CAG,Caiguna,-32.2633,125.4960,VOR-DME
+CAR,Carnarvon,-24.8819,113.6730,VOR-DME
+CB,Canberra,-35.2814,149.1960,VOR-DME
+CBA,Cobar,-31.5400,145.7990,NDB
+CBB,Coonabarabran,-31.3300,149.2710,NDB
+CBP,Coober Pedy,-29.0319,134.7240,NDB
+CCK,Church Creek,-35.4642,149.1950,NDB
+CCY,Cloncurry,-20.6656,140.5010,NDB
+CDO,Condobolin,-33.0703,147.2160,NDB
+CDU,Ceduna,-32.1267,133.7270,NDB
+CG,Coolangatta,-28.1689,153.5040,VOR-DME
+CH,Coffs Harbour,-30.3192,153.1160,VOR-DME
+CIN,Curtin,-17.5886,123.8520,VOR-DME
+CKL,Clackline,-31.6842,116.5620,NDB
+CKN,Cooktown,-15.4817,145.2480,NDB
+CMT,Clermont,-22.7731,147.6250,NDB
+CMU,Cunnamulla,-28.0388,145.6240,VOR
+CMW,Camooweal,-19.9147,138.1170,NDB
+CN,Camden,-34.0386,150.6920,NDB
+CNM,Coonamble,-30.9744,148.3800,NDB
+CNY,Century Mine,-18.7539,138.7030,NDB
+COE,Coen,-13.7661,143.1170,NDB
+COM,Cooma,-36.3538,148.9580,NDB-DME
+COR,Corowa,-35.9875,146.3570,NDB
+CRG,Corryong,-36.1485,147.8620,NDB
+CS,Cairns,-16.8500,145.7440,VOR-DME
+CSV,Collinsville,-20.5914,147.7850,VOR
+CTM,Cootamundra,-34.6274,148.0310,NDB
+CUA,Cudal,-33.2761,148.7670,NDB
+CUN,Cunderdin,-31.6250,117.2240,NDB
+CV,Charleville,-26.4211,146.2660,VOR
+CVM,Caversham,-31.8783,115.9810,NDB
+CWR,Cowra,-33.8479,148.6460,VOR
+CWS,Cowes,-38.5078,145.2140,VOR
+DAR,Darwin,-12.4136,130.8830,TACAN
+DBY,Derby,-17.3569,123.6670,NDB
+DLQ,Deniliquin,-35.5520,144.9520,NDB
+DN,Darwin,-12.4231,130.9060,VOR-DME
+DPO,Devonport,-41.1700,146.4340,VOR-DME
+DU,Dubbo,-32.2195,148.5780,VOR-DME
+DYS,Dysart,-22.5975,148.3510,NDB
+ECH,Echuca,-36.1654,144.7650,NDB
+EDN,Edinburgh,-34.7047,138.6130,TACAN
+ELW,Eildon Weir,-37.2063,145.8350,VOR
+EML,Emerald,-23.5675,148.1710,NDB
+EN,Essendon,-37.7267,144.9110,NDB
+EPP,Epping,-37.6717,145.0260,NDB
+ESL,East Sale,-38.1022,147.1540,TACAN
+ESP,Esperance,-33.6806,121.8240,VOR-DME
+FBS,Forbes,-33.3642,147.9280,NDB
+FLI,Flinders Island,-40.0956,148.0150,NDB
+FRT,Forrest,-30.8550,128.0990,NDB
+FTZ,Fitzroy Crossing,-18.1847,125.5570,NDB
+GAY,Gayndah,-25.5950,151.6730,NDB
+GBA,Gibraltar,-29.5967,152.1780,NDB
+GDH,Gunnedah,-30.9542,150.2480,NDB
+GDI,Goondiwindi,-28.5225,150.3260,NDB
+GEL,Geraldton,-28.7903,114.7060,VOR-DME
+GFN,Grafton,-29.7597,153.0270,NDB
+GIB,Gibb River,-16.4294,126.4310,NDB
+GIG,Gingin,-31.4597,115.8660,NDB
+GLA,Gladstone,-23.8653,151.2040,VOR
+GLB,Goulburn,-34.8072,149.7370,NDB
+GLF,Glenfield,-33.9867,150.9760,NDB
+GLI,Glen Innes,-29.6722,151.6950,NDB
+GLS,Giles,-25.0386,128.2960,NDB
+GTE,Groote Eylandt,-13.9750,136.4560,NDB-DME
+GTH,Griffith,-34.2494,146.0650,VOR-DME
+GTN,Georgetown,-18.2944,143.5490,NDB
+GV,Gove,-12.2650,136.8160,VOR-DME
+HAY,Hay,-34.5422,144.8330,NDB
+HB,Hobart,-42.8471,147.5270,VOR-DME
+HBA,Hervey Bay,-25.3242,152.8830,NDB
+HBK,Holbrook,-35.6251,147.4670,NDB
+HID,Horn Island,-10.5919,142.2920,NDB
+HLC,Halls Creek,-18.2300,127.6660,NDB
+HM,Hamilton Island,-20.3511,148.9560,VOR-DME
+HML,Hamilton,-37.6492,142.0580,NDB
+HOO,Hooker Creek,-18.3308,130.6370,NDB
+HSM,Horsham,-36.6719,142.1680,NDB
+HUG,Hughenden,-20.8142,144.2230,VOR
+HWS,Howard Springs,-12.4689,131.0430,NDB
+IFL,Innisfail,-17.5617,146.0150,NDB
+IVL,Inverell,-29.8847,151.1400,NDB
+JCW,Jacobs Well,-27.7614,153.3340,VOR
+JLC,Julia Creek,-20.6650,141.7240,NDB
+JNB,Jurien Bay,-30.3133,115.0540,VOR
+JT,Jandakot,-32.1028,115.8870,NDB
+JVS,Jervois,-22.9492,136.1450,NDB
+KA,Karratha,-20.7150,116.7740,VOR-DME
+KAT,Katoomba,-33.7108,150.3000,NDB
+KCY,Kilcoy,-26.9189,152.5730,NDB
+KG,Kalgoorlie,-30.7897,121.4530,VOR-DME
+KII,King Island,-39.8891,143.8750,NDB
+KMP,Kempsey,-31.0583,152.7900,NDB
+KOW,Kowanyama,-15.4797,141.7480,NDB
+KRY,Kingaroy,-26.5786,151.8440,NDB
+KSC,Kingscote,-35.7092,137.5140,NDB
+KU,Kununurra,-15.7756,128.7090,VOR-DME
+LAV,Laravale,-28.0898,152.9250,VOR
+LEC,Leigh Creek,-30.5964,138.4290,VOR
+LEO,Leonora,-28.8789,121.3200,NDB
+LHI,Lord Howe Island,-31.5212,159.0660,NDB-DME
+LHR,Lockhart River,-12.7883,143.3030,NDB
+LIS,Lismore,-28.8231,153.2580,NDB
+LM,Learmonth,-22.2347,114.0940,VOR-DME
+LRE,Longreach,-23.4244,144.2820,VOR
+LRT,Lake Albert,-35.6881,139.3480,NDB
+LST,Leinster,-27.8406,120.7000,NDB
+LT,Launceston,-41.5439,147.2130,VOR-DME
+LTN,Laverton,-28.6122,122.4230,NDB
+LTV,Latrobe Valley,-38.2136,146.4750,NDB
+LVG,Mount Livingstone,-37.1411,147.5520,VOR
+MA,Mount Isa,-20.6647,139.4860,VOR-DME
+MB,Moorabbin,-37.9765,145.0900,NDB
+MBY,Modbury (DECOMISSIONED),-34.8322,138.6990,NDB
+MC,Maroochydore,-26.5978,153.0900,VOR-DME
+MCO,Mallacoota,-37.5962,149.7180,VOR-DME
+MDG,Mudgee,-32.5609,149.5940,VOR
+MEK,Meekatharra,-26.6069,118.5330,VOR-DME
+MER,Merimbula,-36.9143,149.8990,NDB-DME
+MFD,Mansfield,-37.0472,146.1400,NDB
+MGD,Maningrida,-12.0628,134.2320,NDB
+MHU,Mcarthur River Mine,-16.4461,136.0780,NDB
+MIA,Mildura,-34.2267,142.0860,VOR-DME
+MJM,Manjimup,-34.2581,116.1210,NDB
+MK,Mackay,-21.1728,149.1870,VOR-DME
+ML,Melbourne,-37.6600,144.8420,VOR-DME
+MLY,Maleny,-26.7447,152.7610,VOR
+MNE,Mount Keith,-27.2869,120.5490,NDB
+MNG,Mangalore,-36.8861,145.1940,VOR
+MOG,Mount Magnet,-28.0642,117.8440,NDB
+MOR,Moree,-29.4973,149.8520,NDB
+MPA,Minnipa,-32.8433,135.1480,NDB
+MQD,Mount Mcquoid (Closed Nov 2008),-33.1083,151.1390,VOR
+MRB,Moranbah,-22.0625,148.0750,NDB
+MRW,Morawa,-29.2089,116.0240,NDB
+MRY,Moruya,-35.8984,150.1430,NDB
+MSO,Mount Sandon,-31.3875,151.4110,VOR
+MTG,Mount Gambier,-37.7514,140.7850,VOR
+MTI,Mornington Island,-16.6592,139.1700,NDB
+MTP,Mount Hope,-34.1350,135.3400,VOR-DME
+MYB,Maryborough,-25.5197,152.7100,NDB
+NAR,Narrandera,-34.7019,146.5170,VOR-DME
+NBR,Narrabri,-30.3207,149.8310,NDB
+NGU,Ngukurr,-14.7250,134.7390,NDB
+NHL,Nhill,-36.3158,141.6460,VOR
+NIE,Nile,-41.6528,147.3030,NDB
+NRB,Narembeen,-32.0717,118.3950,NDB
+NRC,Naracoorte,-36.9782,140.7240,NDB
+NRM,Narromine,-32.2231,148.2290,NDB
+NSM,Norseman,-32.1944,121.7990,NDB
+NTN,Normanton,-17.6958,141.0730,NDB
+NWA,Nowra,-34.9500,150.5330,TACAN
+NWN,Newman,-23.4208,119.8030,VOR-DME
+NYA,Natya,-34.9689,143.2330,VOR
+NYN,Nyngan,-31.5522,147.1950,NDB
+OK,Oakey,-27.4000,151.7380,VOR-DME
+OOD,Oodnadatta,-27.5547,135.4420,NDB
+OOM,Moomba,-28.1044,140.1990,NDB-DME
+ORG,Orange,-33.3831,149.1240,NDB
+PAG,Port Augusta,-32.5264,137.7010,NDB
+PBO,Paraburdoo,-23.1725,117.7370,VOR-DME
+PCK,Point Cook,-37.9268,144.7560,NDB
+PD,Port Hedland,-20.3783,118.6230,VOR-DME
+PEA,Pearce,-31.6739,116.0170,TACAN
+PF,Parafield,-34.7997,138.6170,NDB
+PH,Perth,-31.9450,115.9590,VOR-DME
+PIY,Pingelly,-32.5392,117.0740,NDB
+PKS,Parkes,-33.1311,148.2370,VOR-DME
+PLC,Port Lincoln,-34.6044,135.8730,NDB
+PLE,Plenty,-37.7203,145.1110,NDB
+PLO,Point Lookout,-30.4925,152.3590,VOR
+PMQ,Port Macquarie,-31.4356,152.8670,NDB
+PN,Proserpine,-20.4967,148.5530,VOR-DME
+POD,Portland,-38.3144,141.4730,NDB
+PRL,Parkerville,-31.8594,116.1180,NDB
+QDI,Quirindi,-31.4928,150.5240,NDB
+REN,Renmark,-34.1922,140.6760,NDB
+RIC,Richmond,-33.6074,150.7990,TACAN
+RK,Rockhampton,-23.3828,150.4720,VOR-DME
+RMD,Richmond,-20.6978,143.1100,NDB
+ROC,Rockdale,-37.5847,144.8180,NDB
+ROM,Roma,-26.5431,148.7820,NDB
+RPY,Ripley (Decommissioned),-37.8925,144.4920,NDB
+RTI,Rottnest Island,-32.0042,115.5450,NDB
+RUG,Rugby,-34.3868,148.9750,NDB
+SBG,Strathbogie,-36.8528,145.7380,NDB
+SCO,Scone,-32.0347,150.8310,NDB
+SCR,Southern Cross,-31.2322,119.3560,NDB
+SDM,Sydenham,-33.9153,151.1670,NDB
+SFL,Stonefield (DECOMMISSIONED),-34.3922,139.3500,NDB
+SGE,St George,-28.0472,148.5970,NDB
+SGT,Singleton,-32.5522,151.2580,NDB
+SHT,Shepparton,-36.4284,145.3960,NDB
+SLS,Shellys,-34.7085,150.0040,NDB
+SMI,Smithton,-40.8332,145.0820,NDB
+SPG,Simpsons Gap,-23.7222,133.7460,NDB
+SRN,Strahan,-42.1528,145.2950,NDB
+STH,St.hHlens,-41.3353,148.2820,NDB
+SWH,Swan Hill,-35.3805,143.5400,NDB
+SY,Sydney,-33.9428,151.1810,DME
+TAM,Taroom,-25.8028,149.8960,VOR
+TBD,Tailem Bend (DECOMMISSIONED),-35.2433,139.5100,VOR
+TDL,Tindal,-14.5247,132.3720,TACAN
+TEF,Telfer,-21.7114,122.2130,NDB
+TEM,Temora,-34.4250,147.5180,NDB
+TGM,Thargomindah,-27.9933,143.8150,NDB
+TIB,Tibooburra,-29.4464,142.0580,NDB
+TL,Townsville,-19.2450,146.7580,VOR-DME
+TMO,The Monument,-21.8097,139.9240,NDB
+TN,Tindal,-14.5192,132.3710,VOR
+TNG,Thangool,-24.4942,150.5700,NDB-DME
+TNK,Tennant Creek,-19.6344,134.1810,VOR-DME
+TPB,Temple Bar,-23.7450,133.7890,NDB
+TRE,Taree,-31.8895,152.5090,NDB
+TST,Truscott,-14.0897,126.3870,NDB
+TTR,Tea Tree,-42.6922,147.3140,NDB
+TTX,Troughton Island,-13.7547,126.1490,NDB
+TVL,Townsville,-19.2783,146.7430,TACAN
+TW,Tamworth,-31.0662,150.8300,VOR-DME
+TWB,Toowoomba,-27.5419,151.9120,NDB
+VRD,Victoria River Downs,-16.4047,131.0070,NDB
+WAV,Wave Hill,-17.3925,131.1210,NDB
+WAY,Wallaby,-23.8742,134.0300,NDB
+WBL,Warrnambool,-38.2874,142.4540,NDB
+WBR,Warburton Range,-26.1281,126.5800,NDB
+WDH,Windorah,-25.4108,142.6630,NDB
+WG,Wagga Wagga,-35.1656,147.4690,VOR-DME
+WGT,Wangaratta,-36.4215,146.3050,NDB
+WHA,Whyalla,-33.0581,137.5240,NDB
+WJS,Wee Jasper,-35.2606,148.6670,VOR
+WKB,Warracknabeal,-36.3195,142.4120,NDB
+WLE,Williamsdale,-35.5640,149.1780,VOR
+WLG,Walgett,-30.0287,148.1280,VOR
+WLM,Williamtown,-32.7971,151.8330,TACAN
+WLU,Wiluna,-26.6247,120.2200,NDB
+WMD,West Maitland,-32.7549,151.5320,VOR
+WOL,Wollongong,-34.5579,150.7910,NDB
+WON,Wonthaggi,-38.4712,145.6230,VOR
+WP,Weipa,-12.6733,141.9230,VOR-DME
+WR,Woomera,-31.1433,136.8080,NDB
+WTN,Winton,-22.3653,143.0840,NDB
+WWL,West Wyalong,-33.9357,147.1900,NDB
+WYM,Wyndham,-15.5097,128.1510,NDB
+WYY,Wynyard,-40.9993,145.7260,VOR
+YAAL,Yarralin Airport,-16.4431,130.8788,aerodrome
+YABA,Albany Airport,-34.9433,117.8089,aerodrome
+YABB,Upper Warrego Airstrip,-25.1943,147.1428,aerodrome
+YABD,Aberdeen Airport,-28.0676,150.6417,aerodrome
+YABF,Aberfoyle Airport,-21.6706,145.2661,aerodrome
+YABG,Abbieglassie Airstrip,-27.2484,147.5780,aerodrome
+YABI,Abingdon Downs Airport,-17.6088,143.1835,aerodrome
+YABL,Ambalindum Airport,-23.3519,134.7324,aerodrome
+YABP,Mooga/Brindley Park Airstrip,-26.3253,148.9298,aerodrome
+YABR,Abra Mine Camp Airport,-24.6242,118.6203,aerodrome
+YABS,Albion Downs Airport,-27.2833,120.3830,aerodrome
+YABU,Amburla Airport,-23.3399,133.1723,aerodrome
+YACD,Alice Downs Station Airport,-24.2695,145.4886,aerodrome
+YACI,Arcadia Airport,-25.2109,148.6684,aerodrome
+YACR,Lotus Creek/Croyden Airstrip,-22.4732,149.1563,aerodrome
+YACS,Acacia Downs Airport,-31.4167,141.9000,aerodrome
+YADA,Adavale Airfield,-25.8949,144.5698,aerodrome
+YADD,Arubiddy Airport,-31.8138,125.9197,aerodrome
+YADE,Annandale Airstrip,-21.9431,148.2844,aerodrome
+YADG,Aldinga Airport,-35.2888,138.4942,aerodrome
+YADL,Adele Island Airstrip,-15.5162,123.1540,aerodrome
+YADM,Yandan Mine Airport,-21.2750,146.9897,aerodrome
+YADO,Andado Airport,-25.4078,135.2908,aerodrome
+YADR,Aldersyde Airstrip,-26.6632,150.1944,aerodrome
+YADS,Alton Downs Airport,-26.4890,139.2599,aerodrome
+YADU,Ardgour Airstrip,-31.6525,150.0405,aerodrome
+YADY,Adaminaby Airport,-35.9978,148.7960,aerodrome
+YAGD,Augustus Downs Airport,-18.5087,139.8821,aerodrome
+YAGL,Argyle Airstrip,-27.4814,151.7960,aerodrome
+YAHD,Ashburton Downs Airport,-23.3808,117.0256,aerodrome
+YAIR,Beela Airstrip,-29.3963,149.8700,aerodrome
+YAKG,Arckaringa Airport,-27.9467,134.7450,aerodrome
+YALA,Marla Airport,-27.3343,133.6277,aerodrome
+YALC,Alcoota Station Airport,-22.8020,134.4036,aerodrome
+YALG,Adels Grove Airport,-18.6947,138.5277,aerodrome
+YALH,Albilbah Airport,-24.7123,144.2909,aerodrome
+YALM,Allambie Airport,-24.2653,134.4029,aerodrome
+YALN,Allandy Airport,-30.3883,142.6252,aerodrome
+YALP,Alpurrurulam Airport,-20.9849,137.8329,aerodrome
+YALX,Alexandria Homestead Airport,-19.0602,136.7100,aerodrome
+YALY,Alderley Airport,-22.4833,139.6330,aerodrome
+YAMB,RAAF Base Amberley,-27.6354,152.7112,aerodrome
+YAMC,Aramac Airport,-22.9579,145.2495,aerodrome
+YAMJ,Ampilatwatja Airport,-21.6550,135.2310,aerodrome
+YAMK,Andamooka Airport,-30.4383,137.1370,aerodrome
+YAML,Armraynald Airport,-17.9548,139.7598,aerodrome
+YAMM,Ammaroo Airport,-21.7383,135.2420,aerodrome
+YAMN,El Alamein Landing,-32.5375,137.6933,aerodrome
+YAMO,Belyando Airstrip,-21.9436,146.6333,aerodrome
+YAMT,Amata Airport,-26.0974,131.2027,aerodrome
+YAND,Answer Downs Airport,-21.6667,140.9830,aerodrome
+YANG,West Angelas Airport,-23.1356,118.7072,aerodrome
+YANJ,Angatja Airport,-26.1000,130.4000,aerodrome
+YANK,Anna Creek Airport,-28.8968,136.1708,aerodrome
+YANL,Anthony Lagoon Airport,-18.0181,135.5351,aerodrome
+YANN,Anningie Airport,-21.8317,133.1250,aerodrome
+YANW,Annitowa Airport,-21.2000,136.4511,aerodrome
+YAOC,Dunmore/Opal Creek Airport,-27.6678,150.9329,aerodrome
+YAOR,Ardmore Airport,-21.6500,139.1830,aerodrome
+YAPA,Anna Plains Airport,-19.2681,121.5113,aerodrome
+YAPH,Alpha Airport,-23.6528,146.5827,aerodrome
+YAPO,Apollo Bay Airport,-38.7749,143.6612,aerodrome
+YAQA,Aquila Airfield,-25.5289,152.5700,aerodrome
+YARA,Ararat Airport,-37.3100,142.9887,aerodrome
+YARD,Argadargada Airport,-21.6767,136.6780,aerodrome
+YARE,Redford Airstrip,-25.8389,147.4122,aerodrome
+YARG,Argyle Airport,-16.6369,128.4514,aerodrome
+YARI,Arizona 1 Airport,-21.6667,141.5670,aerodrome
+YARK,Arkaroola Airport,-30.4067,139.3460,aerodrome
+YARL,Ardlethan Airport,-34.4113,146.8588,aerodrome
+YARM,Armidale Airport,-30.5281,151.6170,aerodrome
+YARN,Areyonga Airport,-24.0916,132.2712,aerodrome
+YARP,Arapunya Airport,-22.3167,135.7000,aerodrome
+YARS,Ardrossan Airport,-34.4472,137.8883,aerodrome
+YARY,Arrabury Airport,-26.6964,141.0487,aerodrome
+YAS,Yass,-34.8284,149.0420,NDB
+YASF,Ashford Airport,-29.3171,151.0562,aerodrome
+YASS,Bakblok Airport,-34.8867,149.0150,aerodrome
+YATL,Atula Airport,-23.2553,136.3890,aerodrome
+YATN,Atherton Airport,-17.2564,145.5115,aerodrome
+YATR,Amphitheatre Airport,-37.1833,143.4000,aerodrome
+YATY,Atley Airport,-28.2167,119.2500,aerodrome
+YAUA,Augathella Airport,-25.7550,146.5870,aerodrome
+YAUG,Tallinup-Augusta Airport,-34.3286,115.1570,aerodrome
+YAUL,Aratula Airstrip,-27.9778,152.5638,aerodrome
+YAUR,Aurukun Airport,-13.3540,141.7200,aerodrome
+YAUS,Austral Downs Airport,-20.5000,137.7500,aerodrome
+YAUV,Auvergne Airport,-15.6906,130.0088,aerodrome
+YAVD,Avon Downs Airport,-20.0333,137.5170,aerodrome
+YAVM,Avonmore Airport,-36.5667,144.5500,aerodrome
+YAWT,Agnes Water private Airport,-24.2022,151.8925,aerodrome
+YAYE,Ayers Rock Connellan Airport,-25.1859,130.9770,aerodrome
+YAYR,Ayr Airport,-19.5958,147.3245,aerodrome
+YBAB,Baralaba,-24.1936,149.8432,aerodrome
+YBAD,Baradine Airport,-30.9552,149.0920,aerodrome
+YBAF,Brisbane Archerfield Airport,-27.5724,153.0042,aerodrome
+YBAH,Bauhinia Downs Airport,-16.1333,135.4670,aerodrome
+YBAL,Balladonia Airport,-32.3468,123.6149,aerodrome
+YBAN,Mount Barnett Airport,-16.7415,125.9056,aerodrome
+YBAO,Braidwood Airport,-35.4380,149.8444,aerodrome
+YBAR,Barcaldine Airport,-23.5663,145.3021,aerodrome
+YBAS,Alice Springs Airport,-23.8066,133.9034,aerodrome
+YBAU,Badu Island Airport,-10.1495,142.1737,aerodrome
+YBAW,Barkly Downs Airport,-20.4958,138.4747,aerodrome
+YBBA,Barraba Airport,-30.3937,150.5977,aerodrome
+YBBC,Bamboo Creek Airport,-20.9446,120.1650,aerodrome
+YBBE,Big Bell Airport,-27.3284,117.6718,aerodrome
+YBBL,Billabalong Airport,-27.4177,115.8344,aerodrome
+YBBN,Brisbane International Airport,-27.3842,153.1170,aerodrome
+YBBO,Bon Bon Airport,-30.4031,135.4820,aerodrome
+YBBT,Boort Airport,-36.1386,143.7230,aerodrome
+YBCB,Bencubbin Airport,-30.8214,117.8672,aerodrome
+YBCG,Gold Coast Airport,-28.1660,153.5066,aerodrome
+YBCH,Beechworth Airstrip,-36.3933,146.6964,aerodrome
+YBCK,Blackall Airport,-24.4317,145.4297,aerodrome
+YBCL,Boolcarrol Station Airport,-30.0354,149.3733,aerodrome
+YBCM,Coominya,-27.3907,152.4665,aerodrome
+YBCR,Batchelor Airport,-13.0566,131.0288,aerodrome
+YBCS,Cairns International Airport,-16.8789,145.7495,aerodrome
+YBCV,Charleville Airport,-26.4133,146.2620,aerodrome
+YBDF,Bedford Downs Airport,-17.2867,127.4630,aerodrome
+YBDG,Bendigo Airport,-36.7394,144.3300,aerodrome
+YBDP,Flinders Island Aviation (Bridport),-41.0238,147.4168,aerodrome
+YBDS,Birthday Siding Airport,-30.2889,134.5283,aerodrome
+YBDU,Birrindudu Airport,-18.3845,129.4376,aerodrome
+YBDV,Birdsville Airport,-25.8975,139.3480,aerodrome
+YBDX,Barradale Airport,-22.8633,114.9630,aerodrome
+YBEB,Bellburn Airstrip,-17.5450,128.3050,aerodrome
+YBEC,Beacon Airport,-30.4749,117.8799,aerodrome
+YBEE,Beverley Airport,-30.1906,139.5553,aerodrome
+YBEF,Beaufort Airport,-37.4500,143.2500,aerodrome
+YBEG,Bening Field Airport,-19.6533,146.2937,aerodrome
+YBEL,Bothwell Airport,-42.3695,147.0295,aerodrome
+YBEO,Betoota Airport,-25.6948,140.7383,aerodrome
+YBEU,Beulah 1 Airport,-35.9500,142.4170,aerodrome
+YBEV,Beverley Airport,-32.1253,116.9496,aerodrome
+YBEW,Beechworth Airstrip,-31.9167,144.6456,aerodrome
+YBFR,Balfour Airport,-41.2590,144.8861,aerodrome
+YBFT,Beaufort,-37.4950,143.4300,aerodrome
+YBFW,Beefwood HLS,-23.3117,148.4854,aerodrome
+YBGB,Beagle Bay Airport,-17.0165,122.6464,aerodrome
+YBGD,Boolgeeda Airport,-22.5403,117.2695,aerodrome
+YBGI,Balgair Airport,-31.0667,125.6670,aerodrome
+YBGO,Balgo Hill Airport,-20.1483,127.9739,aerodrome
+YBGR,Bridgewater Airport,-36.6196,143.9521,aerodrome
+YBGT,Budgerygar Airport,-25.3700,143.7730,aerodrome
+YBGY,Biniguy Airport,-29.5050,150.1920,aerodrome
+YBHB,Bathurst Harbour Airport,-43.4213,146.1621,aerodrome
+YBHI,Broken Hill Airport,-32.0014,141.4720,aerodrome
+YBHK,Bushy Park Airport,-21.2667,139.7170,aerodrome
+YBHL,Bindoon Hill Airstrip,-31.3403,116.1880,aerodrome
+YBHM,Hamilton Island Airport,-20.3581,148.9520,aerodrome
+YBHN,Blenheim Airstrip,-27.6537,152.3077,aerodrome
+YBIA,Bingara Airport,-29.8152,150.5344,aerodrome
+YBID,Binda,-34.3026,149.3577,aerodrome
+YBIE,Bedourie Airport,-24.3461,139.4600,aerodrome
+YBII,Balbirini Airfield,-16.7237,135.7369,aerodrome
+YBIL,Billiluna Airport,-19.5667,127.6670,aerodrome
+YBIN,Biggenden Airport,-25.5213,152.0463,aerodrome
+YBIR,Birchip Airport,-35.9997,142.9170,aerodrome
+YBIU,Ballidu Airport,-30.5927,116.7793,aerodrome
+YBIZ,Bizant Airport,-14.7403,144.1194,aerodrome
+YBJW,Banjawarn Airport,-27.6667,121.6000,aerodrome
+YBKE,Bourke Airport,-30.0392,145.9520,aerodrome
+YBKS,Barkly Wayside Inn Airport,-19.7092,135.8190,aerodrome
+YBKT,Burketown Airport,-17.7486,139.5340,aerodrome
+YBLA,Benalla Airport,-36.5519,146.0070,aerodrome
+YBLB,Billabong Road House Airport,-26.8214,114.6112,aerodrome
+YBLC,Balcanoona Airport,-30.5350,139.3370,aerodrome
+YBLD,Brooklands Airport,-31.8231,116.7993,aerodrome
+YBLE,Biloela Airport,-24.3208,150.5096,aerodrome
+YBLG,Bollards Lagoon Airport,-28.9819,140.8577,aerodrome
+YBLH,Bellalie Airport,-27.0113,142.9582,aerodrome
+YBLI,Bald Hills Airport,-30.3307,152.4583,aerodrome
+YBLL,Bollon Airport,-28.0512,147.4818,aerodrome
+YBLM,Blinman Airport,-31.1186,138.7260,aerodrome
+YBLN,Busselton Margaret River Regional Airport,-33.6872,115.4003,aerodrome
+YBLT,Ballarat Airport,-37.5117,143.7910,aerodrome
+YBLU,Bellevue Airport,-27.6128,120.5939,aerodrome
+YBMA,Mount Isa Airport,-20.6664,139.4885,aerodrome
+YBMD,Bloomfield River Airport,-15.8736,145.3300,aerodrome
+YBMI,Boomi Airport,-28.7284,149.5952,aerodrome
+YBMK,Mackay Airport,-21.1708,149.1826,aerodrome
+YBMM,Bamawm Airport,-36.2500,144.6330,aerodrome
+YBMR,Barmera Airport,-34.2347,140.4768,aerodrome
+YBMY,Bamyili Airport,-14.5195,132.8818,aerodrome
+YBNA,Ballina Byron Gateway Airport,-28.8332,153.5615,aerodrome
+YBNC,Bannockburn Airport,-21.8000,145.0830,aerodrome
+YBND,Bendick Murrell Airstrip,-34.1742,148.4719,aerodrome
+YBNM,Benmara Airport,-17.9188,136.8977,aerodrome
+YBNR,Browns Range Airport,-18.8956,128.9419,aerodrome
+YBNS,Bairnsdale Airport,-37.8875,147.5694,aerodrome
+YBNY,Brunchilly Airport,-18.8696,134.4947,aerodrome
+YBOA,Boonah Airport,-28.0179,152.6759,aerodrome
+YBOC,Booleroo Centre Airport,-32.8899,138.3664,aerodrome
+YBOD,Bodalla Airport,-26.3000,143.3830,aerodrome
+YBOG,Boggabri Airport,-30.7167,150.0500,aerodrome
+YBOI,Boigu Island Airport,-9.2328,142.2180,aerodrome
+YBOK,Oakey Army Aviation Centre,-27.4093,151.7367,aerodrome
+YBOM,Bombala Airport,-36.9050,149.1820,aerodrome
+YBOP,Boyup Brook Airport,-33.9000,116.4670,aerodrome
+YBOR,Bordertown Airport,-36.2681,140.7220,aerodrome
+YBOT,Boatman Airport,-27.2693,146.9018,aerodrome
+YBOU,Boulia Airport,-22.9133,139.9000,aerodrome
+YBOV,Border Village Airport,-31.6394,129.0120,aerodrome
+YBOY,Booylgoo Springs Airport,-27.7500,119.9000,aerodrome
+YBPI,Brampton Island Airport,-20.8046,149.2799,aerodrome
+YBPN,Proserpine Whitsunday Coast Airport,-20.4944,148.5536,aerodrome
+YBRA,Benambra Airport,-36.9669,147.6991,aerodrome
+YBRC,Barrow Creek Airport,-21.5422,133.8720,aerodrome
+YBRJ,Burren Junction Airport,-30.1590,148.9747,aerodrome
+YBRK,Rockhampton Airport,-23.3800,150.4754,aerodrome
+YBRL,Borroloola Airport,-16.0753,136.3020,aerodrome
+YBRM,Broome International Airport,-17.9492,122.2283,aerodrome
+YBRN,Balranald Airport,-34.6248,143.5771,aerodrome
+YBRO,Bruce Rock Airport,-31.8875,118.1151,aerodrome
+YBRS,Barwon Heads Airport,-38.2561,144.4279,aerodrome
+YBRU,Brunette Downs Airport,-18.6375,135.9384,aerodrome
+YBRW,Brewarrina Airport,-29.9758,146.8144,aerodrome
+YBRY,Barimunya Airport,-22.6739,119.1661,aerodrome
+YBSG,RAAF Base Scherger,-12.6239,142.0870,aerodrome
+YBSP,Bond Springs Airport,-23.5167,133.8495,aerodrome
+YBSR,Blackstone Airport,-25.9867,128.2880,aerodrome
+YBSS,Bacchus Marsh Airport,-37.7333,144.4217,aerodrome
+YBSU,Sunshine Coast Airport,-26.5933,153.0832,aerodrome
+YBTH,Bathurst Airport,-33.4068,149.6512,aerodrome
+YBTI,Bathurst Island Airport,-11.7650,130.6158,aerodrome
+YBTK,Bentinck Island Airport,-17.0867,139.5658,aerodrome
+YBTL,Townsville Airport / RAAF Base Townsville,-19.2529,146.7665,aerodrome
+YBTN,Barton Siding Airport,-30.5246,132.6753,aerodrome
+YBTR,Blackwater Airport,-23.6031,148.8070,aerodrome
+YBTS,Battery Downs Airport,-19.4333,145.8500,aerodrome
+YBTT,Buttabone Airport,-31.3766,147.6068,aerodrome
+YBTV,Batavia Downs Airport,-12.6592,142.6750,aerodrome
+YBUA,Bundarra Airport,-21.9667,148.5330,aerodrome
+YBUD,Bundaberg Airport,-24.9050,152.3226,aerodrome
+YBUG,Bulga Downs Station Airport,-28.5000,119.7330,aerodrome
+YBUL,Bulgunnia Airport,-30.1845,134.9052,aerodrome
+YBUN,Bunbury Airport,-33.3781,115.6769,aerodrome
+YBUP,Bunyip Airport,-38.0167,145.7500,aerodrome
+YBUT,Butheroo Station Airport,-31.7645,149.4243,aerodrome
+YBUX,Bulleringa Airport,-17.6500,143.8000,aerodrome
+YBUY,Bunyan Airfield,-36.1342,149.1320,aerodrome
+YBVA,Balaklava Airport,-34.0910,138.3398,aerodrome
+YBVL,Blackville Airport,-31.5865,150.1745,aerodrome
+YBVY,Bullo River Valley Airport,-15.4667,129.7670,aerodrome
+YBWG,Bronzewing Airport,-27.3656,121.0360,aerodrome
+YBWI,Burdekin Falls Dam Airport,-20.5956,147.0955,aerodrome
+YBWM,Bulimba Airport,-16.8808,143.4790,aerodrome
+YBWN,Bowen Airport,-20.0180,148.2152,aerodrome
+YBWO,Bowen Downs Airport,-22.4641,144.9978,aerodrome
+YBWP,Weipa Airport,-12.6775,141.9226,aerodrome
+YBWR,Bolwarra Airport,-17.3883,144.1690,aerodrome
+YBWT,Bowthorn Airport,-18.0833,138.2750,aerodrome
+YBWW,Toowoomba Wellcamp Airport,-27.5583,151.7933,aerodrome
+YBWX,Barrow Island Airport,-20.8644,115.4061,aerodrome
+YBYA,Bryah Airport,-25.5333,118.7330,aerodrome
+YBYD,Bonney Downs Station Airport,-22.2667,119.8830,aerodrome
+YBYI,Bruny Island Airport,-43.2342,147.3800,aerodrome
+YBYL,Baryulgil Airstrip,-29.2183,152.6161,aerodrome
+YBYR,Byrock Airport,-30.6582,146.3947,aerodrome
+YBYS,Beverley Springs Airport,-16.7328,125.4391,aerodrome
+YBYW,Bayswater Airport,-25.4500,145.5830,aerodrome
+YCAB,Caboolture Airport,-27.0760,152.9874,aerodrome
+YCAC,Cattle Creek Airport,-17.6070,131.5490,aerodrome
+YCAE,Campbell Town Airport,-41.9672,147.5305,aerodrome
+YCAG,Caiguna Airport,-32.2805,125.4779,aerodrome
+YCAH,Coolah Airport,-31.7739,149.6153,aerodrome
+YCAI,Callion Airport,-30.1203,120.5713,aerodrome
+YCAJ,Cadjebut Airport,-18.7000,125.9000,aerodrome
+YCAL,Castlemaine Airport,-37.1342,144.1582,aerodrome
+YCAM,Cannington Station Airport,-21.8750,140.9000,aerodrome
+YCAN,Cannon Hill Community Airport,-12.3549,132.9450,aerodrome
+YCAR,Carnarvon Airport,-24.8843,113.6664,aerodrome
+YCAS,Casino Airport,-28.8813,153.0607,aerodrome
+YCBA,Cobar Airport,-31.5383,145.7940,aerodrome
+YCBB,Coonabarabran Airport,-31.3325,149.2670,aerodrome
+YCBE,Canobie Airport,-19.4794,140.9270,aerodrome
+YCBG,Cambridge Aerodrome,-42.8275,147.4783,aerodrome
+YCBN,Cape Barren Island Airport,-40.3905,148.0169,aerodrome
+YCBO,Cape Borda Airport,-35.7567,136.5980,aerodrome
+YCBP,Coober Pedy Airport,-29.0383,134.7222,aerodrome
+YCBR,Collarenebri Airport,-29.5232,148.5782,aerodrome
+YCCA,Chinchilla Airport,-26.7719,150.6176,aerodrome
+YCCF,Cape Crawford Airport,-16.6877,135.7301,aerodrome
+YCCK,Canteen Creek Airport,-20.6508,135.5850,aerodrome
+YCCT,Coconut Island Airport,-10.0501,143.0700,aerodrome
+YCCY,Cloncurry Airport,-20.6686,140.5040,aerodrome
+YCDB,Coondambo Airport,-31.0534,135.8644,aerodrome
+YCDE,Cobden airport,-38.3234,143.0566,aerodrome
+YCDH,Cadney Homestead Airport,-27.9073,134.0564,aerodrome
+YCDO,Condobolin Airport,-33.0656,147.2132,aerodrome
+YCDR,Caloundra Airport,-26.8034,153.1050,aerodrome
+YCDS,Childers Airport,-25.2531,152.3354,aerodrome
+YCDT,Carandotta Airport,-21.9667,138.6170,aerodrome
+YCDU,Ceduna Airport,-32.1306,133.7100,aerodrome
+YCDV,Caldervale Station Airport,-25.1083,146.8330,aerodrome
+YCEE,Cleve Airport,-33.7097,136.5050,aerodrome
+YCEL,Capella Airport,-23.0951,148.0062,aerodrome
+YCEM,Coldstream Airport,-37.7277,145.4084,aerodrome
+YCES,Ceres Airport,-38.1483,144.2580,aerodrome
+YCFD,Camfield Airport,-17.0217,131.3270,aerodrome
+YCFH,Clifton Hills Airport,-27.0183,138.8920,aerodrome
+YCFL,Cape Flattery Airport,-14.9708,145.3117,aerodrome
+YCFN,Clifton Airport,-27.9275,151.8482,aerodrome
+YCFS,Coffs Harbour Airport,-30.3206,153.1160,aerodrome
+YCGH,Clonagh Airport,-20.1333,140.6830,aerodrome
+YCGI,Carnegie Station Airport,-25.7975,122.9422,aerodrome
+YCGL,Cungelella Airport,-24.6853,147.1570,aerodrome
+YCGO,Chillagoe Airport,-17.1384,144.5285,aerodrome
+YCHB,Cherrabah Airport,-28.4301,152.0890,aerodrome
+YCHI,Cape Shield (Djarrakpi) Airport,-13.2878,136.3548,aerodrome
+YCHK,Christmas Creek Airport,-22.3543,119.6426,aerodrome
+YCHL,Charlton Airport,-36.2500,143.3000,aerodrome
+YCHR,Childra Airport,-31.7000,134.8330,aerodrome
+YCHT,Charters Towers Airport,-20.0431,146.2730,aerodrome
+YCIG,Corrigin Airport,-32.3380,117.8274,aerodrome
+YCIN,RAAF Base Curtin,-17.5814,123.8283,aerodrome
+YCJU,Conjuboy Airport,-18.6852,144.7483,aerodrome
+YCKA,Curdimurka Airport,-29.4767,137.0880,aerodrome
+YCKD,Clarke Island Airport,-40.5187,148.1259,aerodrome
+YCKI,Croker Island Airport,-11.1650,132.4830,aerodrome
+YCKN,Cooktown Airport,-15.4436,145.1832,aerodrome
+YCKY,Cocklebiddy Airport,-32.0427,126.0912,aerodrome
+YCLA,Clare Station Airport,-33.4069,143.9400,aerodrome
+YCLB,Claremont Airbase,-34.9926,138.9272,aerodrome
+YCLE,Callendale Airport,-37.2433,140.4450,aerodrome
+YCLG,Coolgardie Airport,-30.8973,121.1950,aerodrome
+YCLM,Collymongle Airport,-29.4784,148.7865,aerodrome
+YCLQ,Cape Leveque Airport,-16.4012,122.9321,aerodrome
+YCLT,Collector Airport,-34.8833,149.4170,aerodrome
+YCLY,Coleambally Airport,-34.8022,145.8467,aerodrome
+YCMB,Cambooya Airfield,-27.7200,151.8732,aerodrome
+YCMH,Camden Haven Airport,-31.6650,152.7420,aerodrome
+YCMK,Camel Creek Airport,-18.8578,145.4765,aerodrome
+YCMM,Cummins Town Airport,-34.2531,135.7096,aerodrome
+YCMT,Clermont Airport,-22.7731,147.6210,aerodrome
+YCMU,Cunnamulla Airport,-28.0300,145.6220,aerodrome
+YCMW,Camooweal Airport,-19.9117,138.1250,aerodrome
+YCNA,Corona Station Airport,-31.2908,141.4520,aerodrome
+YCNF,Camp Nifty Airport,-21.6717,121.5870,aerodrome
+YCNG,Cooranga Airport,-36.8200,140.2730,aerodrome
+YCNH,Carnarmah Airport,-29.6837,115.8937,aerodrome
+YCNK,Cessnock Airport,-32.7875,151.3420,aerodrome
+YCNM,Coonamble Airport,-30.9809,148.3778,aerodrome
+YCNN,Coonana Airport,-31.0167,123.1670,aerodrome
+YCNO,Conargo Airport,-35.3138,145.1062,aerodrome
+YCNQ,Coonawarra Airport,-37.2772,140.8118,aerodrome
+YCNR,Cann River Airport,-37.5167,149.1670,aerodrome
+YCNS,Coniston Airport,-22.1333,132.5330,aerodrome
+YCNX,Cooranga Airport,-29.0952,150.7758,aerodrome
+YCNY,Century Mine Airport,-18.7593,138.7097,aerodrome
+YCOD,Cordillo Downs Airport,-26.7453,140.6380,aerodrome
+YCOE,Coen Airport,-13.7611,143.1133,aerodrome
+YCOF,Coffin Bay Airport,-34.5890,135.5091,aerodrome
+YCOG,Coongan Airport,-20.6833,119.6670,aerodrome
+YCOH,Cohuna Airport,-35.8265,144.2138,aerodrome
+YCOI,Collie Airport,-33.3667,116.2170,aerodrome
+YCOM,Cooma Snowy Mountains Airport,-36.3004,148.9724,aerodrome
+YCOO,Cooinda Airport,-12.9033,132.5320,aerodrome
+YCOR,Corowa Airport,-35.9947,146.3570,aerodrome
+YCOS,Cosmo Newbery Airport,-27.9860,122.9049,aerodrome
+YCOY,Coral Bay Airport,-23.1289,113.7806,aerodrome
+YCPD,Cape Don Airport,-11.2983,131.8270,aerodrome
+YCPG,Coppins Gap Airport,-20.9500,120.0330,aerodrome
+YCPH,Copper Hills Airstrip,-27.9495,134.3358,aerodrome
+YCPK,Coombing Park Airport,-33.6286,149.1257,aerodrome
+YCPN,Carpentaria Downs Airport,-18.7185,144.3130,aerodrome
+YCPR,Cape Preston Airport,-20.9772,116.2750,aerodrome
+YCPT,Carrapateena Airport,-31.3083,137.4434,aerodrome
+YCRA,Carinda Airport,-30.4583,147.7080,aerodrome
+YCRD,Currandooley Airport,-35.1843,149.4857,aerodrome
+YCRE,Cressy Aerodrome,-38.0426,143.6502,aerodrome
+YCRG,Corryong Airport,-36.1828,147.8880,aerodrome
+YCRK,Christmas Creek Station Airport,-18.8728,125.9340,aerodrome
+YCRL,Crookwell Airport,-34.5000,149.4614,aerodrome
+YCRN,Cranbrook Airport,-34.2796,117.5525,aerodrome
+YCRT,Carrieton Airport,-32.4167,138.5170,aerodrome
+YCRY,Croydon Airport,-18.2250,142.2580,aerodrome
+YCSI,Cassilis Rotherw Airport,-32.0022,149.9610,aerodrome
+YCSL,Consuelo Airport,-24.6522,148.4697,aerodrome
+YCSP,Curtin Springs Airport,-25.3339,131.7593,aerodrome
+YCST,Carcuma Airport,-35.6284,140.2047,aerodrome
+YCSV,Collinsville Airport,-20.5967,147.8600,aerodrome
+YCTA,Coolatai Airport,-29.1430,150.7231,aerodrome
+YCTC,Cotten Creek Airport,-22.8183,122.5848,aerodrome
+YCTH,Chatsworth Airport,-21.9667,140.3000,aerodrome
+YCTI,Cockatoo Island Airport,-16.0959,123.6107,aerodrome
+YCTM,Cootamundra Airport,-34.6243,148.0366,aerodrome
+YCTN,Casterton Airport,-37.6133,141.3617,aerodrome
+YCTS,Calton Hills Airport,-20.1333,139.4170,aerodrome
+YCUA,Cudal Airport,-33.2780,148.7687,aerodrome
+YCUD,Cuddapan Airport,-25.5900,141.5080,aerodrome
+YCUE,Cue Airport,-27.4507,117.9177,aerodrome
+YCUN,Cunderdin Airport,-31.6222,117.2167,aerodrome
+YCUR,Cabramurra Airport,-35.9269,148.3925,aerodrome
+YCUS,Cummins Airport,-34.2151,135.6345,aerodrome
+YCUT,Cuthero Airport,-32.9594,142.0556,aerodrome
+YCVA,Clare Valley Aerodrome,-33.7103,138.5849,aerodrome
+YCVG,Calvin Grove Airport,-34.6923,138.5809,aerodrome
+YCVS,Cervantes Airport,-30.4854,115.0856,aerodrome
+YCWA,Coondewanna Airport,-22.9667,118.8133,aerodrome
+YCWE,Cape Wessels Airport,-11.0032,136.7594,aerodrome
+YCWH,Commonwealth Hill Airport,-29.9572,134.1518,aerodrome
+YCWI,Cowarie Airport,-27.7117,138.3280,aerodrome
+YCWL,Cowell Airport,-33.6667,136.8920,aerodrome
+YCWN,Corowa Downs Airport,-26.4667,143.3500,aerodrome
+YCWO,Chatsworth Airport,-37.8528,142.6210,aerodrome
+YCWR,Cowra Airport,-33.8469,148.6480,aerodrome
+YCWW,Canowindra Airport,-33.5428,148.6630,aerodrome
+YCWY,Coolawanyah Airport,-21.7946,117.7550,aerodrome
+YCXA,Cooloola Village Airpark,-25.9773,153.0038,aerodrome
+YCYT,Crystal Brook Airport,-17.3833,144.4500,aerodrome
+YDAG,Dagworth Airport,-17.9407,143.5950,aerodrome
+YDAJ,Dajarra Airport,-21.7083,139.5330,aerodrome
+YDAL,Dallas Airport,-34.5667,146.1830,aerodrome
+YDAR,Darlington Airport,-42.5719,148.0707,aerodrome
+YDAY,Dalby Airport,-27.1585,151.2634,aerodrome
+YDBI,Dirranbandi Airport,-28.5879,148.2172,aerodrome
+YDBR,Dunbar Airport,-16.0474,142.3944,aerodrome
+YDBY,Derby Airport,-17.3719,123.6622,aerodrome
+YDDF,Drumduff Airport,-16.0521,143.0133,aerodrome
+YDDY,Douglas Daly Airstrip,-13.8353,131.1860,aerodrome
+YDEA,Delara Airfield,-13.6687,134.2911,aerodrome
+YDEG,Delegate Airport,-37.0614,148.9420,aerodrome
+YDEK,Denmark Airport,-34.9450,117.3970,aerodrome
+YDER,Derrinallum Airport,-37.9342,143.2278,aerodrome
+YDEV,Devoncourt Airport,-21.2167,140.2330,aerodrome
+YDFD,Dexfield Park,-31.4217,152.7583,aerodrome
+YDGA,Dalgaranga Gold Mine Airport,-27.8297,117.3164,aerodrome
+YDGI,Dullingari Airport,-28.1333,140.8820,aerodrome
+YDGN,Doongan Airport,-15.3864,126.3022,aerodrome
+YDGR,Dalgaranga Airport,-27.7914,116.9933,aerodrome
+YDGT,Dalgety Downs Station Airport,-25.2675,116.2214,aerodrome
+YDGU,DeGrussa Airport,-25.5584,119.2875,aerodrome
+YDGY,De Grey Homestead Airport,-20.1817,119.1978,aerodrome
+YDHL,Dhalinbuy Airport,-12.4130,136.3866,aerodrome
+YDIM,Dimbulah Airport,-17.1287,145.0958,aerodrome
+YDIX,Dixie Airport,-15.1175,143.3160,aerodrome
+YDKI,Dunk Island Airport,-17.9391,146.1414,aerodrome
+YDLC,Dulacca Airport,-26.6421,149.7300,aerodrome
+YDLD,Delmore Downs Airport,-22.4586,134.8840,aerodrome
+YDLH,[Duplicate] Dalhousie Airport,-26.4230,135.5093,aerodrome
+YDLK,Dulkaninna Airport,-29.0133,138.4810,aerodrome
+YDLL,Dunolly Airport,-36.8500,143.7000,aerodrome
+YDLO,Darlot Airport,-27.8736,121.2717,aerodrome
+YDLQ,Deniliquin Airport,-35.5594,144.9460,aerodrome
+YDLT,Delta Downs Airport,-16.9917,141.3170,aerodrome
+YDLV,Delissaville Airport,-12.5500,130.6850,aerodrome
+YDLW,Daly Waters Airport,-16.2647,133.3834,aerodrome
+YDME,Mount Dimer Airport,-30.4017,119.8300,aerodrome
+YDMF,Diemal Find Airport,-29.6674,119.2922,aerodrome
+YDMG,Doomadgee Airport,-17.9403,138.8220,aerodrome
+YDMN,Daly River Airport,-13.7498,130.6939,aerodrome
+YDMR,Delamere Station Airport,-15.6200,131.6370,aerodrome
+YDNB,Doongmabulla Airport,-22.0659,146.2441,aerodrome
+YDNI,Darnley Island Airport,-9.5792,143.7803,aerodrome
+YDNK,Darnick Airport,-32.8833,143.5830,aerodrome
+YDNR,Dunmore Manila Airport,-30.6581,150.8750,aerodrome
+YDNV,Dynevor Downs Airport,-28.0941,144.3650,aerodrome
+YDOC,Dochra Airfield,-32.6501,151.2090,aerodrome
+YDOD,Donald Airport,-36.3603,143.0080,aerodrome
+YDON,Dowerin Airport,-31.1698,117.0470,aerodrome
+YDOO,Donors Hill Airport,-18.7088,140.5538,aerodrome
+YDOP,Donnington Airpark,-19.6021,146.8432,aerodrome
+YDOR,Dorunda Airport,-16.5537,141.8238,aerodrome
+YDPD,Davenport Downs Airport,-24.1500,141.1080,aerodrome
+YDPO,Devonport Airport,-41.1697,146.4300,aerodrome
+YDPR,Dneiper Airport,-22.6167,135.2000,aerodrome
+YDPS,Depot Springs Airport,-27.8833,120.0830,aerodrome
+YDPT,Depot Outcamp Airport,-31.5722,125.1870,aerodrome
+YDPW,Deep Well Airport,-24.2980,134.1433,aerodrome
+YDRA,Dongara Airport,-29.2981,114.9273,aerodrome
+YDRC,Dairy Creek Homestead Airport,-25.2690,115.8674,aerodrome
+YDRD,Drysdale River Airport,-15.7136,126.3811,aerodrome
+YDRG,Duaringa Airstrip,-23.7372,149.6647,aerodrome
+YDRH,Durham Downs Airport,-27.0750,141.9000,aerodrome
+YDRI,Durrie Airport,-25.6850,140.2280,aerodrome
+YDRL,De Rose Hill Airport,-26.4358,133.2600,aerodrome
+YDRN,Drouin Airport,-38.2090,145.8311,aerodrome
+YDUK,Duketon Airport,-27.9780,122.2955,aerodrome
+YDUM,Dumbleyung Airport,-33.3333,117.7500,aerodrome
+YDUN,Dunwich Airport,-27.5190,153.4276,aerodrome
+YDVE,Dale River Airport,-32.2833,116.5500,aerodrome
+YDVR,Docker River Airport,-24.8595,129.1222,aerodrome
+YDWF,Delamere Range Facility Airport,-15.7467,131.9200,aerodrome
+YDWU,Dalwallinu Airport,-30.1998,116.6554,aerodrome
+YDYD,Derry Downs Airport,-22.0833,135.3330,aerodrome
+YDYS,Dysart Airport,-22.6222,148.3640,aerodrome
+YEAB,Euabalong Airport,-33.1373,146.4245,aerodrome
+YEAT,Yea Airport,-37.2158,146.4300,aerodrome
+YECB,Eco Beach Airport,-18.3233,122.1281,aerodrome
+YECH,Echuca Airport,-36.1572,144.7620,aerodrome
+YECL,Eucla Airport,-31.7071,128.8772,aerodrome
+YEDA,Etadunna Airport,-28.7408,138.5890,aerodrome
+YEDE,Edenhope Airport,-37.0202,141.2669,aerodrome
+YEDM,Edmund Station Airport,-23.7500,116.1000,aerodrome
+YEEB,Eneabba Airport,-29.8325,115.2460,aerodrome
+YEES,Elderslie Airport,-32.5997,151.3400,aerodrome
+YEGA,Engonnia Airport,-29.3112,145.8575,aerodrome
+YEIN,Einasleigh Airport,-18.5033,144.0940,aerodrome
+YEJI,East Jaurdi Airport,-30.7695,120.3120,aerodrome
+YELD,Elcho Island Airport,-12.0194,135.5710,aerodrome
+YELE,Belele Airport,-26.3674,118.0392,aerodrome
+YELG,Elengerah Airport,-31.8659,147.9780,aerodrome
+YELK,Elkedra Airport,-21.1725,135.4440,aerodrome
+YELL,Elliott Airport,-17.5274,133.5299,aerodrome
+YELM,Elmore Airport,-36.4902,144.6472,aerodrome
+YELN,Elliston Airport,-33.6383,134.9000,aerodrome
+YELS,Baddaginnie (Earlston) Airport,-36.5512,145.8051,aerodrome
+YELW,Eildon Weir Airport,-37.2083,145.8330,aerodrome
+YEMG,Eromanga Airport,-26.7000,143.2670,aerodrome
+YEMJ,Emu Junction Airport,-28.6333,132.1830,aerodrome
+YEML,Emerald Airport,-23.5675,148.1790,aerodrome
+YEMP,Emu Park Authorised Landing Area,-23.2552,150.8144,aerodrome
+YEPL,Epsilon Airport,-28.2947,141.1977,aerodrome
+YEPR,Epenarra Airport,-20.4333,135.2670,aerodrome
+YEPT,Emu Point Airstrip,-14.1728,130.3197,aerodrome
+YEQO,El Questro Airport,-16.0083,127.9750,aerodrome
+YERA,Errabiddy Homestead Airport,-25.5000,117.1670,aerodrome
+YERH,Earaheedy Airport,-25.6176,121.5784,aerodrome
+YERL,Erldunda Airport,-25.2061,133.2542,aerodrome
+YERN,Ernabella Airport,-26.2633,132.1820,aerodrome
+YERO,Erong Station Airport,-25.5603,116.6602,aerodrome
+YERU,Erudina Airport,-31.4345,139.4250,aerodrome
+YESC,Escott Airport,-17.7250,139.4170,aerodrome
+YESE,Elrose Airport,-20.9764,141.0066,aerodrome
+YESP,Esperance Airport,-33.6844,121.8230,aerodrome
+YETT,North Gregory/Elliott Field,-25.0503,152.2211,aerodrome
+YEUA,Euroa Aerodrome,-36.7437,145.5127,aerodrome
+YEUD,Eudamulla Station Airport,-24.4435,115.6098,aerodrome
+YEUL,Eulalia Airport,-31.0316,148.1758,aerodrome
+YEUO,Eulo Airport,-28.1667,145.0420,aerodrome
+YEVA,Eva Downs Airport,-18.0010,134.8630,aerodrome
+YEVD,Evans Head Aerodrome,-29.1018,153.4193,aerodrome
+YEVP,Everard Park Airport,-27.0390,132.6886,aerodrome
+YEWA,Eliwana,-22.4284,116.8879,aerodrome
+YEWO,Brewon Airport,-30.2354,147.5170,aerodrome
+YEXM,Exmouth Airport,-22.0407,114.1027,aerodrome
+YEYD,Evelyn Downs Airport,-28.2047,134.4880,aerodrome
+YFBS,Forbes Airport,-33.3636,147.9350,aerodrome
+YFCK,Fish Creek Airport,-38.7086,146.0544,aerodrome
+YFCN,Fort Constantine Airport,-20.4820,140.5794,aerodrome
+YFCU,Fortescue River Airport,-21.3000,116.1330,aerodrome
+YFDF,Fortescue - Dave Forrest Aerodrome,-22.2908,119.4371,aerodrome
+YFDN,Federation Hsd Airport,-35.0117,147.3740,aerodrome
+YFFT,Farrell Flat Airport,-33.8468,138.7774,aerodrome
+YFHA,Finch Hatton Airfield,-21.1408,148.6486,aerodrome
+YFIL,Finley Airport,-35.6589,145.5612,aerodrome
+YFLI,Flinders Island Airport,-40.0917,147.9930,aerodrome
+YFLO,Flora Valley Airport,-18.2978,128.4559,aerodrome
+YFLS,Flinders Island Airport,-33.7310,134.5010,aerodrome
+YFNE,Finke Airport,-25.5947,134.5830,aerodrome
+YFOR,Fortnum Airport,-25.3333,118.3670,aerodrome
+YFRD,Frome Downs Airport,-31.2167,139.7500,aerodrome
+YFRG,Fregon Airport,-26.7750,132.0170,aerodrome
+YFRI,Friendly Beaches Airport,-42.0000,148.2590,aerodrome
+YFRK,Frankland Airport,-34.4248,117.0263,aerodrome
+YFRT,Forrest Airport,-30.8366,128.1128,aerodrome
+YFRV,Oombulgurri Airport,-15.1647,127.8401,aerodrome
+YFSA,Forsayth Airport,-18.5866,143.5659,aerodrome
+YFSK,Fiskville Airport,-37.6781,144.2208,aerodrome
+YFST,Forster (Wallis Is) Airport,-32.2025,152.4811,aerodrome
+YFTA,Forrestania Airport,-32.5800,119.7030,aerodrome
+YFTN,Mount Fitton Talc Airport,-29.9092,139.4740,aerodrome
+YFTZ,Fitzroy Crossing Airport,-18.1836,125.5598,aerodrome
+YFVW,Fairview Airport,-32.7907,148.7238,aerodrome
+YFWY,Faraway Bay Airport,-13.9808,127.1810,aerodrome
+YGAD,HMAS Stirling Military Airport,-32.2408,115.6851,aerodrome
+YGAH,Greenbah Airport,-30.1258,149.4346,aerodrome
+YGAM,Gamboola Airport,-16.5441,143.6682,aerodrome
+YGAN,Gan Gan Airport,-13.0479,135.9529,aerodrome
+YGAR,Gnaraloo Station Airport,-23.7916,113.5289,aerodrome
+YGAS,Gatton Airpark,-27.5895,152.2570,aerodrome
+YGAW,Gawler Airport,-34.5999,138.7191,aerodrome
+YGAY,Gayndah Airport,-25.6159,151.6206,aerodrome
+YGBI,South Goulburn Is Airport,-11.6500,133.3820,aerodrome
+YGBO,Gabo Island Airport,-37.5659,149.9111,aerodrome
+YGBW,Gunbower Airport,-35.9667,144.3815,aerodrome
+YGCR,Gloucester Airport,-32.0533,151.9761,aerodrome
+YGDA,Goodooga Airport,-29.0745,147.3870,aerodrome
+YGDH,Gunnedah Airport,-30.9575,150.2490,aerodrome
+YGDI,Goondiwindi Airport,-28.5214,150.3200,aerodrome
+YGDN,Gordon Downs Airport,-18.6781,128.5920,aerodrome
+YGDO,Gundaroo Airport,-35.0505,149.2559,aerodrome
+YGDR,The Garden Airport,-23.2867,134.4400,aerodrome
+YGDS,Gregory Downs Airport,-18.6250,139.2330,aerodrome
+YGDV,Galdeville Airport,-20.2493,142.4393,aerodrome
+YGDW,Granite Downs Airport,-26.9483,133.6070,aerodrome
+YGEL,Geraldton Airport,-28.7961,114.7070,aerodrome
+YGEN,The Glen Airfield,-22.8220,150.3327,aerodrome
+YGFN,Clarence Valley Regional Airport,-29.7548,153.0312,aerodrome
+YGGE,Golden Grove Airport,-28.7649,116.9727,aerodrome
+YGGI,Goolgowi Airport,-33.9964,145.7162,aerodrome
+YGGL,Glen Garland Airport,-14.8667,143.2830,aerodrome
+YGGO,Goonoo Goonoo Airport,-31.2987,150.9206,aerodrome
+YGGS,Gregory Springs Airport,-19.7100,144.3730,aerodrome
+YGHS,Gnaraloo Homestead Airfield,-23.8257,113.5305,aerodrome
+YGIA,Ginbata Airport,-22.5812,120.0355,aerodrome
+YGIB,Gibb River Airport,-16.4187,126.4457,aerodrome
+YGID,Gidgee Airport,-27.2700,119.4050,aerodrome
+YGIF,Gifford Creek Station Airport,-24.0500,116.2170,aerodrome
+YGIG,RAAF Gingin,-31.4653,115.8630,aerodrome
+YGIL,Gilgandra Airport,-31.6971,148.6365,aerodrome
+YGIR,Giralia Airport,-22.6800,114.3711,aerodrome
+YGKL,Great Keppel Is Airport,-23.1846,150.9416,aerodrome
+YGLA,Gladstone Airport,-23.8698,151.2254,aerodrome
+YGLB,Goulburn Airport,-34.8103,149.7260,aerodrome
+YGLD,Glendambo Airport,-30.9816,135.7777,aerodrome
+YGLE,Glengyle Airport,-24.8083,139.6000,aerodrome
+YGLI,Glen Innes Airport,-29.6760,151.6912,aerodrome
+YGLN,Glencoe Airport,-31.6206,148.1988,aerodrome
+YGLO,Glenormiston Airport,-22.8883,138.8250,aerodrome
+YGLP,Gallipolli Airport,-19.1418,137.8741,aerodrome
+YGLS,Giles Airport,-25.0437,128.2960,aerodrome
+YGLY,Glenayle Homestead Airport,-25.2833,122.0500,aerodrome
+YGMD,Goomadeer Airport,-12.1000,133.6670,aerodrome
+YGMP,Grampians Airport,-37.0483,142.2704,aerodrome
+YGMT,Greenmount ALA,-27.7636,151.9255,aerodrome
+YGNA,Granada Airport,-20.1000,140.3670,aerodrome
+YGNE,Gnarwarre Airstrip,-38.1650,144.1075,aerodrome
+YGNF,Grenfell Airport,-34.0000,148.1330,aerodrome
+YGNO,Goonoo Feedlot Airstrip,-23.7581,148.5360,aerodrome
+YGNR,Glenore Airport,-18.4766,141.1137,aerodrome
+YGNV,Greenvale Airport,-18.9966,145.0136,aerodrome
+YGNW,Gnowangerup Airport,-33.9783,118.0128,aerodrome
+YGOM,Goomalling Airport,-31.3599,116.8913,aerodrome
+YGON,Mount Gordon Airport,-19.7726,139.4042,aerodrome
+YGPI,Giles Point Airport,-23.2905,119.1482,aerodrome
+YGPR,Gunpowder Airport,-19.7000,139.3670,aerodrome
+YGPT,Garden Point Airport,-11.3997,130.4256,aerodrome
+YGRL,Great Lakes Vi Airport,-37.8422,148.0000,aerodrome
+YGRU,Glen Ruth Airport,-18.0833,145.4000,aerodrome
+YGSC,Gascoyne Junction Airport,-25.0546,115.2026,aerodrome
+YGSD,Greenside Airstrip,-31.5238,115.9404,aerodrome
+YGSN,Mount Gibson Airstrip,-29.6068,117.4018,aerodrome
+YGTC,Gemtree Caravan Park Airstrip,-22.9709,134.2474,aerodrome
+YGTE,Groote Eylandt Airport,-13.9724,136.4586,aerodrome
+YGTH,Griffith Airport,-34.2508,146.0670,aerodrome
+YGTN,Georgetown Airport,-18.3027,143.5309,aerodrome
+YGTO,George Town Airport,-41.0795,146.8391,aerodrome
+YGUL,Gullewa Airport,-28.6462,116.3102,aerodrome
+YGUW,Gunnawarra Airport,-17.9500,145.1670,aerodrome
+YGVE,Glendevie Airport,-43.2316,147.0002,aerodrome
+YGWA,Goolwa Airport,-35.4801,138.7443,aerodrome
+YGWD,Galway Downs Airport,-25.1880,142.6888,aerodrome
+YGYM,Gympie Airport,-26.2901,152.7030,aerodrome
+YHAA,Haasts Bluff Airport,-23.4550,131.8530,aerodrome
+YHAB,Hideaway Bay Airport,-20.1039,148.4459,aerodrome
+YHAE,Harden Airport,-34.5628,148.3927,aerodrome
+YHAG,Haig Airport,-31.0064,126.0777,aerodrome
+YHAW,Wilpena Pound Airport,-31.8559,138.4681,aerodrome
+YHAY,Hay Airport,-34.5314,144.8300,aerodrome
+YHBA,Hervey Bay Airport,-25.3201,152.8807,aerodrome
+YHBK,Holbrook Airport,-35.6801,147.3224,aerodrome
+YHBR,Humbert River Airport,-16.4897,130.6303,aerodrome
+YHBY,Henbury Airport,-24.5840,133.2360,aerodrome
+YHCS,Herbertvale Cattleyard Airport,-18.9586,138.0622,aerodrome
+YHCT,Heathcote Emergency Airport,-31.2403,151.4320,aerodrome
+YHDD,Hodgson Downs Airport,-15.2193,134.0712,aerodrome
+YHDY,Headingly Airport,-21.3333,138.2830,aerodrome
+YHEC,Heck Field Airport,-27.7675,153.3394,aerodrome
+YHEG,Hells Gate Airport,-17.4556,138.3489,aerodrome
+YHEW,Hedlow Airport,-23.2220,150.6031,aerodrome
+YHGR,Hugh River Airport,-24.4493,133.7087,aerodrome
+YHGS,Hughes Siding Airport,-30.7166,129.5081,aerodrome
+YHHY,Highbury Airport,-16.4241,143.1453,aerodrome
+YHID,Horn Island Airport,-10.5856,142.2928,aerodrome
+YHIL,Hillside Airport,-21.7183,119.4403,aerodrome
+YHKT,Huckitta Airport,-22.9433,135.4470,aerodrome
+YHLC,Halls Creek Airport,-18.2339,127.6700,aerodrome
+YHLG,Hillgrove Airport,-19.6425,145.7970,aerodrome
+YHLM,Hillman Farm Airport,-33.2639,116.8194,aerodrome
+YHLN,Helen Springs Airstrip,-18.4389,133.8784,aerodrome
+YHLS,Hillston Airport,-33.4933,145.5230,aerodrome
+YHMB,Hermannsburg Airport,-23.9265,132.8078,aerodrome
+YHML,Hamilton Airport,-37.6489,142.0650,aerodrome
+YHMT,Hamilton Airport,-26.7200,135.0730,aerodrome
+YHOA,Howard Island Airport,-12.0950,135.3620,aerodrome
+YHON,Honeymoon Airport,-31.7536,140.6650,aerodrome
+YHOO,Hooker Creek Airport,-18.3367,130.6380,aerodrome
+YHOT,Mount Hotham Airport,-37.0475,147.3340,aerodrome
+YHOV,Hodgeson River Airfield,-15.5459,134.0956,aerodrome
+YHOY,Hollins Bay Airport,-22.2738,150.0403,aerodrome
+YHPE,Hopetoun Airport,-33.9000,120.1580,aerodrome
+YHPN,Hopetoun Airport,-35.7153,142.3600,aerodrome
+YHPV,Hope Vale Airport,-15.2923,145.1035,aerodrome
+YHRD,Hungerford Airport,-28.9963,144.4528,aerodrome
+YHRG,Haddon Rig Airport,-31.4660,147.8955,aerodrome
+YHSB,Horseshoe Bend Airport,-25.2167,134.2670,aerodrome
+YHSL,Horseshoe Lights Airport,-25.3500,118.6170,aerodrome
+YHSM,Horsham Airport,-36.6697,142.1730,aerodrome
+YHTA,Hiltaba Airport,-32.1425,135.0990,aerodrome
+YHTL,Heathlands Airport,-11.7369,142.5770,aerodrome
+YHTN,Herberton Airport,-17.4333,145.4000,aerodrome
+YHTR,Hunter Island Airport,-40.5227,144.7415,aerodrome
+YHTS,Harts Range Airport,-22.9850,134.9180,aerodrome
+YHUG,Hughenden Airport,-20.8150,144.2250,aerodrome
+YHVH,Harvest Home Airport,-20.6834,146.6389,aerodrome
+YHYD,Hyden Airport,-32.4333,118.8670,aerodrome
+YHYL,Hoyleton Airbase,-34.0292,138.5242,aerodrome
+YIBO,Iron Bridge Mine Airport,-21.2876,118.8825,aerodrome
+YIDK,Indulkana Airport,-26.9654,133.3220,aerodrome
+YIDR,Idracowra Airport,-25.0633,133.7330,aerodrome
+YIFF,Iffley HS Airstrip,-22.2367,148.4331,aerodrome
+YIFL,Innisfail Airport,-17.5594,146.0120,aerodrome
+YIFY,Iffley Airport,-18.9000,141.2170,aerodrome
+YIGM,Ingham Airport,-18.6641,146.1458,aerodrome
+YIGR,Ingomar Airport,-29.6333,134.7930,aerodrome
+YIKL,Baikal Airport,-22.7633,136.1630,aerodrome
+YIKM,Inkerman Airport,-16.2292,141.4346,aerodrome
+YILA,Milawa (Brown Brothers) Airport,-36.4562,146.4331,aerodrome
+YILF,Ilfracombe Airport,-23.4758,144.5298,aerodrome
+YILW,Inglewood Airport,-28.4188,151.0955,aerodrome
+YIMA,Imanpa Airport,-25.1310,132.5657,aerodrome
+YIMB,Kimba Airport,-33.0932,136.4663,aerodrome
+YIMP,Impadna Airport,-25.1538,133.5797,aerodrome
+YIMT,Innamincka Township Airport,-27.7417,140.7450,aerodrome
+YING,Ingelara Airport,-24.9970,148.3333,aerodrome
+YINJ,Injune Airport,-25.8510,148.5497,aerodrome
+YINN,Innamincka Airport,-27.6976,140.7395,aerodrome
+YINO,Inverell North Airport,-29.7738,151.1660,aerodrome
+YINV,Inverleigh Airport,-18.0052,140.5355,aerodrome
+YINW,Inverway Airport,-17.8411,129.6430,aerodrome
+YISD,Isis Downs Airport,-24.2163,144.6263,aerodrome
+YISF,Isisford Airport,-24.2583,144.4250,aerodrome
+YISV,Innesvale Airport,-15.3833,131.2670,aerodrome
+YITT,Mitta Mitta Airport,-36.5139,147.3590,aerodrome
+YIVE,Inverloch Airport,-38.6127,145.7335,aerodrome
+YIVL,Inverell Airport,-29.8883,151.1440,aerodrome
+YIVO,Ivanhoe Airport,-32.8824,144.3107,aerodrome
+YJAB,Jabiru Airport,-12.6581,132.8946,aerodrome
+YJAC,Jacinth Ambrosia Airport,-30.9010,132.1837,aerodrome
+YJAK,Jackson Airport,-27.6383,142.4080,aerodrome
+YJAM,Jameson Airport,-25.8500,127.6830,aerodrome
+YJBY,Jervis Bay Airport,-35.1458,150.6963,aerodrome
+YJCO,Jericho Airport,-42.3683,147.3361,aerodrome
+YJDA,Jundah Airport,-24.8380,143.0620,aerodrome
+YJEM,Jemalong Airport,-32.5232,147.5798,aerodrome
+YJER,Jerilderie Airport,-35.3730,145.7232,aerodrome
+YJEY,Jeedamya Airport,-29.4080,121.2712,aerodrome
+YJGP,Jerramungup Airport,-33.9182,118.9045,aerodrome
+YJIG,Jiggalong Mission Airport,-23.3667,120.7830,aerodrome
+YJIN,Jindabyne Airport,-36.4291,148.5997,aerodrome
+YJLC,Julia Creek Airport,-20.6683,141.7230,aerodrome
+YJNB,Jurien Bay Airport,-30.3027,115.0556,aerodrome
+YJNK,Jinka Airport,-22.9500,135.7330,aerodrome
+YJNY,Jonroy Airport,-16.5000,144.4000,aerodrome
+YJRO,Jericho Airport,-23.5852,146.1330,aerodrome
+YJST,Hubert Wilkins Airstrip,-33.1921,138.6155,aerodrome
+YJUK,Tjukurla Airport,-24.3707,128.7393,aerodrome
+YJUN,Jundee Airport,-26.4217,120.5770,aerodrome
+YJVM,Jervois Mine Airport,-22.6333,136.2670,aerodrome
+YJVS,Jervois Airport,-22.9133,136.1200,aerodrome
+YJWB,Jowalbinna Airport,-15.7333,144.2670,aerodrome
+YKAE,Kalannie Airport,-30.3600,117.1216,aerodrome
+YKAJ,Kajabbi Airport,-20.0333,140.0330,aerodrome
+YKAL,Kalumburu Airport,-14.2878,126.6332,aerodrome
+YKAN,Kanandah Airport,-30.8998,124.8621,aerodrome
+YKAP,Kapunda Airport,-34.2470,138.9141,aerodrome
+YKAR,Karara Airport,-29.2172,116.6872,aerodrome
+YKAT,Katoomba Airport,-33.6678,150.3227,aerodrome
+YKAY,Kayrunnera Airport,-30.6793,142.5371,aerodrome
+YKBA,Ken's Bore airport,-22.1572,116.1562,aerodrome
+YKBG,Koolyanobbing Range Airport,-30.8406,119.5290,aerodrome
+YKBL,Kambalda Airport,-31.1907,121.5978,aerodrome
+YKBN,Kooralbyn Airport,-28.0893,152.8465,aerodrome
+YKBR,Kalbarri Airport,-27.6928,114.2592,aerodrome
+YKBY,Streaky Bay Airport,-32.8366,134.2930,aerodrome
+YKCA,Kings Canyon Airport,-24.2602,131.4889,aerodrome
+YKCK,Killiecrankie Airfield,-39.8488,147.8580,aerodrome
+YKCS,Kings Creek Airport,-24.4213,131.8195,aerodrome
+YKDD,Gudai Darri Mine Airport,-22.5043,119.0768,aerodrome
+YKDI,Kadina Airport,-33.9696,137.6597,aerodrome
+YKDL,Kondoolka Airport,-32.0239,134.8610,aerodrome
+YKDM,Kidman Springs Airport,-16.1167,130.9530,aerodrome
+YKDN,Kondinin Airport,-32.4674,118.2699,aerodrome
+YKEB,Kellerberrin Airport,-31.6168,117.7188,aerodrome
+YKEL,Kelvin Station Airport,-30.6550,151.6380,aerodrome
+YKEN,Kenmore Park Airport,-26.3333,132.4670,aerodrome
+YKEP,Lake Keepit Airport,-30.8911,150.5261,aerodrome
+YKER,Kerang Airport,-35.7514,143.9390,aerodrome
+YKFC,Kingfisher Camp Airport,-17.8495,138.2887,aerodrome
+YKGA,Kingoonya Airport,-30.9144,135.3073,aerodrome
+YKHA,Khancoban Airport,-36.2159,148.1137,aerodrome
+YKHG,Katherine Gorge Airport,-14.3853,132.3931,aerodrome
+YKIA,Kiana Station Airport,-17.2417,136.1750,aerodrome
+YKIC,Kiwirrkurra Airstrip,-22.8110,127.7344,aerodrome
+YKID,Kidston Airport,-18.8700,144.1730,aerodrome
+YKIG,Kingston Airport,-36.8233,139.8750,aerodrome
+YKII,King Island Airport,-39.8775,143.8780,aerodrome
+YKIL,Kildurk Airport,-16.4317,129.6150,aerodrome
+YKIR,Kirkimbie Station Airport,-17.7792,129.2100,aerodrome
+YKIU,Kaiuroo Airport,-23.0889,149.4319,aerodrome
+YKKG,Kalkgurung Airport,-17.4319,130.8080,aerodrome
+YKKH,Kokatha Airport,-31.2917,135.2420,aerodrome
+YKKN,Kin Kin Retreat Airstrip,-34.3789,116.3224,aerodrome
+YKLA,Koolatah Airport,-15.8885,142.4395,aerodrome
+YKLB,Koolburra Airport,-15.3189,143.9550,aerodrome
+YKLC,Koolan Central Airport,-16.1250,123.7350,aerodrome
+YKLE,Killarney Airport,-16.2500,131.7470,aerodrome
+YKLG,Kalinga Airport,-15.2028,143.8502,aerodrome
+YKLL,Kallala Airport,-21.7500,138.8830,aerodrome
+YKLN,Killarney Airport,-15.4000,143.5000,aerodrome
+YKLR,Kalamurina Airport,-27.7167,138.2620,aerodrome
+YKMB,Karumba Airport,-17.4567,140.8300,aerodrome
+YKML,Kamileroi Airport,-19.3750,140.0570,aerodrome
+YKMP,Kempsey Airport,-31.0723,152.7653,aerodrome
+YKNG,Katanning Airport,-33.6994,117.6570,aerodrome
+YKNM,Koonmarra Airport,-26.2746,117.7890,aerodrome
+YKNP,Kununoppin Airport,-31.1235,117.9060,aerodrome
+YKNT,Kintore Airport,-23.2650,129.3870,aerodrome
+YKNV,Kaniva Airport,-36.3409,141.2680,aerodrome
+YKOG,Koongarra Airport,-36.0000,142.2170,aerodrome
+YKOJ,Kojonup Airport,-33.7625,117.1366,aerodrome
+YKOK,Kookynie Airport,-29.3433,121.4932,aerodrome
+YKOL,Kolendo Airport,-32.4158,136.2980,aerodrome
+YKOW,Kowanyama Airport,-15.4854,141.7526,aerodrome
+YKPR,Kalpowar Airport,-14.8900,144.2200,aerodrome
+YKRV,Kendall River Airport,-13.7439,142.1310,aerodrome
+YKRY,Kingaroy Airport,-26.5811,151.8399,aerodrome
+YKSC,Kingscote Airport,-35.7139,137.5210,aerodrome
+YKTA,Kotta Airport,-36.1798,144.5250,aerodrome
+YKTH,Keith Airport,-36.1151,140.2522,aerodrome
+YKTN,Kyneton Airport,-37.2263,144.4473,aerodrome
+YKUB,Kubin Island Airport,-10.2265,142.2196,aerodrome
+YKUR,Kurundi Airport,-20.5100,134.6706,aerodrome
+YKUW,Kurweeton Airport,-38.0500,143.1500,aerodrome
+YKUY,Kurray Airport,-28.2218,148.5781,aerodrome
+YKWA,Karlawinda Mine Airport,-23.7811,120.1350,aerodrome
+YKWG,Kangaroo Well Airport,-31.7850,135.6380,aerodrome
+YKWR,Koo Wee Rup (Aardel Port) Airfield,-38.1689,145.4867,aerodrome
+YKYB,Kyabram Airport,-36.3325,144.9721,aerodrome
+YKYN,Kynuna Airport,-21.5988,141.9429,aerodrome
+YLAE,La Belle Downs Airstrip,-13.1131,130.4991,aerodrome
+YLAG,Lagoon Bay Airport,-42.8869,147.9549,aerodrome
+YLAH,Lawn Hill Airport,-18.5745,138.5861,aerodrome
+YLAK,Lakeside Airpark,-20.6809,148.6303,aerodrome
+YLAM,Lambina Airport,-26.9133,134.0580,aerodrome
+YLAN,Langawirra Airport,-31.4424,142.1378,aerodrome
+YLAO,Lameroo Airport,-35.3667,140.5500,aerodrome
+YLAW,Lawlers Airport,-28.0918,120.5385,aerodrome
+YLBA,Labona Airport,-22.0039,146.3639,aerodrome
+YLBD,Lombadina Airport,-16.5153,122.9235,aerodrome
+YLBG,Mount Liebig Airport,-23.2433,131.2600,aerodrome
+YLBO,Lake Bolac Airport,-37.6833,142.8830,aerodrome
+YLCG,Lake Cargelligo Airport,-33.2828,146.3754,aerodrome
+YLCS,Locksley Field,-36.8150,145.3480,aerodrome
+YLDB,Lady Barron Aerodrome,-40.1958,148.2446,aerodrome
+YLDO,Landor Station Airport,-25.1000,116.9000,aerodrome
+YLEA,Leeman Airport,-29.9700,114.9831,aerodrome
+YLEC,Leigh Creek Airport,-30.5983,138.4260,aerodrome
+YLED,Lethbridge Airpark,-37.9212,144.1031,aerodrome
+YLEE,Leeton Airport,-34.4998,146.4466,aerodrome
+YLEG,Leongatha Airport,-38.4965,145.8606,aerodrome
+YLEO,Leonora Airport,-28.8781,121.3150,aerodrome
+YLET,Lakes Entrance Airport,-37.8528,147.9512,aerodrome
+YLEV,Lake Evella Airport,-12.4989,135.8060,aerodrome
+YLFD,Lakefield Airport,-14.9207,144.2030,aerodrome
+YLGA,Mulga Downs Airport,-22.1072,118.4710,aerodrome
+YLGB,La Grange Bay Airport,-18.6868,121.8113,aerodrome
+YLGC,Lake Grace Airport,-33.1069,118.3894,aerodrome
+YLGD,Longdown Airport,-41.6912,147.1433,aerodrome
+YLGL,Laglan Airport,-22.5000,146.6670,aerodrome
+YLGN,Loongana Airport,-30.9408,127.0288,aerodrome
+YLGU,Legune Airport,-15.2154,129.4486,aerodrome
+YLHI,Lord Howe Island Airport,-31.5382,159.0755,aerodrome
+YLHL,Long Hill Airport,-41.3333,146.5000,aerodrome
+YLHR,Lockhart River Airport,-12.7869,143.3050,aerodrome
+YLHS,Lyndhurst Airport,-19.1958,144.3710,aerodrome
+YLIL,Lilydale Airport,-37.6930,145.3670,aerodrome
+YLIM,Limbunya Airport,-17.2356,129.8820,aerodrome
+YLIN,Lindeman Island Airport,-20.4536,149.0400,aerodrome
+YLIS,Lismore Airport,-28.8307,153.2584,aerodrome
+YLKD,Lucky Downs Airport,-18.9105,144.9968,aerodrome
+YLKE,Lakes Entrance Airport,-37.8527,147.9580,aerodrome
+YLKG,Lake King Airport,-33.0792,119.7660,aerodrome
+YLKN,Lake Nash Airport,-20.9807,137.9178,aerodrome
+YLKS,The Lakes Aerodrome,-31.7149,152.7243,aerodrome
+YLLA,Mobella Airport,-29.7983,133.3450,aerodrome
+YLLC,Lilla Creek Airport,-25.5579,134.0711,aerodrome
+YLLD,Langlo Downs Airport,-25.5333,145.7670,aerodrome
+YLLE,Ballera Airport,-27.4056,141.8095,aerodrome
+YLLR,Lake Leagur Airport,-35.9833,143.8000,aerodrome
+YLLT,Lower Light Airport,-34.5160,138.4265,aerodrome
+YLLV,Lily Vale Airport,-14.4833,143.6670,aerodrome
+YLMB,Lambrook Airport,-31.1000,149.9330,aerodrome
+YLMQ,Lake Macquarie Airport,-33.0660,151.6463,aerodrome
+YLMU,Mungo Lodge Airport,-33.7458,143.0013,aerodrome
+YLND,Lakeland Airport,-15.8412,144.8491,aerodrome
+YLNR,Landor Races Airport,-24.9313,116.9669,aerodrome
+YLOC,Lochinvar Airport,-20.7583,121.0170,aerodrome
+YLOD,Longwood Airport,-36.8142,145.4658,aerodrome
+YLOH,Louth Airport,-30.5314,145.1284,aerodrome
+YLOK,Lock Airport,-33.5442,135.6930,aerodrome
+YLOR,Lorraine Airport,-18.9933,139.9070,aerodrome
+YLOU,Louisa Downs Airport,-18.7167,126.7170,aerodrome
+YLOV,Lotus Vale Airport,-17.0483,141.3760,aerodrome
+YLOX,Loxton Airport,-34.4750,140.6630,aerodrome
+YLOY,Longwarry Airport,-38.1083,145.7780,aerodrome
+YLRA,Laura Airport,-15.5605,144.4514,aerodrome
+YLRD,Lightning Ridge Airport,-29.4529,147.9771,aerodrome
+YLRE,Longreach Airport,-23.4320,144.2775,aerodrome
+YLRG,Lorna Glen Homestead Airport,-26.2314,121.5585,aerodrome
+YLRN,Lorraine Station Airport,-22.5333,143.5170,aerodrome
+YLRS,New Laura Airport,-15.1828,144.3455,aerodrome
+YLSK,Luskintyre Airfield,-32.6663,151.4202,aerodrome
+YLSM,Lismore Airport,-37.9333,143.3500,aerodrome
+YLSS,Lansdowne Airport,-25.0500,146.2670,aerodrome
+YLST,Leinster Airport,-27.8433,120.7030,aerodrome
+YLSY,Mount Lindsay Airport,-27.0183,129.8850,aerodrome
+YLTN,Laverton Airport,-28.6143,122.4287,aerodrome
+YLTV,Latrobe Valley Airport,-38.2110,146.4708,aerodrome
+YLUC,Lucy Creek Airport,-22.4667,136.2670,aerodrome
+YLUI,Lucindale Airport,-36.9717,140.3520,aerodrome
+YLUL,Mooleulooloo Airport,-31.6434,140.5129,aerodrome
+YLUW,Leeuwin Estate Airport,-34.0210,115.0645,aerodrome
+YLVB,Lovely Banks Airport,-38.0333,144.3330,aerodrome
+YLVD,Lake Everard Airport,-31.7333,135.0270,aerodrome
+YLVK,Lavarack (Military) Airport,-19.3186,146.7707,aerodrome
+YLVY,Lake Varley Airport,-32.7196,119.5058,aerodrome
+YLWY,Lake Way Airport,-26.9450,120.4700,aerodrome
+YLYD,Lyndley Airport,-26.8273,151.2301,aerodrome
+YLYK,Lyndoch Airport,-34.6183,138.9114,aerodrome
+YLYN,Lyndon Airport,-23.6413,115.2354,aerodrome
+YLZI,Lizard Island Airport,-14.6733,145.4546,aerodrome
+YMAA,Mabuiag Island Airport,-9.9502,142.1952,aerodrome
+YMAC,Macumba Airport,-27.2617,135.6380,aerodrome
+YMAD,Madura Airport,-31.8878,127.0256,aerodrome
+YMAE,Murray Island Airport,-9.9151,144.0546,aerodrome
+YMAG,Manangatang Airport,-35.0468,142.8617,aerodrome
+YMAI,Manguri Airport,-28.9868,134.3914,aerodrome
+YMAK,Mabel Creek Station Airport,-28.9289,134.3285,aerodrome
+YMAP,Mapuru Airstrip,-12.2553,135.4445,aerodrome
+YMAU,Mount Augusta Airport,-24.3017,116.9067,aerodrome
+YMAV,Melbourne Avalon International Airport,-38.0403,144.4672,aerodrome
+YMAY,Albury Airport,-36.0668,146.9591,aerodrome
+YMBA,Mareeba Airport,-17.0703,145.4242,aerodrome
+YMBD,Murray Bridge Airport,-35.0662,139.2273,aerodrome
+YMBL,Marble Bar Airport,-21.1633,119.8330,aerodrome
+YMBT,Mount Beauty Airport,-36.7316,147.1689,aerodrome
+YMBU,Maryborough Airport,-37.0331,143.7090,aerodrome
+YMBX,Mundrabilla Airport,-31.8672,127.8540,aerodrome
+YMBZ,Mount Ebenezer Airport,-25.1698,132.6431,aerodrome
+YMCE,Mount Clere Homestead Airport,-25.1000,117.5830,aerodrome
+YMCF,McCaffrey Field,-27.3502,151.5158,aerodrome
+YMCK,Mckinley Airport,-21.2814,141.2983,aerodrome
+YMCL,Mount Coolon Airport,-21.3872,147.3313,aerodrome
+YMCO,Mallacoota Airport,-37.5983,149.7200,aerodrome
+YMCR,Manners Creek Airport,-22.1000,137.9830,aerodrome
+YMCS,Macrossan Airport,-20.0131,146.4837,aerodrome
+YMCT,Millicent Airport,-37.5836,140.3660,aerodrome
+YMCU,Mount Mcclure Airport,-27.4700,120.9170,aerodrome
+YMDA,Mundubbera Airport,-25.5917,151.3170,aerodrome
+YMDB,Mundabullangana Airport,-20.5095,118.0595,aerodrome
+YMDG,Mudgee Airport,-32.5648,149.6095,aerodrome
+YMDI,Mandora Airport,-19.7380,120.8382,aerodrome
+YMDK,Mount Riddock Airport,-23.0333,134.6830,aerodrome
+YMDN,Merredin Airport,-31.5220,118.3221,aerodrome
+YMDR,Minderoo Station Airport,-21.9931,115.0531,aerodrome
+YMDS,Macdonald Downs Airport,-22.4440,135.1990,aerodrome
+YMDT,Mundrabilla Motel Airport,-31.8267,128.2300,aerodrome
+YMDV,Mount Davies Airport,-26.1667,129.1330,aerodrome
+YMDW,Maitland Downs Airport,-16.2233,144.7030,aerodrome
+YMDY,Mount Bundey Airport,-12.8900,131.9080,aerodrome
+YMDZ,Mardi Station Airport,-21.2101,115.9624,aerodrome
+YMEB,Mount Eba Airport,-30.1786,135.6736,aerodrome
+YMED,Menindee Airport,-32.3667,142.4050,aerodrome
+YMEI,Mereenie Airport,-23.9767,131.5620,aerodrome
+YMEK,Meekatharra Airport,-26.6117,118.5480,aerodrome
+YMEL,Melton Airport,-37.6218,144.5651,aerodrome
+YMEM,Memooloo Airport,-24.0026,148.7137,aerodrome
+YMEN,Melbourne Essendon Airport,-37.7281,144.9020,aerodrome
+YMEO,Merton Airport,-36.9677,145.7076,aerodrome
+YMEP,Merapah Airport,-13.7245,142.4114,aerodrome
+YMER,Merimbula Airport,-36.9086,149.9010,aerodrome
+YMES,RAAF Base East Sale,-38.0989,147.1490,aerodrome
+YMEU,Merluna Airport,-13.0649,142.4536,aerodrome
+YMEW,Mingenew Airport,-29.2681,115.4430,aerodrome
+YMEY,Mullaley Airport,-31.1000,149.9170,aerodrome
+YMFD,Mansfield Airport,-37.0739,146.1207,aerodrome
+YMGB,Milingimbi Airport,-12.0944,134.8940,aerodrome
+YMGD,Maningrida Airport,-12.0561,134.2340,aerodrome
+YMGG,Mulgathing Airport,-30.2274,133.9883,aerodrome
+YMGI,Mungindi Airport,-28.9666,149.0530,aerodrome
+YMGN,Mount Gunson Airport,-31.4597,137.1744,aerodrome
+YMGO,Murgoo Airport,-27.3667,116.4170,aerodrome
+YMGR,Margaret River (Station) Airport,-18.6217,126.8830,aerodrome
+YMGS,Mount Morgans Airport,-28.7896,122.0383,aerodrome
+YMGT,Margaret River Airport,-33.9306,115.1000,aerodrome
+YMGV,Musgrave Airport,-14.7757,143.5047,aerodrome
+YMHB,Hobart International Airport,-42.8370,147.5130,aerodrome
+YMHL,Mount Holland Airport,-32.1128,119.7657,aerodrome
+YMHO,Mount House Airport,-17.0519,125.7125,aerodrome
+YMHT,Mount Hart Station Airport,-16.8233,124.9138,aerodrome
+YMHU,McArthur River Mine Airport,-16.4425,136.0840,aerodrome
+YMHW,Mount Howitt Airport,-26.5117,142.2830,aerodrome
+YMIA,Mildura Airport,-34.2292,142.0860,aerodrome
+YMIB,Mintabie Airport,-27.3297,133.3028,aerodrome
+YMIG,Mittagong Airport,-34.4502,150.4974,aerodrome
+YMIJ,Minjilang Airport,-11.1601,132.5395,aerodrome
+YMIK,Millers Creek Airstrip,-29.9709,136.0746,aerodrome
+YMIL,Milgun Airport,-25.0833,118.3330,aerodrome
+YMIN,Minlaton Airport,-34.7438,137.5291,aerodrome
+YMIP,Mitchell Plateau Airport,-14.7908,125.8257,aerodrome
+YMIR,Miranda Downs Airport,-17.3289,141.8860,aerodrome
+YMIS,Millrose Homestead Airport,-26.4000,120.9500,aerodrome
+YMIT,Mitchell Airport,-26.4833,147.9370,aerodrome
+YMIV,Mount Ive Airport,-32.4442,136.0690,aerodrome
+YMIX,Middalya Homestead Airport,-23.9067,114.7649,aerodrome
+YMJE,Mount James Airport,-24.6342,116.9438,aerodrome
+YMJM,Manjimup Airport,-34.2653,116.1400,aerodrome
+YMKA,Mararanka Homestead Airport,-14.9288,133.1355,aerodrome
+YMKB,Mukinbudin Airport,-30.9185,118.2548,aerodrome
+YMKT,Emkaytee (Unlic) Airport,-12.6101,131.0533,aerodrome
+YMLA,Malina Airport,-20.8833,118.0330,aerodrome
+YMLC,Mole Creek Airport,-41.5333,146.3330,aerodrome
+YMLD,Maitland Airport,-34.3912,137.7077,aerodrome
+YMLK,Minnamoolka Airport,-18.1833,145.1670,aerodrome
+YMLL,Millungera Airport,-19.8583,141.5620,aerodrome
+YMLN,Monolon Airport,-30.2030,143.2176,aerodrome
+YMLR,Muloorina Airport,-29.2467,137.9100,aerodrome
+YMLS,Miles Airport,-26.8064,150.1690,aerodrome
+YMLT,Launceston Airport,-41.5449,147.2108,aerodrome
+YMLX,Milurie Homestead Airport,-27.5833,121.7830,aerodrome
+YMMB,Melbourne Moorabbin Airport,-37.9778,145.0998,aerodrome
+YMMI,Murrin Murrin Airport,-28.7053,121.8910,aerodrome
+YMML,Melbourne Airport,-37.6707,144.8379,aerodrome
+YMMN,Millmerran Airport,-27.8601,151.2720,aerodrome
+YMMO,Moama Airstrip,-36.0745,144.7645,aerodrome
+YMMT,Mount Margaret Airport,-26.9333,143.3170,aerodrome
+YMMU,Middlemount Airport,-22.8014,148.7068,aerodrome
+YMNA,Mount Allan Airport,-22.2750,132.2170,aerodrome
+YMNB,Mount Barry Airport,-28.2333,135.0000,aerodrome
+YMND,Maitland Airport,-32.7013,151.4929,aerodrome
+YMNE,Mount Keith Airport,-27.2873,120.5549,aerodrome
+YMNF,Manfred Airport,-26.4500,116.5500,aerodrome
+YMNG,Mangalore Airport,-36.8883,145.1840,aerodrome
+YMNK,Monkira Airport,-24.8167,140.5330,aerodrome
+YMNN,Mount Denison Airport,-22.1417,132.0700,aerodrome
+YMNO,Maneroo Airport,-23.3692,143.8948,aerodrome
+YMNP,Murnpeowie Airport,-29.5917,139.0520,aerodrome
+YMNS,Mount Swan Airport,-22.6247,135.0345,aerodrome
+YMNT,Mornington Station Airport,-17.3936,126.2290,aerodrome
+YMNW,Granny Smith Airport,-28.7633,122.4383,aerodrome
+YMNX,Minura Airport,-28.9128,121.7988,aerodrome
+YMNY,Morney Airport,-25.3583,141.4330,aerodrome
+YMOE,Moonaree Airport,-31.9661,135.8750,aerodrome
+YMOG,Mount Magnet Airport,-28.1161,117.8420,aerodrome
+YMOM,Moulamein Airport,-35.0584,144.0213,aerodrome
+YMOO,Mooraberree Airport,-25.2500,140.9830,aerodrome
+YMOR,Moree Airport,-29.4989,149.8450,aerodrome
+YMOT,Moreton Airport,-12.4442,142.6380,aerodrome
+YMOU,Moura Airport,-24.6117,149.9950,aerodrome
+YMPA,Minnipa Airport,-32.8433,135.1450,aerodrome
+YMPC,"RAAF Williams, Point Cook Base",-37.9322,144.7530,aerodrome
+YMPE,Mount Cooper Airport,-20.5246,146.7893,aerodrome
+YMPH,Mount Elephant Airport,-37.9029,143.1775,aerodrome
+YMPK,Milton Park Airport,-23.3583,133.0040,aerodrome
+YMQA,Marqua Airport,-22.8058,137.2510,aerodrome
+YMRA,Maralinga Airport,-30.1633,131.6250,aerodrome
+YMRB,Moranbah Airport,-22.0578,148.0770,aerodrome
+YMRE,Marree Airport,-29.6633,138.0650,aerodrome
+YMRS,Melrose Airport,-27.9333,121.3000,aerodrome
+YMRT,Mount Garnet Airport,-17.7059,145.1482,aerodrome
+YMRW,Morawa Airport,-29.2017,116.0220,aerodrome
+YMRY,Moruya Airport,-35.8978,150.1440,aerodrome
+YMSF,Mount Sanford Station Airport,-16.9783,130.5550,aerodrome
+YMSK,Mount Skinner Airport,-22.1878,134.1716,aerodrome
+YMSO,Mount Sandon Airport,-31.3900,151.4100,aerodrome
+YMSP,Mount Surprise Airport,-18.1316,144.2881,aerodrome
+YMSS,Murchison Shire Airport,-26.8902,115.9608,aerodrome
+YMST,Millstream Station Field,-21.6238,117.0813,aerodrome
+YMTA,Mittebah Airport,-18.8093,137.0815,aerodrome
+YMTB,Muttaburra Airport,-22.5833,144.5330,aerodrome
+YMTC,Mount Clarence Airport,-28.8270,134.3521,aerodrome
+YMTG,Mount Gambier Airport,-37.7444,140.7806,aerodrome
+YMTI,Mornington Island Airport,-16.6625,139.1780,aerodrome
+YMTJ,Montejinni Airstrip,-16.6453,131.7581,aerodrome
+YMTO,Monto Airport,-24.8923,151.1018,aerodrome
+YMTP,Mount Hope Airport,-34.1367,135.3380,aerodrome
+YMTW,Martins Well Airport,-31.4736,139.1110,aerodrome
+YMTX,Mount Dare Airport,-26.0617,135.2470,aerodrome
+YMTZ,Mount Elizabeth Airport,-16.4007,126.1161,aerodrome
+YMUA,Monduran Airport,-24.8817,151.9144,aerodrome
+YMUC,Muccan Station Airport,-20.6589,120.0670,aerodrome
+YMUE,Mount Borradale Airport,-12.0977,132.8885,aerodrome
+YMUG,Mungeranie Airport,-28.0092,138.6570,aerodrome
+YMUK,Mulka Airport,-28.3478,138.6500,aerodrome
+YMUL,Murray Field,-32.5083,115.8420,aerodrome
+YMUP,Mulga Park Airport,-25.8600,131.6500,aerodrome
+YMUR,Murwillumbah Airport,-28.3317,153.4130,aerodrome
+YMUS,Mantuan Downs Airport,-24.4105,147.2456,aerodrome
+YMUX,Mileura Airport,-26.3667,117.3330,aerodrome
+YMVH,Marvel Loch Airport,-31.4657,119.5308,aerodrome
+YMVM,Mangrove Mountain Airport,-33.2851,151.2127,aerodrome
+YMVN,Morven Airport,-26.3988,147.1250,aerodrome
+YMVR,Mount Vernon Station Airport,-24.2245,118.2516,aerodrome
+YMVY,Mount Valley Airport,-14.0833,133.8170,aerodrome
+YMWA,Mullewa Airport,-28.4750,115.5170,aerodrome
+YMWE,Mount Wedge Airport,-22.7372,132.1510,aerodrome
+YMWM,Mount William Airport,-37.2955,142.6034,aerodrome
+YMWO,Mahanewo Airport,-31.7183,136.4330,aerodrome
+YMWT,Moolawatana Airport,-29.9069,139.7650,aerodrome
+YMWX,Marion Downs Airport,-23.3637,139.6497,aerodrome
+YMYB,Maryborough Airport,-25.5135,152.7136,aerodrome
+YMYH,Mallapunyah Springs Airport,-16.9667,135.7830,aerodrome
+YMYI,Marymia Airport,-25.1018,119.7628,aerodrome
+YMYR,Myroodan Station Airport,-18.1240,124.2703,aerodrome
+YMYT,Merty Merty Airport,-28.5827,140.3033,aerodrome
+YMYV,Maryvale Airport,-24.6480,134.0264,aerodrome
+YMYW,Murray Downs Airport,-21.0483,134.6830,aerodrome
+YMYY,Mary Valley Airport,-15.0471,143.7578,aerodrome
+YMZI,Menzies Airport,-29.6858,121.0278,aerodrome
+YNAB,Nabarlek Airport,-12.3083,133.3130,aerodrome
+YNAN,Nanango Airport,-26.6892,151.9884,aerodrome
+YNAP,Nappa Merrie Airport,-27.5492,141.1584,aerodrome
+YNAR,Narrandera Airport,-34.7022,146.5120,aerodrome
+YNAU,Nannup Airport,-34.0333,115.7330,aerodrome
+YNBO,Nebo Airstrip,-21.7022,148.6944,aerodrome
+YNBR,Narrabri Airport,-30.3192,149.8270,aerodrome
+YNCD,Noccundra Airport,-27.8099,142.5936,aerodrome
+YNCS,New Crown Airport,-25.6799,134.8386,aerodrome
+YNCW,Newcastle Waters Airport,-17.3349,133.4398,aerodrome
+YNDG,Newdegate Airport,-33.1043,119.0181,aerodrome
+YNDR,Nundroo Airport,-31.7800,132.2230,aerodrome
+YNDS,Natal Downs Airport,-21.0906,146.1526,aerodrome
+YNES,Nelson Springs Airport,-17.3000,129.2830,aerodrome
+YNG,Young,-34.2501,148.2460,NDB
+YNGB,Nagambie Airport,-36.7383,145.1250,aerodrome
+YNGU,Ngukurr Airport,-14.7228,134.7470,aerodrome
+YNGW,Skydive Nagambie Airport,-36.7885,145.0397,aerodrome
+YNHL,Nhill Airport,-36.3101,141.6434,aerodrome
+YNHP,Northampton Airport,-28.3420,114.7170,aerodrome
+YNHS,Nambucca Heads Airport,-30.6731,152.9842,aerodrome
+YNHV,New Haven Airport,-22.7283,131.1450,aerodrome
+YNIC,Nicholson Airport,-18.0500,128.9000,aerodrome
+YNIG,Nonning Airport,-32.5219,136.4940,aerodrome
+YNIN,Meningie Airport,-35.7010,139.3455,aerodrome
+YNKA,Noonkanbah Airport,-18.4947,124.8520,aerodrome
+YNMN,New Moon Airport,-19.2000,145.7730,aerodrome
+YNNG,Nar Nar Goon Airstrip,-38.0674,145.5756,aerodrome
+YNNT,Nantarra Airport,-22.5372,115.4926,aerodrome
+YNOC,Nockatunga Airport,-27.7193,142.7078,aerodrome
+YNOF,Norfolk Airport,-19.3333,138.3330,aerodrome
+YNON,Noondoonia Homestead Airport,-32.2833,123.6670,aerodrome
+YNOO,Nooyeah Downs Airport,-28.0425,143.5589,aerodrome
+YNOR,Norwood Airport,-34.2488,144.3520,aerodrome
+YNOV,Nova Airport,-31.8459,123.1922,aerodrome
+YNPA,Nilpinna Airport,-28.4823,135.9125,aerodrome
+YNPB,Napperby Airport,-22.5312,132.7632,aerodrome
+YNPD,Napier Downs Airport,-17.3192,124.8216,aerodrome
+YNPE,Northern Peninsula Airport,-10.9462,142.4551,aerodrome
+YNPU,Nepabunna Airport,-30.6033,138.9480,aerodrome
+YNRB,Narembeen Airport,-32.1075,118.4071,aerodrome
+YNRC,Naracoorte Airport,-36.9853,140.7250,aerodrome
+YNRG,Narrogin Airport,-32.9300,117.0800,aerodrome
+YNRL,Naryilco Airport,-28.5500,141.9170,aerodrome
+YNRM,Narromine Airport,-32.2147,148.2250,aerodrome
+YNRN,Narayen,-25.6813,150.8589,aerodrome
+YNRR,Nyrripi Airport,-22.6453,130.5650,aerodrome
+YNRV,Ravensthorpe Airport,-33.7972,120.2080,aerodrome
+YNSH,Noosa Airport,-26.4232,153.0649,aerodrome
+YNSM,Norseman Aerodrome,-32.2030,121.7581,aerodrome
+YNTM,Northam Airport,-31.6278,116.6870,aerodrome
+YNTN,Normanton Airport,-17.6841,141.0697,aerodrome
+YNUB,Nullabor Motel Airport,-31.4417,130.9020,aerodrome
+YNUD,Nammuldi Mine Airstrip,-22.3919,117.3762,aerodrome
+YNUE,Numery Airport,-23.9833,135.4000,aerodrome
+YNUJ,Nudjaburra Airport,-17.9667,137.9330,aerodrome
+YNUL,Nullagine Airport,-21.9133,120.1980,aerodrome
+YNUM,Numbulwar Airport,-14.2717,135.7170,aerodrome
+YNUT,Nutwood Downs Airport,-15.8074,134.1459,aerodrome
+YNVE,Navarre Airport,-36.9209,143.0911,aerodrome
+YNVL,Normanville Airport,-35.7833,143.7000,aerodrome
+YNWL,North Well Airport,-30.8393,135.2978,aerodrome
+YNWN,Newman Airport,-23.4178,119.8030,aerodrome
+YNWT,Narwietooma Airport,-23.2288,132.6294,aerodrome
+YNYG,Nyang Airport,-23.0333,115.0330,aerodrome
+YNYM,Nymagee Airport,-32.0540,146.3123,aerodrome
+YNYN,Nyngan Airport,-31.5506,147.2030,aerodrome
+YNYP,Nyapari Airport,-26.1880,130.1923,aerodrome
+YOAD,Old Andado Airport,-25.3833,135.4170,aerodrome
+YOAP,One Arm Point Airport,-16.4454,123.0684,aerodrome
+YOAS,The Oaks Airport,-34.0841,150.5596,aerodrome
+YOAY,Oaky Creek Airport,-23.0573,148.4958,aerodrome
+YOBN,Oban Airport,-21.2348,139.0332,aerodrome
+YOBR,Old Bar Heritage Airport,-31.9653,152.5910,aerodrome
+YODA,Ooldea Airport,-30.4567,131.8230,aerodrome
+YODL,Ourdel Airport,-25.3500,142.6330,aerodrome
+YOEN,Oenpelli Airport,-12.3250,133.0060,aerodrome
+YOIT,Orielton Airport,-22.0629,144.1390,aerodrome
+YOKE,Oakvale Airport,-22.2989,145.9836,aerodrome
+YOKV,Oak Valley Airport,-29.5167,130.8670,aerodrome
+YOLA,Colac Airport,-38.2867,143.6800,aerodrome
+YOLD,Olympic Dam Airport,-30.4839,136.8767,aerodrome
+YOLW,Onslow Airport,-21.6702,115.1149,aerodrome
+YOLY,Oxley Station Airport,-31.0133,147.7110,aerodrome
+YOMI,Omicron Station Airport,-28.7604,141.2088,aerodrome
+YOMO,Omeo Airport,-37.1066,147.6066,aerodrome
+YOOD,Oodnadatta Airport,-27.5625,135.4429,aerodrome
+YOOK,Cook Airport,-30.6183,130.4060,aerodrome
+YOOM,Moomba Airport,-28.0994,140.1970,aerodrome
+YOOO,Mooloola Homestead Airport,-16.3333,131.5000,aerodrome
+YORA,Moonerah Airport,-31.6914,126.5905,aerodrome
+YORB,Orbost Airport,-37.7900,148.6100,aerodrome
+YORC,Orchid Beach Airport,-24.9594,153.3150,aerodrome
+YORG,Orange Airport,-33.3820,149.1313,aerodrome
+YORL,Orleans Farm Airport,-33.7833,122.9500,aerodrome
+YORR,Orroroo Airport,-32.7910,138.6721,aerodrome
+YORT,Ooratippra Airport,-21.9058,136.0690,aerodrome
+YORV,Ord River Airport,-17.3408,128.9120,aerodrome
+YORW,Orient Well Airport,-29.1992,121.4380,aerodrome
+YOSB,Osborne Mine Airport,-22.0817,140.5550,aerodrome
+YOTN,Ootann Airport,-17.4428,144.6467,aerodrome
+YOUN,Youanmi Airport,-28.6150,118.8420,aerodrome
+YOUY,Ouyen Airport,-35.0888,142.3548,aerodrome
+YPAC,Pacific Haven Airport,-25.2411,152.5428,aerodrome
+YPAD,Adelaide International Airport,-34.9475,138.5334,aerodrome
+YPAG,Port Augusta Airport,-32.5069,137.7170,aerodrome
+YPAM,Palm Island Airport,-18.7553,146.5810,aerodrome
+YPAY,Papunya Airport,-23.2467,131.9030,aerodrome
+YPBH,Peterborough Airport,-38.6072,142.9038,aerodrome
+YPBO,Paraburdoo Airport,-23.1711,117.7450,aerodrome
+YPCE,Pooncarie Airport,-33.3733,142.5864,aerodrome
+YPCH,Patchewollock Airport,-35.3699,142.1939,aerodrome
+YPCM,Pickertaramoor Airstrip,-11.7624,130.8809,aerodrome
+YPCS,Pinnacles Homestead Airport,-28.2000,120.4330,aerodrome
+YPDA,Parndana Airport,-35.8070,137.2640,aerodrome
+YPDI,Pandie Pandie Airport,-26.1222,139.4035,aerodrome
+YPDN,Darwin International Airport / RAAF Darwin,-12.4150,130.8818,aerodrome
+YPDO,Pardoo Airport,-20.1194,119.5719,aerodrome
+YPDY,Padthaway Station Airport,-36.6167,140.4830,aerodrome
+YPEA,RAAF Base Pearce,-31.6678,116.0150,aerodrome
+YPED,RAAF Base Edinburgh,-34.7057,138.6156,aerodrome
+YPEF,Sunbury (Penfield) Airfield,-37.5116,144.7003,aerodrome
+YPEN,Penny Aerodrome,-28.8291,118.8310,aerodrome
+YPFT,Cooma/Polo Flat Airport,-36.2283,149.1499,aerodrome
+YPGH,Pigeon Hole Airport,-16.8205,131.2056,aerodrome
+YPGV,Gove Airport,-12.2694,136.8180,aerodrome
+YPHS,Pine Hill Station Airport,-22.3870,133.0602,aerodrome
+YPHU,Port Hurd Airstrip,-11.6910,130.1978,aerodrome
+YPIN,Pinnacle Airport,-15.6667,143.5500,aerodrome
+YPIR,Port Pirie Airport,-33.2389,137.9950,aerodrome
+YPIX,Pia Airport,-27.1889,116.2824,aerodrome
+YPIY,Pingelly Airport,-32.5400,117.0730,aerodrome
+YPJI,Perenjori Airport,-29.4265,116.2838,aerodrome
+YPJT,Perth Jandakot Airport,-32.0975,115.8810,aerodrome
+YPKA,Karratha Airport,-20.7122,116.7730,aerodrome
+YPKE,Peake Airport,-28.2500,135.9000,aerodrome
+YPKG,Kalgoorlie Boulder Airport,-30.7915,121.4646,aerodrome
+YPKH,Peak Hill Airport,-32.7312,148.2110,aerodrome
+YPKI,Parakylia Airport,-30.4000,136.3920,aerodrome
+YPKL,Puckapunyal (Military) Airport,-36.9981,145.0642,aerodrome
+YPKS,Parkes Airport,-33.1314,148.2390,aerodrome
+YPKT,Port Keats Airport,-14.2497,129.5295,aerodrome
+YPKU,East Kimberley Regional (Kununurra) Airport,-15.7781,128.7080,aerodrome
+YPLC,Port Lincoln Airport,-34.6053,135.8800,aerodrome
+YPLG,Pilliga Airport,-30.3667,148.8830,aerodrome
+YPLI,Palmers Island/Yamba Airport,-29.4459,153.2706,aerodrome
+YPLL,Peak Hill Airport,-25.6113,118.6967,aerodrome
+YPLM,Learmonth Airport,-22.2352,114.0900,aerodrome
+YPLU,Plutonic Airport,-25.3333,119.4250,aerodrome
+YPMB,Plumbago Airport,-32.0533,139.8720,aerodrome
+YPME,Palmer Airport,-12.8333,130.9330,aerodrome
+YPMH,Prominent Hill Airport,-29.7160,135.5244,aerodrome
+YPMP,Pormpuraaw Airport,-14.8965,141.6091,aerodrome
+YPMQ,Port Macquarie Airport,-31.4358,152.8630,aerodrome
+YPNA,Pinnarendi Airstrip,-18.0384,144.8833,aerodrome
+YPNC,Pine Creek Airport,-13.8259,131.8458,aerodrome
+YPNG,Penong Airport,-31.9167,133.0000,aerodrome
+YPNI,Prenti Downs Airport,-26.5239,122.8114,aerodrome
+YPNN,Pinnaroo Airport,-35.2533,140.9430,aerodrome
+YPNW,Pannawonica Airport,-21.6287,116.3193,aerodrome
+YPOD,Portland Airport,-38.3181,141.4710,aerodrome
+YPOK,Porepunkah Airport,-36.7177,146.8900,aerodrome
+YPOP,Porphyry Airport,-29.7759,122.2689,aerodrome
+YPPD,Port Hedland International Airport,-20.3828,118.6298,aerodrome
+YPPF,Adelaide Parafield Airport,-34.7933,138.6330,aerodrome
+YPPH,Perth International Airport,-31.9403,115.9670,aerodrome
+YPRA,Prairie Airport,-36.3072,144.1390,aerodrome
+YPRE,Premer Betoota Airport,-31.4769,149.9030,aerodrome
+YPSH,Penneshaw Airport,-35.7558,137.9629,aerodrome
+YPTB,Peterborough Airport,-33.0050,138.8580,aerodrome
+YPTJ,Patjarr Airport,-24.6189,126.3270,aerodrome
+YPTN,Tindal Airport,-14.5211,132.3780,aerodrome
+YPUA,Palumpa Airport,-14.3400,129.8641,aerodrome
+YPUG,Pungalina Airport,-16.7219,137.4233,aerodrome
+YPUN,Punmu Airport,-22.0667,123.1670,aerodrome
+YPVD,Plevna Downs Airport,-26.6667,142.5830,aerodrome
+YPWH,Pittsworth Airport,-27.7337,151.6324,aerodrome
+YPWR,Woomera Airfield,-31.1442,136.8170,aerodrome
+YPYA,Palmyra Airstrip,-21.2116,149.0765,aerodrome
+YPYD,Pyramid Hill Airport,-36.0606,144.1268,aerodrome
+YPYF,Paynes Find Airport,-29.2621,117.6690,aerodrome
+YQBE,Quambone Royona Airport,-30.8792,147.8420,aerodrome
+YQBK,Quambatook Airport,-35.8566,143.5145,aerodrome
+YQDG,Quairading Airport,-32.0050,117.4176,aerodrome
+YQDI,Quirindi Airport,-31.4982,150.5217,aerodrome
+YQLP,Quilpie Airport,-26.6092,144.2537,aerodrome
+YQNS,Queenstown Airport,-42.0757,145.5301,aerodrome
+YQON,Quondong Airport,-33.0868,140.3299,aerodrome
+YQRN,Quorn Airport,-32.3250,138.1055,aerodrome
+YQUA,Quarry2 Airport,-30.2915,134.5268,aerodrome
+YQUE,Questa Park Airport,-30.3917,143.1420,aerodrome
+YRAG,Raglan Airport,-37.3774,143.3057,aerodrome
+YRAM,Raymore Homestead Airport,-26.1500,143.0170,aerodrome
+YRAT,Abrolhos Rat Island,-28.7197,113.7845,aerodrome
+YRAV,Ravensthorpe Airport,-33.5390,119.9496,aerodrome
+YRAW,Rawlinna Airport,-31.0130,125.3270,aerodrome
+YRBB,Rainbow Beach Airport,-25.8521,153.0692,aerodrome
+YRBE,Robe Airport,-37.1754,139.8052,aerodrome
+YRBM,Redbank Mine Airport,-17.1833,137.7670,aerodrome
+YRBN,Robertson Airstrip,-34.6449,150.6421,aerodrome
+YRBR,Robinson River Airport,-16.7183,136.9450,aerodrome
+YRBT,Rabbit Flat Airport,-20.1833,130.0170,aerodrome
+YRBW,Rainbow Airport,-35.9078,141.9779,aerodrome
+YRDA,Yardea Airport,-32.4100,135.4850,aerodrome
+YRDM,Redmont Airport,-21.9770,119.0170,aerodrome
+YRDS,Richmond Downs Airfield,-20.5773,143.3011,aerodrome
+YRDY,Reedys Airport,-27.1244,118.2794,aerodrome
+YRED,Redcliffe Airport,-27.2056,153.0687,aerodrome
+YREN,Renmark Airport,-34.1964,140.6740,aerodrome
+YRHL,Red Hill Station Airport,-21.9695,116.0624,aerodrome
+YRID,Riddell Airport,-37.4787,144.7211,aerodrome
+YRKE,Kuruc-A-Ruc South Airport,-37.8996,143.7098,aerodrome
+YRKS,Rocklands Airport,-19.8667,138.1000,aerodrome
+YRLE,Rocklea Airport,-22.8833,117.4500,aerodrome
+YRLH,Riversleigh Airport,-19.0292,138.7378,aerodrome
+YRLL,Rolleston Airport,-24.4609,148.6274,aerodrome
+YRLO,Rollo's Aerodrome,-35.0371,139.1869,aerodrome
+YRMD,Richmond Airport,-20.7019,143.1150,aerodrome
+YRNG,Ramingining Airport,-12.3564,134.8980,aerodrome
+YRNW,Ringwood Airport,-23.8283,134.9620,aerodrome
+YROB,Robinhood Airport,-18.8450,143.7100,aerodrome
+YROE,Roebourne Airport,-20.7639,117.1552,aerodrome
+YROI,Robinvale Airport,-34.6429,142.7730,aerodrome
+YROK,Rocky River Airport,-35.9300,136.7200,aerodrome
+YROM,Roma Airport,-26.5450,148.7750,aerodrome
+YROT,Rothsay Mine Airport,-29.2938,116.8901,aerodrome
+YROV,Ross River Airport,-23.5992,134.5170,aerodrome
+YRRB,Roper Bar Airport,-14.7348,134.5255,aerodrome
+YRRG,Rhodes Ridge Airport,-23.1016,119.3589,aerodrome
+YRRR,Raymangirr Airport,-12.3333,135.6500,aerodrome
+YRSB,Roseberth Airport,-25.8257,139.6275,aerodrome
+YRSK,Ringer Soak Airport,-18.7886,128.6240,aerodrome
+YRST,Rostella Airport,-41.3327,147.0499,aerodrome
+YRSV,Rosevale Resort Airport,-27.1333,145.9000,aerodrome
+YRSY,Romsey Airport,-37.3924,144.7378,aerodrome
+YRTI,Rottnest Island Airport,-32.0067,115.5400,aerodrome
+YRTP,Rutland Plains Airport,-15.6450,141.8444,aerodrome
+YRUD,Rudal River Airport,-22.5581,122.1481,aerodrome
+YRVE,Riveren Airport,-17.9000,130.2170,aerodrome
+YRVL,Rose Vale Airport,-34.8494,147.7803,aerodrome
+YRWA,Rawlinna Station Airport,-31.0308,125.1947,aerodrome
+YRWF,Rowland Flat Airstrip,-34.5635,138.9497,aerodrome
+YRWH,Ravensworth Airport,-34.6497,144.3198,aerodrome
+YRXB,Roxby Downs Station Airport,-30.7084,136.7107,aerodrome
+YRYH,Roy Hill Station Airport,-22.6258,119.9590,aerodrome
+YRYK,Rawnsley Park Airport,-31.6535,138.6095,aerodrome
+YRYL,Rylstone Aerodrome,-32.7709,149.9932,aerodrome
+YSAH,Sandhill Airport,-22.8000,119.6170,aerodrome
+YSAI,Saipem Airport,-23.7000,131.8670,aerodrome
+YSAN,Sandstone Airport,-27.9800,119.2970,aerodrome
+YSAR,Mount Sarah Airport,-27.0431,135.2420,aerodrome
+YSAW,Sawfish Camp Airport,-15.1286,135.0099,aerodrome
+YSBG,Strathbogie Airport,-36.8550,145.7380,aerodrome
+YSBK,Sydney Bankstown Airport,-33.9236,150.9908,aerodrome
+YSBO,Stanbroke Airport,-21.5667,139.7170,aerodrome
+YSCA,Scotia Sanctuary Airport,-33.2072,141.1730,aerodrome
+YSCB,Canberra Airport,-35.3069,149.1950,aerodrome
+YSCD,Carosue Dam Airport,-30.1736,122.3222,aerodrome
+YSCN,Camden Airport,-34.0383,150.6864,aerodrome
+YSCO,Scone Airport,-32.0380,150.8320,aerodrome
+YSCR,Southern Cross Airport,-31.2400,119.3600,aerodrome
+YSDL,Sudley Airport,-12.7168,142.3667,aerodrome
+YSDN,Soudan Station Airport,-20.0439,137.0193,aerodrome
+YSDU,Dubbo City Regional Airport,-32.2167,148.5750,aerodrome
+YSEA,Sedan Airfield,-34.5690,139.3341,aerodrome
+YSEN,Serpentine Airport,-32.3950,115.8710,aerodrome
+YSFG,Stonefield Gliding,-34.3438,139.3100,aerodrome
+YSFI,Sandfire Airport,-19.7721,121.0907,aerodrome
+YSFY,Sandfly Airport,-42.9823,147.2093,aerodrome
+YSGD,Strathgordon Airport,-14.7950,142.4330,aerodrome
+YSGE,St George Airport,-28.0497,148.5950,aerodrome
+YSGR,South Grafton Airport,-29.7083,152.9280,aerodrome
+YSGT,Singleton Airport,-32.6008,151.1931,aerodrome
+YSGW,South Galway Airport,-25.6746,142.0892,aerodrome
+YSHG,Shay Gap Airport,-20.4247,120.1410,aerodrome
+YSHK,Shark Bay Airport,-25.8973,113.5758,aerodrome
+YSHL,Shellharbour Airport,-34.5611,150.7890,aerodrome
+YSHN,Shannon River Airport,-34.7462,116.4917,aerodrome
+YSHR,Shute Harbour/Whitsunday Airport,-20.2761,148.7550,aerodrome
+YSHT,Shepparton Airport,-36.4283,145.3915,aerodrome
+YSHW,Holsworthy (Military) Airport,-33.9956,150.9520,aerodrome
+YSIA,Siam Airport,-32.5575,136.7090,aerodrome
+YSII,Saibai Island Airport,-9.3783,142.6250,aerodrome
+YSLE,St Leonards Airfield,-38.1701,144.6890,aerodrome
+YSLG,Silent Grove Airport,-17.0667,125.2500,aerodrome
+YSLK,Sea Lake Airport,-35.5306,142.8899,aerodrome
+YSLN,Strathleven Airport,-15.8983,143.3830,aerodrome
+YSLV,Sylvania Homestead Airport,-23.5576,120.0471,aerodrome
+YSMB,Somersby Airstrip,-33.3677,151.2998,aerodrome
+YSMI,Smithton Airport,-40.8350,145.0840,aerodrome
+YSMP,Smith Point Airport,-11.1336,132.1596,aerodrome
+YSMR,Strathmore Airport,-17.8627,142.5578,aerodrome
+YSMY,Strathmay Airport,-14.8833,142.8020,aerodrome
+YSNB,Snake Bay Airport,-11.4177,130.6485,aerodrome
+YSNC,Sinclair Airport,-28.3388,120.8544,aerodrome
+YSNT,Snowtown Airport,-33.8000,138.3670,aerodrome
+YSNW,Naval Air Station Nowra - HMAS Albatross,-34.9466,150.5425,aerodrome
+YSNY,Sunnyside (Walla Walla) Airport,-35.7642,146.9089,aerodrome
+YSOL,Solomon Airport,-22.2568,117.8505,aerodrome
+YSOW,Southwell Airport,-14.5167,142.0330,aerodrome
+YSPE,Stanthorpe Airport,-28.6201,151.9833,aerodrome
+YSPF,Springfield Airport,-24.2980,144.8783,aerodrome
+YSPI,Springsure Airport,-24.1302,148.0860,aerodrome
+YSPK,Spring Creek Airport,-18.6377,144.5457,aerodrome
+YSPT,Southport Airport,-27.9218,153.3715,aerodrome
+YSPV,Springvale Airport,-23.5500,140.7000,aerodrome
+YSRD,Sunrise Dam Airport,-29.0990,122.4563,aerodrome
+YSRI,RAAF Base Richmond,-33.6047,150.7831,aerodrome
+YSRN,Strahan Airport,-42.1550,145.2920,aerodrome
+YSRT,Surat Airport,-27.1595,149.0769,aerodrome
+YSSY,Sydney Kingsford Smith International Airport,-33.9461,151.1770,aerodrome
+YSTA,Saint Arnaud Airport,-36.6367,143.1860,aerodrome
+YSTB,Strathburn Airport,-14.4774,142.8246,aerodrome
+YSTC,Stuart Creek Airport,-29.7167,137.0630,aerodrome
+YSTH,St Helens Airport,-41.3367,148.2820,aerodrome
+YSTO,Stonehenge Airport,-24.3526,143.2975,aerodrome
+YSTR,Strathearn Airport,-31.7667,140.3330,aerodrome
+YSTT,Santa Teresa Airport,-24.1183,134.3900,aerodrome
+YSTW,Tamworth Airport,-31.0779,150.8455,aerodrome
+YSUJ,Supplejack Downs Airport,-19.2667,129.9500,aerodrome
+YSVH,Silver Hills Airport,-20.5986,143.0780,aerodrome
+YSVN,Strathaven Airport,-14.9000,142.9670,aerodrome
+YSVP,Silver Plains Airport,-13.9754,143.5537,aerodrome
+YSWA,Swansea Airport,-42.0994,148.0704,aerodrome
+YSWE,Sweers Island Resort Airport,-17.1243,139.6036,aerodrome
+YSWG,Wagga Wagga Airport,-35.1635,147.4683,aerodrome
+YSWH,Swan Hill Airport,-35.3758,143.5330,aerodrome
+YSWI,Swan Island Airport,-40.7296,148.1165,aerodrome
+YSWK,South West Rocks Airport,-30.9246,153.0276,aerodrome
+YSWL,Stawell Airport,-37.0717,142.7410,aerodrome
+YSYN,Strathalbyn Airport,-35.3178,139.0000,aerodrome
+YTAA,Tara Airport,-27.1631,150.4764,aerodrome
+YTAB,Tableland Homestead Airport,-17.2833,126.9000,aerodrome
+YTAD,Tandou Lake Airport,-32.6659,142.0668,aerodrome
+YTAM,Taroom Airport,-25.8017,149.9000,aerodrome
+YTAN,Tanami Downs Airport,-20.5737,129.7401,aerodrome
+YTAR,Tarcoola Airport,-30.7029,134.5828,aerodrome
+YTBB,Tumby Bay Airport,-34.3617,136.0950,aerodrome
+YTBG,Talbingo Airport,-35.5829,148.2921,aerodrome
+YTBR,Timber Creek Airport,-15.6200,130.4450,aerodrome
+YTCF,Tracies Field,-22.3167,122.0670,aerodrome
+YTCK,Torrens Creek Airport,-20.7833,145.0000,aerodrome
+YTCY,Tarcoonyinna Airport,-26.7571,133.3586,aerodrome
+YTDM,Todmorden Airport,-27.1242,134.7700,aerodrome
+YTDN,Tooradin Airport,-38.2159,145.4232,aerodrome
+YTDR,Theodore Airport,-24.9868,150.0931,aerodrome
+YTEC,Tenneco Station Three Airport,-30.3367,139.6650,aerodrome
+YTEE,Trepell Airport,-21.8350,140.8880,aerodrome
+YTEF,Telfer Airport,-21.7150,122.2290,aerodrome
+YTEM,Temora Airport,-34.4214,147.5120,aerodrome
+YTEN,Tenneco Station Five Airport,-31.9750,139.2070,aerodrome
+YTFA,Truro Flat Airpark,-34.3963,139.3798,aerodrome
+YTFD,Tenterfield Airport,-28.9916,151.9301,aerodrome
+YTGA,Tangalooma Airport,-27.1377,153.3641,aerodrome
+YTGG,Taggerty Airport,-37.3505,145.7000,aerodrome
+YTGI,Trangie Airport,-31.9764,148.0039,aerodrome
+YTGM,Thargomindah Airport,-27.9864,143.8121,aerodrome
+YTGT,The Granites Airport,-20.5483,130.3470,aerodrome
+YTGV,The Grove Airport,-34.6860,148.1040,aerodrome
+YTHD,Theda Station Airport,-14.7906,126.4980,aerodrome
+YTHI,Thistle Island Airport,-35.0247,136.1800,aerodrome
+YTHN,Thunderbox Airport,-28.1533,120.9400,aerodrome
+YTHR,Three Rivers Homestead Airport,-25.1383,119.1051,aerodrome
+YTHS,Three Springs Airport,-29.5279,115.8580,aerodrome
+YTHV,Thevenard Island Airport,-21.4593,115.0143,aerodrome
+YTHY,Thylungra Airport,-26.0930,143.4514,aerodrome
+YTIB,Tibooburra Airport,-29.4511,142.0580,aerodrome
+YTII,Trinidad Airport,-25.6000,143.9170,aerodrome
+YTIN,Tintinara Airport,-35.8704,140.0728,aerodrome
+YTIT,Ti Tree Airport,-22.1317,133.4200,aerodrome
+YTJI,Tjirrkarli Airport,-26.0062,125.4625,aerodrome
+YTJU,Tjuntjuntjarra Airport,-29.3449,127.1073,aerodrome
+YTKS,Toorak Research Station Airport,-21.0417,141.7870,aerodrome
+YTKY,Turkey Creek Airport,-17.0408,128.2060,aerodrome
+YTLG,Taralga Grathawa Airport,-34.2892,149.7820,aerodrome
+YTLL,Tullamore Airport,-32.6106,147.5982,aerodrome
+YTLP,Tilpa Airport,-30.9255,144.4194,aerodrome
+YTLT,Tarlton Downs Airport,-22.6333,136.8000,aerodrome
+YTMB,Tambo Airport,-24.8389,146.2934,aerodrome
+YTML,Tamala Airport,-26.6452,113.7421,aerodrome
+YTMN,Tanami Airport,-19.9167,129.7250,aerodrome
+YTMO,The Monument Airport,-21.8111,139.9240,aerodrome
+YTMP,Tom Price Airport,-22.7460,117.8690,aerodrome
+YTMS,Tambar Springs Airport,-31.3139,149.8394,aerodrome
+YTMU,Tumut Aerodrome,-35.2683,148.2405,aerodrome
+YTMY,Tobermorey Airport,-22.2558,137.9530,aerodrome
+YTNB,Tanbar Airport,-25.8478,141.9280,aerodrome
+YTNE,Tenneco Station One Airport,-28.7355,140.0400,aerodrome
+YTNG,Thangool Airport,-24.4949,150.5780,aerodrome
+YTNK,Tennant Creek Airport,-19.6344,134.1830,aerodrome
+YTNN,Tenneco Station Four Airport,-31.1833,139.3830,aerodrome
+YTNR,Tanumbirini Airport,-16.4500,134.6500,aerodrome
+YTNS,Toliness Airport,-25.3215,146.0688,aerodrome
+YTOA,Toolachie Airport,-28.4083,140.8100,aerodrome
+YTOB,Toomba Airport,-19.9333,145.5830,aerodrome
+YTOC,Tocumwal Airport,-35.8117,145.6080,aerodrome
+YTOG,Togo Station Airport,-30.0830,149.5368,aerodrome
+YTOK,Torres Park Homestead Airport,-25.1167,147.1670,aerodrome
+YTOS,Tenneco Station Two Airport,-29.5660,139.9414,aerodrome
+YTOT,Tottenham Airport,-32.2562,147.3693,aerodrome
+YTPA,Tipperary Airfield,-13.7271,131.0330,aerodrome
+YTPE,Tempe Downs Airport,-24.3825,132.4230,aerodrome
+YTPK,Turtle Park Airstrip,-21.2084,148.9783,aerodrome
+YTQY,Torquay Airport,-38.3000,144.3650,aerodrome
+YTRA,Tropicana Airport,-29.1860,124.5504,aerodrome
+YTRB,Torrumbarry Airport,-36.0667,144.5330,aerodrome
+YTRC,Tarcombe Airport,-24.0723,143.3927,aerodrome
+YTRE,Taree Airport,-31.8886,152.5140,aerodrome
+YTRK,Turee Creek Airport,-23.6167,118.6170,aerodrome
+YTST,Truscott-Mungalalu Airport,-14.0897,126.3810,aerodrome
+YTTE,Ti Tree Airport,-13.9842,141.6553,aerodrome
+YTTI,Troughton Is Airport,-13.7517,126.1480,aerodrome
+YTUA,Triabunna Airport,-42.5137,147.8980,aerodrome
+YTUC,Tuckabiana Airport,-27.4750,118.1250,aerodrome
+YTUG,Trugananni Airport,-24.4934,149.2135,aerodrome
+YTUN,Tunbridge Airport,-42.1110,147.3624,aerodrome
+YTUY,Tully Airport,-17.9346,145.9381,aerodrome
+YTVA,Talavera Airport,-19.2105,143.6637,aerodrome
+YTWB,Toowoomba Airport,-27.5434,151.9191,aerodrome
+YTWE,Trelawney Airport,-22.8500,146.7170,aerodrome
+YTWN,Tooraweenah Airport,-31.4431,148.8978,aerodrome
+YTYA,Tyabb Airport,-38.2668,145.1794,aerodrome
+YTYH,Tyagarah Airport,-28.5947,153.5511,aerodrome
+YTYN,Tieyon Airport,-26.2167,133.9170,aerodrome
+YUCH,Ucharonidge Airport,-17.6724,134.2409,aerodrome
+YUDA,Undara Airport,-18.1913,144.6122,aerodrome
+YUDG,Urandangi Airport,-21.5900,138.3580,aerodrome
+YUDL,Undilla Airport,-19.6250,138.6330,aerodrome
+YUMB,Umbeara Airport,-25.7467,133.7020,aerodrome
+YUMU,Umuwa Airport,-26.4867,132.0400,aerodrome
+YUNY,Cluny Airport,-24.5167,139.6170,aerodrome
+YUPG,Urapunga Airport,-14.7052,134.5624,aerodrome
+YUPH,Upper Horton Wyl Airport,-30.1065,150.4043,aerodrome
+YUSL,Useless Loop Airport,-26.1579,113.3948,aerodrome
+YUTP,Utopia Airport,-22.0550,134.7900,aerodrome
+YUTS,Utopia Station Airport,-22.2333,134.5800,aerodrome
+YVAF,Valley Field Airport,-41.8088,147.2965,aerodrome
+YVAL,The Vale Airport,-41.4300,146.2633,aerodrome
+YVIV,Mount Vivian Airport,-30.5808,135.7297,aerodrome
+YVLG,Valley of Lagoons Airport,-18.6667,145.1000,aerodrome
+YVNS,Vaughan Springs Airport,-22.3333,130.8670,aerodrome
+YVRD,Victoria River Downs Airport,-16.4021,131.0050,aerodrome
+YVRS,Vanrook Station Airport,-16.9615,141.9523,aerodrome
+YVSH,Vashon Head Airport,-11.1430,131.9818,aerodrome
+YVVA,Victoria Valley Airport,-37.5000,142.2700,aerodrome
+YVVL,Violet Vale Airport,-14.7337,143.5893,aerodrome
+YWAB,Waldburg Homestead Airport,-24.7500,117.3670,aerodrome
+YWAC,Wauchope Airport,-20.6406,134.2153,aerodrome
+YWAG,Wanaaring Airport,-29.7121,144.1710,aerodrome
+YWAL,Wallal Downs Airport,-19.7736,120.6490,aerodrome
+YWAT,Wattle Hills Airport,-12.6372,143.0414,aerodrome
+YWAV,Wave Hill Airport,-17.3933,131.1180,aerodrome
+YWAX,Wanarn Airport,-25.2976,127.5564,aerodrome
+YWBH,Wallabadah Airport,-31.5766,150.9341,aerodrome
+YWBI,Warrabri Airport,-21.0000,134.3970,aerodrome
+YWBL,Warrnambool Airport,-38.2953,142.4470,aerodrome
+YWBN,Wedderburn Aerodrome,-34.1813,150.8089,aerodrome
+YWBR,Warburton Airport,-26.1255,126.5832,aerodrome
+YWBS,Warraber Island Airport,-10.2083,142.8250,aerodrome
+YWCA,Wilcannia Airport,-31.5221,143.3784,aerodrome
+YWCH,Walcha Airport,-31.0095,151.5474,aerodrome
+YWCK,Warwick Airport,-28.1494,151.9430,aerodrome
+YWCM,Wilson's Camp Airport,-20.1014,129.1260,aerodrome
+YWDA,Windarra Airport,-28.4806,122.2444,aerodrome
+YWDG,Windarling Airport,-30.0323,119.3865,aerodrome
+YWDH,Windorah Airport,-25.4106,142.6684,aerodrome
+YWDJ,Windjana Grove Airport,-17.4214,124.9251,aerodrome
+YWDL,Wondoola Airport,-18.5750,140.8920,aerodrome
+YWDS,Woodside Airstrip,-34.9586,138.8907,aerodrome
+YWDT,Wyandotte Airport,-18.7538,144.8408,aerodrome
+YWDV,Mount Full Stop Airport,-19.6700,144.8852,aerodrome
+YWE,Yarrowee,-37.7384,143.7550,VOR
+YWEC,Wellclose Airport,-25.8500,145.1000,aerodrome
+YWEE,Wooleen Homestead Airport,-27.0817,116.1500,aerodrome
+YWEL,Wellington Airport,-32.4627,148.9909,aerodrome
+YWEO,Wertaloona Airport,-30.6500,139.3500,aerodrome
+YWER,Wernadinga Airport,-18.1241,139.9561,aerodrome
+YWEX,Well 33 Airport,-22.3667,124.7670,aerodrome
+YWFD,Western Field Airport,-19.2833,125.4170,aerodrome
+YWGA,Port Hedland/Wodgina Airport,-21.0366,118.6429,aerodrome
+YWGI,Wedge Island Airstrip,-35.1504,136.4612,aerodrome
+YWGM,White Gum Air Park,-31.8639,116.9361,aerodrome
+YWGN,Wagin Airport,-33.3333,117.3670,aerodrome
+YWGT,Wangaratta Airport,-36.4179,146.3069,aerodrome
+YWGW,Wongawol Airport,-26.1185,121.9597,aerodrome
+YWHA,Whyalla Airport,-33.0589,137.5140,aerodrome
+YWHC,White Cliffs Airport,-30.8518,143.0716,aerodrome
+YWHI,Witchelina Airport,-30.0396,138.0587,aerodrome
+YWHL,Walhallow Airport,-17.7782,135.6582,aerodrome
+YWIB,Mount Willoughby Airport,-27.9582,134.1495,aerodrome
+YWIE,Wirralie Gold Mine Airport,-21.1266,147.2729,aerodrome
+YWIL,Wilandra Airport,-31.2869,142.6510,aerodrome
+YWIO,Wilton Airport,-34.2200,150.6708,aerodrome
+YWIS,Williamson Airport,-22.4743,150.1792,aerodrome
+YWJS,Wee Jasper Airport,-35.1302,148.6901,aerodrome
+YWKB,Warracknabeal Airport,-36.3211,142.4190,aerodrome
+YWKD,Woodycupaldiya Airfield,-13.8665,129.9880,aerodrome
+YWKI,Waikerie Airport,-34.1796,140.0330,aerodrome
+YWKM,Wyalkatchem Airport,-31.2026,117.3789,aerodrome
+YWKW,Warkworth Airport,-32.5482,151.0243,aerodrome
+YWLA,Willowra Airport,-21.2767,132.6230,aerodrome
+YWLB,Welbourn Hill Airport,-27.3422,134.0866,aerodrome
+YWLG,Walgett Airport,-30.0328,148.1260,aerodrome
+YWLH,Wallara Ranch Airport,-24.6500,132.3170,aerodrome
+YWLM,Newcastle Airport,-32.7961,151.8350,aerodrome
+YWLN,Wooltana Airport,-30.4217,139.4360,aerodrome
+YWLP,Wilsons Promontory Airport (Yanakie Airport),-38.9499,146.2838,aerodrome
+YWLU,Wiluna Airport,-26.6327,120.2219,aerodrome
+YWMA,Wonnaminta Stat Airport,-30.6511,142.3420,aerodrome
+YWMC,William Creek Aerodrome,-28.9100,136.3403,aerodrome
+YWMG,Weilmoringle Airport,-29.2357,146.9221,aerodrome
+YWML,Westmoreland Airport,-17.3210,138.2381,aerodrome
+YWMM,Wollomombi Airport,-30.4912,152.0838,aerodrome
+YWMO,West Musgrave Airport,-26.0531,127.6908,aerodrome
+YWMP,Wrotham Park Airport,-16.6589,143.9993,aerodrome
+YWMY,Williambury Airport,-23.8569,115.1426,aerodrome
+YWNA,Wilgena Airport,-30.7667,134.7300,aerodrome
+YWND,Wondai Airport,-26.2774,151.8617,aerodrome
+YWNI,Wathanin Airport,-13.7043,141.5541,aerodrome
+YWNL,Wingellina Airport,-26.0667,128.9500,aerodrome
+YWNO,Wonganoo Airport,-27.1250,121.3330,aerodrome
+YWNS,Wandsworth Airport,-25.0309,143.6751,aerodrome
+YWOH,Wongan Hills Airport,-30.8800,116.7272,aerodrome
+YWOM,Woolomin Airport,-31.3167,151.1330,aerodrome
+YWON,Wonthaggi Airport,-38.4717,145.6230,aerodrome
+YWOR,Wollogorang Airport,-17.2199,137.9345,aerodrome
+YWOV,Woodvale Airport,-36.6333,144.1830,aerodrome
+YWOX,Woorlba Airport,-32.3939,123.9887,aerodrome
+YWPA,Wirrealpa Airport,-31.1333,138.9670,aerodrome
+YWPE,Walpole Airport,-34.9537,116.6954,aerodrome
+YWPL,Winning Pool North Airport,-23.1000,114.5330,aerodrome
+YWRA,Wooroona Airport,-20.4817,138.1680,aerodrome
+YWRC,Wave Rock Airport,-32.4267,118.9080,aerodrome
+YWRE,Wirralie Airport,-22.2700,146.0500,aerodrome
+YWRL,Warialda Airport,-29.5362,150.5360,aerodrome
+YWRN,Warren Airport,-31.7333,147.8030,aerodrome
+YWRR,Warroora Homestead Airport,-23.4461,113.8485,aerodrome
+YWRT,Waratah Airport,-41.4500,145.5500,aerodrome
+YWRV,Walker River Airport,-13.5933,135.7550,aerodrome
+YWSD,Westward Downs Airport,-30.7114,141.3976,aerodrome
+YWSG,Watts Bridge Airport,-27.0983,152.4600,aerodrome
+YWSI,Wirrida Siding Airport,-29.5667,134.5170,aerodrome
+YWSL,West Sale Airport,-38.0908,146.9653,aerodrome
+YWSX,Westonia Airport,-31.3190,118.6848,aerodrome
+YWTL,Waterloo Airport,-16.6300,129.3200,aerodrome
+YWTN,Winton Airport,-22.3636,143.0860,aerodrome
+YWTO,Wentworth Airport,-34.0862,141.8911,aerodrome
+YWTV,Watson River Airport,-13.2287,142.2355,aerodrome
+YWUD,Wudinna Airport,-33.0433,135.4470,aerodrome
+YWVA,Warnervale Airport,-33.2403,151.4297,aerodrome
+YWVL,Woodville Airport,-30.4161,151.7550,aerodrome
+YWWA,Wee Waa Airport,-30.2583,149.4080,aerodrome
+YWWG,Warrawagine Airport,-20.8442,120.7020,aerodrome
+YWWH,Wentford Homestead,-22.0639,147.7212,aerodrome
+YWWI,Woodie Woodie Airport,-21.6455,121.1912,aerodrome
+YWWL,West Wyalong Airport,-33.9372,147.1910,aerodrome
+YWYA,Wyandra Airport,-27.2667,145.9900,aerodrome
+YWYB,Wynbring Airport,-30.5583,133.5340,aerodrome
+YWYF,Wycheproof Airport,-36.0583,143.2430,aerodrome
+YWYM,Wyndham Airport,-15.5114,128.1530,aerodrome
+YWYY,Wynyard Airport,-40.9970,145.7260,aerodrome
+YXBT,Ballarat Health Service Helipad,-37.5591,143.8457,aerodrome
+YYAA,Yandama Airport,-29.6650,141.4139,aerodrome
+YYAC,Yacamunda Airport,-21.3786,147.1002,aerodrome
+YYAG,Yagga Yagga Airport,-20.9667,128.0830,aerodrome
+YYAK,Yalkulka Airport,-16.7314,145.3474,aerodrome
+YYAL,Yalgoo Airport,-28.3553,116.6840,aerodrome
+YYBE,Yarrabee Mine Airport,-23.2620,149.0165,aerodrome
+YYDE,Yandee Airport,-21.3684,118.8812,aerodrome
+YYDM,Yundamindera Airport,-29.1206,122.0415,aerodrome
+YYEA,Yeaburn Airport,-37.1759,145.3231,aerodrome
+YYER,Yerilla Airport,-29.4676,121.8300,aerodrome
+YYGG,Yagga Yagga Airport,-20.8906,127.9490,aerodrome
+YYKI,Yorke Island Airport,-9.7528,143.4057,aerodrome
+YYLD,Yalda Downs Homestead Airport,-30.2614,142.9770,aerodrome
+YYLG,Yallalong Homestead Airport,-27.4263,115.5180,aerodrome
+YYLR,Yeelirrie Airport,-27.2771,120.0957,aerodrome
+YYMI,Yam Island Airport,-9.8992,142.7743,aerodrome
+YYND,Yuendumu Airport,-22.2542,131.7820,aerodrome
+YYNG,Young Airport,-34.2556,148.2471,aerodrome
+YYNR,Yanrey Airport,-22.5167,114.8000,aerodrome
+YYOO,Yalymboo Airport,-31.8033,136.8600,aerodrome
+YYOR,Yorketown Airport,-35.0036,137.6193,aerodrome
+YYRK,York Airport,-31.8551,116.7990,aerodrome
+YYRM,Yarram Airport,-38.5667,146.7529,aerodrome
+YYRN,Yamarna Airport,-28.1557,123.6768,aerodrome
+YYRW,Yarlarweelor Airport,-25.4583,117.9750,aerodrome
+YYTA,Yalata Mission Airport,-31.4706,131.8250,aerodrome
+YYUM,Yuinmery Airport,-28.5630,119.0190,aerodrome
+YYUN,Yunta Airport,-32.5833,139.5500,aerodrome
+YYWA,Yowah Airport,-27.9529,144.6277,aerodrome
+YYWG,Yarrawonga Airport,-36.0315,146.0280,aerodrome
+YYYA,Mugarinya Airport,-21.2854,118.3853,aerodrome
+YZAN,Zanthus Airport,-31.0364,123.5679,aerodrome
+YZCE,Churchable Airstrip,-27.4299,152.3785,aerodrome
+YZHN,Zeehan Airport,-41.8888,145.3508,aerodrome

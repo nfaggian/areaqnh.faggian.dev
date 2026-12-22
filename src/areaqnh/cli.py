@@ -37,9 +37,15 @@ def _areas_geojson(areas) -> dict:
 
 
 def cmd_solve(args) -> int:
+    from .zones import load_points, load_zones
+
     fld = Field.load(args.field)
-    areas = load_areas(args.areas)
-    gaz = Gazetteer.from_csv(args.gazetteer) if args.gazetteer else None
+    areas = load_areas(args.areas) if args.areas else load_zones()
+
+    if args.gazetteer:
+        gaz = Gazetteer.from_csv(args.gazetteer)
+    else:
+        gaz = None if args.no_points else load_points()
     sol = solve(fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin)
     print(sol.messages(gazetteer=gaz, amendment=args.amd))
     if args.geojson:
@@ -95,10 +101,12 @@ def cmd_serve(args) -> int:
 def cmd_fetch_field(args) -> int:
     from . import sources
 
+    from .zones import load_zones
+
     if args.bbox:
         bbox = tuple(float(v) for v in args.bbox.split(","))
     else:
-        bbox = sources.bbox_of(load_areas(args.areas))
+        bbox = sources.bbox_of(load_areas(args.areas) if args.areas else load_zones())
     start = np.datetime64(args.window.rstrip("Z"), "m")
     end = start + np.timedelta64(3, "h")
     if args.provider == "open-meteo":
@@ -129,7 +137,11 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("solve", help="issue Area QNH for one 3-hour window")
     s.add_argument("--field", required=True, help=".npz with lon, lat, times, qnh, elev_ft")
-    s.add_argument("--areas", required=True, help="GeoJSON with an 'id' property per area")
+    s.add_argument(
+        "--areas",
+        help="GeoJSON with an 'id' property per area (default: the bundled approximate BoM zones)",
+    )
+    s.add_argument("--no-points", action="store_true", help="write split lines as coordinates only")
     s.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T01:00Z")
     s.add_argument("--gazetteer", help="CSV name,lat,lon used to label boundary lines")
     s.add_argument("--geojson", help="write band polygons and values here")
@@ -164,8 +176,11 @@ def main(argv=None) -> int:
                     help="ECMWF open data 0.25° 3-hourly (default) or Open-Meteo 9 km hourly")
     ff.add_argument("--mirror", default="ecmwf", help="ecmwf-opendata source: ecmwf, aws, azure, google")
     ff.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T10:00Z")
-    g = ff.add_mutually_exclusive_group(required=True)
-    g.add_argument("--areas", help="GeoJSON areas; the grid covers them, clipped to Australia")
+    g = ff.add_mutually_exclusive_group()
+    g.add_argument(
+        "--areas",
+        help="GeoJSON areas; the grid covers them, clipped to Australia (default: the BoM zones)",
+    )
     g.add_argument("--bbox", help="west,south,east,north")
     ff.add_argument("--res", type=float, default=0.5, help="Open-Meteo grid spacing in degrees (default 0.5)")
     ff.add_argument("--out", required=True, help=".npz to write")

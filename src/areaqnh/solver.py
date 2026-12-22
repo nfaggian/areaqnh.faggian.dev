@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 from dataclasses import dataclass, field
@@ -13,7 +14,14 @@ from shapely.geometry import LineString, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
 from . import constraints
-from .bands import MAX_NEIGHBOUR_DIFF_HPA, TOLERANCE_HPA, Band, solve_bands
+from .bands import (
+    MAX_NEIGHBOUR_DIFF_HPA,
+    TOLERANCE_HPA,
+    Band,
+    feasible_interval,
+    preferred_value,
+    solve_bands,
+)
 from .geometry import band_polygons, boundary_line, cell_mask
 
 LOW_LEVEL_FT = 1000.0
@@ -179,14 +187,27 @@ class _PeriodResult:
     mid: np.ndarray
 
 
-def _solve_period(fld: Field, mask: np.ndarray, start, end, tol, max_diff, bin_width):
+def _widen(band: Band, tol: float) -> Band:
+    """The same band, with the values it accepts under the full tolerance."""
+    lower, upper = feasible_interval(band.hi, band.lo, tol)
+    return dataclasses.replace(
+        band, lower=lower, upper=upper, preferred=preferred_value(band.hi, band.lo, lower, upper)
+    )
+
+
+def _solve_period(fld: Field, mask: np.ndarray, start, end, tol, max_diff, bin_width, tighten=0):
     idx = fld.period_slice(start, end)
     q = fld.qnh[idx]
     hi_grid = q.max(axis=0)
     lo_grid = q.min(axis=0)
-    bands = solve_bands(hi_grid[mask], lo_grid[mask], tol, max_diff, bin_width)
+    # ``tighten`` > 0 bands to a stricter tolerance, which gives narrower
+    # bands that each accept more values under the real tolerance. The
+    # neighbour step uses that slack when areas would otherwise clash.
+    bands = solve_bands(hi_grid[mask], lo_grid[mask], tol - tighten, max_diff, bin_width)
     if bands is None:
         return None
+    if tighten:
+        bands = [_widen(b, tol) for b in bands]
     return _PeriodResult(start, end, bands, (hi_grid + lo_grid) / 2)
 
 
@@ -199,6 +220,7 @@ def solve_area(
     max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
+    tighten: float = 0,
 ) -> list[Piece]:
     """Best pieces for one area: no time split if possible, then fewest bands."""
     mask = cell_mask(area.polygon, fld.lon, fld.lat) & (fld.elev_ft < low_level_ft)
@@ -215,7 +237,7 @@ def solve_area(
             break
         results = []
         for s, e in partition:
-            r = _solve_period(fld, mask, s, e, tol, max_diff, bin_width)
+            r = _solve_period(fld, mask, s, e, tol, max_diff, bin_width, tighten)
             if r is None:
                 break
             results.append(r)
@@ -262,32 +284,13 @@ def _overlaps(a: Piece, b: Piece) -> bool:
     return a.start < b.end and b.start < a.end
 
 
-def solve(
-    fld: Field,
-    areas: list[Area],
-    window_start: np.datetime64,
-    hours: int = WINDOW_HOURS,
-    tol: float = TOLERANCE_HPA,
-    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
-    low_level_ft: float = LOW_LEVEL_FT,
-    bin_width: float = 0.1,
-) -> Solution:
-    """Solve every area for one validity window and reconcile neighbours."""
-    start, end = window_for(window_start, hours)
-    pieces: list[Piece] = []
-    for area in areas:
-        pieces.extend(
-            solve_area(fld, area, start, end, tol, max_diff, low_level_ft, bin_width)
-        )
-
-    # Every issued band is a node; touching bands in overlapping periods
-    # (inside an area or across a shared boundary) must stay within max_diff.
+def _neighbour_edges(pieces: list[Piece]):
+    """Bands that must stay within the neighbour limit of each other."""
     nodes = {(pi, j): b for pi, p in enumerate(pieces) for j, b in enumerate(p.bands)}
     edges = []
     for pi, p in enumerate(pieces):
         edges += [((pi, j), (pi, j + 1)) for j in range(len(p.bands) - 1)]
-    keys = list(nodes)
-    for a, b in itertools.combinations(keys, 2):
+    for a, b in itertools.combinations(list(nodes), 2):
         if a[0] == b[0]:
             continue
         pa, pb = pieces[a[0]], pieces[b[0]]
@@ -298,21 +301,90 @@ def solve(
             continue
         if shapely.intersects(ga.buffer(1e-6), gb):
             edges.append((a, b))
+    return nodes, edges
 
-    conflicts = []
-    if nodes:
-        bounds = {k: (b.band.lower, b.band.upper) for k, b in nodes.items()}
-        preferred = {k: b.band.preferred for k, b in nodes.items()}
-        try:
-            values = constraints.assign(bounds, preferred, edges, max_diff)
-        except constraints.InfeasibleError as exc:
-            pi, j = exc.node
-            conflicts.append(
-                f"area {pieces[pi].area_id} {pieces[pi].period}: neighbour rule cannot be met ({exc})"
+
+def _touching_pieces(pieces: list[Piece], pi: int) -> list[int]:
+    out = []
+    geom = shapely.unary_union([b.polygon for b in pieces[pi].bands]).buffer(1e-6)
+    for n, p in enumerate(pieces):
+        if n != pi and _overlaps(p, pieces[pi]) and p.bands:
+            if shapely.intersects(geom, shapely.unary_union([b.polygon for b in p.bands])):
+                out.append(n)
+    return out
+
+
+def _reconcile(pieces: list[Piece], max_diff: int):
+    """Set every band's value; return ``(piece index, reason)`` on a conflict."""
+    nodes, edges = _neighbour_edges(pieces)
+    if not nodes:
+        return None
+    bounds = {k: (b.band.lower, b.band.upper) for k, b in nodes.items()}
+    preferred = {k: b.band.preferred for k, b in nodes.items()}
+    try:
+        values = constraints.assign(bounds, preferred, edges, max_diff)
+    except constraints.InfeasibleError as exc:
+        return exc.node[0], str(exc)
+    for (pi, j), v in values.items():
+        pieces[pi].bands[j].value = int(v)
+    return None
+
+
+def solve(
+    fld: Field,
+    areas: list[Area],
+    window_start: np.datetime64,
+    hours: int = WINDOW_HOURS,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    low_level_ft: float = LOW_LEVEL_FT,
+    bin_width: float = 0.1,
+) -> Solution:
+    """Solve every area for one validity window and reconcile neighbours.
+
+    Each area is banded on its own, then touching bands are reconciled.
+    When the neighbour rule can't be met, the area at the conflict is
+    re-banded more finely (1 hPa stricter each time, up to ``tol - 1``),
+    which gives its bands more room, and the reconciliation is retried.
+    """
+    start, end = window_for(window_start, hours)
+    tighten = {a.id: 0 for a in areas}
+    by_id = {a.id: a for a in areas}
+    cache: dict[tuple[str, float], list[Piece]] = {}
+
+    def area_pieces(aid: str) -> list[Piece]:
+        key = (aid, tighten[aid])
+        if key not in cache:
+            cache[key] = solve_area(
+                fld, by_id[aid], start, end, tol, max_diff, low_level_ft, bin_width, tighten[aid]
             )
-            values = {k: b.value for k, b in nodes.items()}
-        for (pi, j), v in values.items():
-            pieces[pi].bands[j].value = int(v)
+        return [dataclasses.replace(p, bands=[dataclasses.replace(b) for b in p.bands]) for p in cache[key]]
+
+    max_tighten = max(0, int(tol) - 1)
+    for _ in range(4 * len(areas) + 1):
+        pieces: list[Piece] = []
+        for area in areas:
+            pieces.extend(area_pieces(area.id))
+        conflict = _reconcile(pieces, max_diff)
+        if conflict is None:
+            conflicts: list[str] = []
+            break
+        pi, message = conflict
+        culprit = pieces[pi].area_id
+        candidates = [culprit] + [
+            pieces[n].area_id for n in _touching_pieces(pieces, pi) if pieces[n].area_id != culprit
+        ]
+        bumped = False
+        for aid in candidates:
+            if tighten[aid] < max_tighten:
+                tighten[aid] += 1
+                bumped = True
+                break
+        if not bumped:
+            conflicts = [f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"]
+            break
+    else:  # pragma: no cover - the loop always breaks
+        conflicts = ["neighbour rule could not be reconciled"]
 
     for p in pieces:
         if not p.bands:

@@ -70,7 +70,7 @@ BOM_ATTRIBUTION = (
 )
 USER_AGENT = "areaqnh/0.1 (+https://github.com/nfaggian/areaqnh.faggian.dev)"
 CACHE_DIR = Path.home() / ".cache" / "areaqnh"
-AUSTRALIA_BBOX = (110.0, -45.0, 155.0, -9.0)
+AUSTRALIA_BBOX = (110.0, -45.0, 161.0, -9.0)
 """West, south, east, north: the Australian domain fetches are limited to."""
 
 
@@ -257,10 +257,33 @@ def fetch_ecmwf_field(
                 errors.append(f"{run}Z: {exc}")
                 if target.exists():
                     target.unlink()
+                if _is_network_failure(exc):
+                    # The server is unreachable; older runs won't help.
+                    raise RuntimeError(
+                        f"could not reach ECMWF open data ({source} source)"
+                    ) from exc
                 continue
         fields = read_grib_fields(target, bbox)
         return field_from_ecmwf(fields, run, start, end)
-    raise RuntimeError("no ECMWF open-data run covers this window: " + "; ".join(errors))
+    raise RuntimeError(
+        "no published ECMWF open-data run covers this window yet ("
+        + "; ".join(e[:120] for e in errors)
+        + ")"
+    )
+
+
+def _is_network_failure(exc: BaseException) -> bool:
+    """True when the error means the server couldn't be reached at all."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        name = type(exc).__name__
+        if any(k in name for k in ("ConnectionError", "ProxyError", "Timeout", "NameResolution")):
+            return True
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def tempfile_name(stem: str) -> str:
@@ -480,5 +503,5 @@ def bbox_of(areas, pad: float = 0.5, domain=AUSTRALIA_BBOX):
     east = min(math.ceil((maxx + pad) * 4) / 4, domain[2])
     north = min(math.ceil((maxy + pad) * 4) / 4, domain[3])
     if west >= east or south >= north:
-        raise ValueError("the areas lie outside the Australian domain (110-155E, 9-45S)")
+        raise ValueError("the areas lie outside the Australian domain (110-161E, 9-45S)")
     return (west, south, east, north)

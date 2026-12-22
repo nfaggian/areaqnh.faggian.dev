@@ -129,5 +129,10 @@ error. Also checks the issued values themselves for the neighbour rule.
 * Python 3.11+, numpy, shapely, contourpy.
 * Time-split candidates use whole hours, matching the HH/HH format.
 * The low-level threshold is strictly below 1,000 ft.
-* No PCA geometry ships with the repo; examples use synthetic areas and a
-  synthetic pressure field.
+* Zones are approximate, traced from the BoM guide's map
+  (`tools/trace_area_qnh_zones.py`); split-line points are OurAirports
+  aerodromes and navaids. Airservices' PCA geometry and location codes are
+  not openly licensed and are not included.
+* When the neighbour rule can't be met, the clashing area is re-banded with
+  a stricter tolerance (narrower bands, wider accepted ranges) before a
+  conflict is reported.
