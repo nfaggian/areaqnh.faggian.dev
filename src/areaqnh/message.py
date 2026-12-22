@@ -59,11 +59,19 @@ def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, in
     clauses: list[Clause] = []
     unwritten = []
     rest = bands[-1].value
+    cutters = getattr(piece, "part_cutters", None) or {}
+
+    def bounds(near, ln) -> bool:
+        # A straight split line is matched by where it cuts the area (it may
+        # run on past its end corners); an isobar by the line itself.
+        cut = cutters.get(ln.wkb, ln)
+        return cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
+
     for j, band in enumerate(bands[:-1]):
         candidates = (_line_parts(lines[j - 1]) if j else []) + _line_parts(lines[j])
         for face in faces(band.polygon):
             near = face.buffer(1e-6)
-            mine = [ln for ln in candidates if near.intersection(ln).length > 0.5 * ln.length]
+            mine = [ln for ln in candidates if bounds(near, ln)]
             if not mine:
                 unwritten.append((face, band.value, rest))
             elif len(mine) > 1:
@@ -92,14 +100,11 @@ def format_piece(
     clauses, _ = plan(piece)
     if len(clauses) == 1:
         return head + str(clauses[0].value)
-    # Snapped lines carry the names of their corners (a ring needs three).
-    named = {}
-    for line, names in zip(piece.lines, piece.line_labels or []):
-        if line is not None and names and len(set(names)) >= (3 if is_closed(line) else 2):
-            named[id(line)] = "/".join(names)
+    # Straight split lines carry their own text (corners, or a circle).
+    texts = piece.part_texts or {}
 
     def desc(line) -> str:
-        return named.get(id(line)) or describe_line(line, gazetteer)
+        return texts.get(line.wkb) or describe_line(line, gazetteer)
 
     parts = []
     for c in clauses:

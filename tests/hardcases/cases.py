@@ -133,11 +133,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("40", "24", "20"),
             rings_allowed=True,
             watch=("40", "24"),
-            known={
-                ("0.25", "2025-03-07T04:00", "accuracy"): (
-                    "area 40: 997 is up to 5.23 hPa out beside a band edge, between the solver's own sample points"
-                ),
-            },
         ),
         Case(
             name="ecl-july-2025",
@@ -174,11 +169,6 @@ CASES: dict[str, Case] = {
             grids=("0.25", "0.1"),
             watch=("66",),
             slow=("0.1",),
-            known={
-                ("0.25", "2026-12-22T10:00", "accuracy"): (
-                    "area 70: 1004 is up to 5.07 hPa out beside a band edge, between the solver's own sample points"
-                ),
-            },
         ),
         Case(
             name="bight-heat-low-21dec",
@@ -232,11 +222,6 @@ CASES: dict[str, Case] = {
             terrain_check=True,
             slow=("0.1",),
             watch=("66", "64"),
-            known={
-                ("0.25", "2026-11-22T04:00", "accuracy"): (
-                    "area 30: 1007 is up to 5.06 hPa out beside a band edge, between the solver's own sample points, at the 1,000 ft line"
-                ),
-            },
         ),
         # --- Synthetic fields that exposed bugs ---------------------------
         Case(
