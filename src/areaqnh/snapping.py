@@ -697,8 +697,12 @@ def _faces(zone: BaseGeometry, cutters: list[BaseGeometry]) -> list[Polygon]:
 
 
 def _side_values(cutter: BaseGeometry, region_of, eps: float) -> list[tuple[int, int]]:
-    """Value index on each side of ``cutter``, sampled along it."""
-    pairs = []
+    """Value index on each side of ``cutter``, sampled along it.
+
+    ``region_of`` takes arrays of x and y and gives each point's value
+    index, or -1 where no face holds it.
+    """
+    xs, ys = [], []
     for seg in getattr(cutter, "geoms", [cutter]):
         if seg.geom_type != "LineString":
             continue
@@ -710,12 +714,38 @@ def _side_values(cutter: BaseGeometry, region_of, eps: float) -> list[tuple[int,
             nx, ny = -(y1 - y0) / L, (x1 - x0) / L
             for f in (0.25, 0.5, 0.75):
                 x, y = x0 + f * (x1 - x0), y0 + f * (y1 - y0)
-                a = region_of(x + nx * eps, y + ny * eps)
-                b = region_of(x - nx * eps, y - ny * eps)
-                if a is None or b is None:
-                    continue
-                pairs.append((a, b))
-    return pairs
+                xs += [x + nx * eps, x - nx * eps]
+                ys += [y + ny * eps, y - ny * eps]
+    if not xs:
+        return []
+    got = region_of(np.asarray(xs), np.asarray(ys))
+    a, b = got[0::2], got[1::2]
+    ok = (a >= 0) & (b >= 0)
+    return [(int(i), int(j)) for i, j in zip(a[ok], b[ok])]
+
+
+def _apart(a, b) -> bool:
+    """True when bounding boxes ``a`` and ``b`` (minx, miny, maxx, maxy) don't meet."""
+    return a[0] > b[2] or a[2] < b[0] or a[1] > b[3] or a[3] < b[1]
+
+
+def _face_order(face: BaseGeometry, overlap: list[float], polys: list[BaseGeometry]):
+    """Band indices in the order ``sorted(key=(-overlap, distance))`` gives, lazily.
+
+    Bands the face overlaps come first, largest overlap first (they touch
+    the face, so their distance is 0 and ties keep index order). Distances,
+    which are slow, are only worked out for the rest, and only if a caller
+    gets that far: usually the first band is taken.
+    """
+    k = len(overlap)
+    yield from sorted((j for j in range(k) if overlap[j] > 0), key=lambda j: -overlap[j])
+    rest = [j for j in range(k) if not overlap[j] > 0]
+    yield from sorted(rest, key=lambda j: face.distance(polys[j]) if not polys[j].is_empty else math.inf)
+
+
+def _hint_first(hint: int, order):
+    yield hint
+    yield from (j for j in order if j != hint)
 
 
 def straight_piece(
@@ -732,6 +762,7 @@ def straight_piece(
     tol: float,
     max_diff: int,
     radius_km: float,
+    cache: dict | None = None,
 ) -> StraightPiece | None:
     """Bands drawn from straight split lines, or ``None`` when they break a rule.
 
@@ -751,9 +782,27 @@ def straight_piece(
         [(Polygon(p.line), p.inside, p.scope) for p in parts if p.inside is not None], key=lambda t: t[0].area
     )
     face_val = []
+    poly_bounds = [None if poly.is_empty else poly.bounds for poly in contour_polys]
+    # Faces repeat between drawings that differ in one line only. With
+    # ``cache`` (one dict per piece, the same bands and cells every call),
+    # each face's overlaps and cell mask are worked out once.
+    if cache is not None:
+        cache = cache.setdefault(("faces", tuple(None if p.is_empty else id(p) for p in contour_polys)), {})
     for face in faces:
-        overlap = [face.intersection(poly).area if not poly.is_empty else 0.0 for poly in contour_polys]
-        order = sorted(range(k), key=lambda j: (-overlap[j], face.distance(contour_polys[j]) if not contour_polys[j].is_empty else math.inf))
+        key = face.wkb if cache is not None else None
+        hit = cache.get(key) if cache is not None else None
+        if hit is None:
+            fb = face.bounds
+            # A band whose box is apart from the face's overlaps it by exactly 0.
+            overlap = [
+                0.0 if pb is None or _apart(fb, pb) else face.intersection(poly).area
+                for poly, pb in zip(contour_polys, poly_bounds)
+            ]
+            hit = (overlap, _contains(face, cells_x, cells_y))
+            if cache is not None:
+                cache[key] = hit
+        overlap, inside = hit
+        order = _face_order(face, overlap, contour_polys)
         if fitted:
             # A fitted circle says which band lies inside it.
             pt = face.representative_point()
@@ -762,8 +811,7 @@ def straight_piece(
                 None,
             )
             if hint is not None:
-                order = [hint] + [j for j in order if j != hint]
-        inside = shapely.contains_xy(face, cells_x, cells_y)
+                order = _hint_first(hint, order)
         pick = None
         for j in order:
             v = values[j]
@@ -790,7 +838,7 @@ def straight_piece(
 
     band_of = np.full(cells_x.size, -1)
     for j, region in enumerate(regions):
-        band_of[(band_of < 0) & shapely.contains_xy(region.buffer(1e-9), cells_x, cells_y)] = j
+        band_of[(band_of < 0) & _contains(region.buffer(1e-9), cells_x, cells_y)] = j
     if (band_of < 0).any():
         return None
 
@@ -803,10 +851,16 @@ def straight_piece(
                 return None
 
     tree = shapely.STRtree(faces)
+    face_val_arr = np.asarray(face_val)
 
     def region_of(x, y):
-        hits = tree.query(Point(x, y), predicate="intersects")
-        return face_val[int(hits[0])] if len(hits) else None
+        # The value of the first face (in the tree's order) holding each point,
+        # as a query point by point would give; -1 where none does.
+        which, hit = tree.query(shapely.points(x, y), predicate="intersects")
+        out = np.full(len(x), -1)
+        pts, first = np.unique(which, return_index=True)
+        out[pts] = face_val_arr[hit[first]]
+        return out
 
     eps = 1e-4
     lines: list[list[LineString]] = [[] for _ in range(k - 1)]
@@ -843,8 +897,10 @@ def straight_piece(
     for a in keep[:-1]:
         ls = lines[a]
         out_lines.append(None if not ls else ls[0] if len(ls) == 1 else shapely.MultiLineString(ls))
-    remap = {j: i for i, j in enumerate(keep)}
-    cell_band = np.array([remap.get(int(j), -1) for j in band_of])
+    # Each cell's band among those kept (-1 for a band that was dropped).
+    remap = np.full(k, -1)
+    remap[keep] = np.arange(len(keep))
+    cell_band = remap[band_of]
     return StraightPiece(
         [values[j] for j in keep], bands, [polys[j] for j in keep], out_lines, kept_parts, cell_band, radius_km
     )

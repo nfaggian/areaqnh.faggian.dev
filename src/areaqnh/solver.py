@@ -821,13 +821,14 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
             (FALLBACK_SHAPES, [("polygon", None)]),
         ]
     seen = set()
+    face_cache: dict = {}  # faces met before, see straight_piece
 
     def evaluate(parts, use_values=values):
         """``(score, result)`` for one drawing, or ``None`` when it breaks a rule."""
         use_polys = polys + [shapely.Polygon()] * (len(use_values) - len(polys))
         out = straight_piece(
             area, zone, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
-            use_values, use_polys, parts, tol, max_diff, 0.0,
+            use_values, use_polys, parts, tol, max_diff, 0.0, face_cache,
         )
         if out is None:
             return None
