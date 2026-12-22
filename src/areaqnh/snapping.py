@@ -215,7 +215,7 @@ NM_KM = 1.852
 CIRCLE_STEP_NM = 5
 """Circle radii are written in whole multiples of this many nautical miles."""
 
-FALLBACK_SHAPES = ((0.1, 8), (0.05, 12))
+FALLBACK_SHAPES = ((0.1, 8),)
 
 EXTRA_CIRCLES = 3
 """Circles a fitted cyclone may have beyond its closed isobars."""

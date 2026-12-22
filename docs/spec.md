@@ -328,10 +328,10 @@ valid splits" and the first tier that holds used:
 
 1. polylines of up to 5 corners; a closed isobar is cut off by a straight
    line (a support line of its region, in one of nine directions);
-2. the same with up to 8 or 12 corners;
+2. the same with up to 8 corners;
 3. a closed isobar as a polygon of up to 5 corners (`WITHIN A/B/C`), as a
    circle (`WITHIN 30NM OF YPPD`), or as circles fitted round a cyclone;
-4. polygons of up to 12 corners.
+4. polygons of up to 8 corners.
 
 **Fitted circles.** Closed isobars round one centre (a cyclone or a deep
 low) share the centre of the innermost one, moved onto a named point when
