@@ -1,0 +1,224 @@
+import numpy as np
+import pytest
+
+from areaqnh import sources
+from areaqnh.synthetic import areas
+
+BOM_XML = b"""<?xml version="1.0"?>
+<product>
+ <observations>
+  <station wmo-id="94866" bom-id="086282" stn-name="MELBOURNE AIRPORT" stn-height="113.40"
+           type="AWS" lat="-37.6655" lon="144.8321" description="Melbourne Airport">
+   <period index="0" time-utc="2026-12-22T09:30:00+00:00" time-local="2026-12-22T20:30:00+11:00">
+    <level index="0" type="surface">
+     <element units="Celsius" type="air_temperature">18.4</element>
+     <element units="hPa" type="pres">1012.3</element>
+     <element units="hPa" type="msl_pres">1012.3</element>
+     <element units="hPa" type="qnh_pres">1012.6</element>
+    </level>
+   </period>
+  </station>
+  <station wmo-id="95936" stn-name="NO QNH" stn-height="5" lat="-37.8" lon="144.9" description="No QNH">
+   <period index="0" time-utc="2026-12-22T09:30:00+00:00">
+    <level index="0" type="surface"><element units="hPa" type="msl_pres">1012.0</element></level>
+   </period>
+  </station>
+ </observations>
+</product>"""
+
+
+def test_qnh_formula_recovers_isa_sea_level():
+    assert sources.qnh_from_station_pressure(1013.25, 0) == pytest.approx(1013.25)
+    # ISA pressure at 1,000 m is 898.75 hPa.
+    assert sources.qnh_from_station_pressure(898.75, 1000) == pytest.approx(1013.25, abs=0.05)
+
+
+def test_parse_bom_observations_reads_qnh_only():
+    obs = sources.parse_bom_observations(BOM_XML)
+    assert len(obs) == 1
+    o = obs[0]
+    assert o.qnh == 1012.6
+    assert o.time == np.datetime64("2026-12-22T09:30")
+    assert o.elev_ft == pytest.approx(113.4 * 3.28084)
+    assert o.station.startswith("94866")
+
+
+def test_append_observations_dedupes(tmp_path):
+    obs = sources.parse_bom_observations(BOM_XML)
+    path = tmp_path / "obs.csv"
+    assert sources.append_observations(path, obs) == 1
+    assert sources.append_observations(path, obs) == 0
+    assert path.read_text().count("\n") == 2
+
+
+def test_fetch_bom_observations_uses_state_products():
+    seen = []
+
+    def fake(url):
+        seen.append(url)
+        return BOM_XML
+
+    obs = sources.fetch_bom_observations(["vic", "NSW", "ACT"], fetch=fake)
+    assert sorted(seen) == [
+        "ftp://ftp.bom.gov.au/anon/gen/fwo/IDN60920.xml",
+        "ftp://ftp.bom.gov.au/anon/gen/fwo/IDV60920.xml",
+    ]
+    assert len(obs) == 2
+
+
+def _fake_open_meteo(urls):
+    from urllib.parse import parse_qs, urlparse
+
+    def fetch(url):
+        urls.append(url)
+        q = parse_qs(urlparse(url).query)
+        lats = [float(v) for v in q["latitude"][0].split(",")]
+        lons = [float(v) for v in q["longitude"][0].split(",")]
+        start = np.datetime64(q["start_hour"][0])
+        end = np.datetime64(q["end_hour"][0])
+        times = np.arange(start, end + np.timedelta64(1, "h"), np.timedelta64(1, "h"))
+        out = []
+        for la, lo in zip(lats, lons):
+            elev = 100.0 if lo > 147 else 0.0
+            msl = 1010 + 0.5 * (lo - 145) + 0.2 * np.arange(times.size)
+            sp = msl * (1 - 2.25577e-5 * elev) ** 5.25588
+            out.append(
+                {
+                    "latitude": la,
+                    "longitude": lo,
+                    "elevation": elev,
+                    "hourly": {
+                        "time": [str(t)[:16] for t in times],
+                        "surface_pressure": list(map(float, sp)),
+                        "pressure_msl": list(map(float, msl)),
+                    },
+                }
+            )
+        return out if len(out) > 1 else out[0]
+
+    return fetch
+
+
+def test_fetch_open_meteo_field_assembles_grid(tmp_path):
+    urls = []
+    start = np.datetime64("2026-12-22T10:00")
+    fld = sources.fetch_open_meteo_field(
+        (144.0, -38.0, 146.0, -37.0), start, start + np.timedelta64(3, "h"),
+        res=0.5, batch=4, cache_dir=tmp_path, fetch=_fake_open_meteo(urls),
+    )
+    assert fld.qnh.shape == (4, 3, 5)
+    assert len(urls) == 4  # 15 points in batches of 4
+    assert all("models=ecmwf_ifs" in u for u in urls)
+    # QNH recovered from surface pressure matches the MSLP used to build it.
+    assert fld.qnh[0, 0, 0] == pytest.approx(1010 + 0.5 * (144 - 145), abs=0.05)
+    # Cached: a second call makes no requests.
+    again = sources.fetch_open_meteo_field(
+        (144.0, -38.0, 146.0, -37.0), start, start + np.timedelta64(3, "h"),
+        res=0.5, batch=4, cache_dir=tmp_path, fetch=_fake_open_meteo(urls),
+    )
+    assert len(urls) == 4
+    np.testing.assert_allclose(again.qnh, fld.qnh)
+
+
+def test_bbox_is_clipped_to_australia():
+    west, south, east, north = sources.bbox_of(areas())
+    assert 110 <= west < east <= 155 and -45 <= south < north <= -9
+    from shapely.geometry import box
+    from areaqnh.solver import Area
+
+    with pytest.raises(ValueError):
+        sources.bbox_of([Area("X", box(0, 0, 1, 1))])
+
+
+def _write_grib(path, run, steps, bbox=(140.0, -40.0, 142.0, -38.0)):
+    """Small 0.25° GRIB2 file with msl, sp and 2t at the given steps."""
+    eccodes = pytest.importorskip("eccodes")
+    west, south, east, north = bbox
+    ni = int(round((east - west) / 0.25)) + 1
+    nj = int(round((north - south) / 0.25)) + 1
+    lon = west + 0.25 * np.arange(ni)
+    lat = north - 0.25 * np.arange(nj)  # scanned north to south, like ECMWF
+    xx, yy = np.meshgrid(lon, lat)
+    elev = np.where(xx > 141, 500.0, 0.0)  # metres
+    with open(path, "wb") as fh:
+        for step in steps:
+            t2 = 290.0 + 0 * xx
+            msl = 101000.0 + 100.0 * (xx - 140) + 30.0 * step  # Pa
+            # Surface pressure consistent with the hypsometric equation.
+            tbar = t2 + 0.5 * 0.0065 * elev
+            sp = msl * np.exp(-9.80665 * elev / (287.05 * tbar))
+            for name, vals in (("msl", msl), ("sp", sp), ("2t", t2)):
+                gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+                eccodes.codes_set(gid, "Ni", ni)
+                eccodes.codes_set(gid, "Nj", nj)
+                eccodes.codes_set(gid, "latitudeOfFirstGridPointInDegrees", north)
+                eccodes.codes_set(gid, "latitudeOfLastGridPointInDegrees", south)
+                eccodes.codes_set(gid, "longitudeOfFirstGridPointInDegrees", west)
+                eccodes.codes_set(gid, "longitudeOfLastGridPointInDegrees", east)
+                eccodes.codes_set(gid, "iDirectionIncrementInDegrees", 0.25)
+                eccodes.codes_set(gid, "jDirectionIncrementInDegrees", 0.25)
+                eccodes.codes_set(gid, "dataDate", int(str(run)[:10].replace("-", "")))
+                eccodes.codes_set(gid, "dataTime", int(str(run)[11:13]) * 100)
+                eccodes.codes_set(gid, "shortName", name)
+                eccodes.codes_set(gid, "stepUnits", "h")
+                eccodes.codes_set(gid, "endStep", step)
+                eccodes.codes_set_values(gid, vals.ravel())
+                eccodes.codes_write(gid, fh)
+                eccodes.codes_release(gid)
+
+
+def test_terrain_from_pressures_round_trips():
+    h = np.array([0.0, 300.0, 1200.0])
+    t2 = np.full(3, 288.0)
+    msl = np.full(3, 1015.0)
+    sp = msl * np.exp(-9.80665 * h / (287.05 * (t2 + 0.5 * 0.0065 * h)))
+    np.testing.assert_allclose(sources.terrain_from_pressures(sp, msl, t2), h, atol=0.5)
+
+
+def test_run_selection_uses_runs_before_the_window():
+    runs = sources.ecmwf_run_and_steps(
+        np.datetime64("2026-12-22T10:00"), np.datetime64("2026-12-22T13:00"),
+        now=np.datetime64("2026-12-22T09:40"),
+    )
+    run, steps = runs[0]
+    assert str(run) == "2026-12-22T00"
+    assert steps == [9, 12, 15]
+    assert str(runs[1][0]) == "2026-12-21T18" and runs[1][1] == [15, 18, 21]
+
+
+class _FakeClient:
+    def __init__(self, run, fail_first=False):
+        self.run = run
+        self.fail_first = fail_first
+        self.requests = []
+
+    def retrieve(self, target, step, date, time, **kw):
+        self.requests.append(dict(step=step, date=date, time=time, **kw))
+        if self.fail_first and len(self.requests) == 1:
+            raise RuntimeError("404 not yet published")
+        run = np.datetime64(f"{date[:4]}-{date[4:6]}-{date[6:]}T{time:02d}:00")
+        _write_grib(target, run, step)
+
+
+def test_fetch_ecmwf_field_interpolates_hourly(tmp_path):
+    pytest.importorskip("eccodes")
+    client = _FakeClient(None, fail_first=True)
+    start = np.datetime64("2026-12-22T10:00")
+    fld = sources.fetch_ecmwf_field(
+        (140.0, -40.0, 142.0, -38.0), start, start + np.timedelta64(3, "h"),
+        cache_dir=tmp_path, client=client, now=np.datetime64("2026-12-22T09:40"),
+    )
+    # First (newest) run failed, so the solver fell back to the previous one.
+    assert client.requests[0]["time"] == 0 and client.requests[1]["time"] == 18
+    assert client.requests[1]["param"] == ["msl", "sp", "2t"]
+    assert [str(t) for t in fld.times] == [
+        "2026-12-22T10:00", "2026-12-22T11:00", "2026-12-22T12:00", "2026-12-22T13:00"
+    ]
+    assert fld.lat[0] < fld.lat[-1]  # ascending
+    # Low ground: QNH equals the MSLP we wrote, interpolated in time.
+    # Run 18Z, so 10Z is step 16: between steps 15 and 18.
+    expect = (101000 + 30 * 16) / 100
+    assert fld.qnh[0, 0, 0] == pytest.approx(expect, abs=0.05)
+    # Terrain recovered from the pressures.
+    assert fld.elev_ft[0, -1] == pytest.approx(500 * 3.28084, rel=0.01)
+    assert fld.elev_ft[0, 0] == pytest.approx(0, abs=5)
