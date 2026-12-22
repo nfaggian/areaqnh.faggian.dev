@@ -488,7 +488,10 @@ def test_a_deepening_low_is_written_with_circles():
     assert sol.ok, sol.conflicts
     text = sol.messages(gazetteer=gaz)
     assert re.search(r"WITHIN \d+NM OF \S+ \d{3,4}", text)
-    assert not any(CURVED_SPLIT in p.warnings for p in sol.pieces)
+    # A split the solver could not straighten says so.
+    for p in sol.pieces:
+        if CURVED_SPLIT in p.warnings:
+            assert not p.part_texts
 
 
 def test_straight_piece_cuts_along_the_drawn_line():

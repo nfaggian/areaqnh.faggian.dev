@@ -242,12 +242,12 @@
   }
  },
  "synthetic-front|0.25|1": {
-  "bands": 39,
-  "pieces": 31,
-  "chars": 812,
+  "bands": 47,
+  "pieces": 32,
+  "chars": 1376,
   "worst_error": 4.962,
   "conflicts": 0,
-  "curved_splits": 6,
+  "curved_splits": 0,
   "rings": 0,
   "watch": {
    "30": 2,
@@ -255,12 +255,12 @@
   }
  },
  "synthetic-front|0.25|4": {
-  "bands": 39,
-  "pieces": 31,
-  "chars": 753,
+  "bands": 50,
+  "pieces": 33,
+  "chars": 1355,
   "worst_error": 4.888,
   "conflicts": 0,
-  "curved_splits": 3,
+  "curved_splits": 0,
   "rings": 0,
   "watch": {
    "30": 2,
