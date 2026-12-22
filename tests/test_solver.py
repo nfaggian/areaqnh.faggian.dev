@@ -293,7 +293,8 @@ def test_neighbour_rule_is_rechecked_on_the_final_geometry(monkeypatch):
     monkeypatch.setattr(solver, "_neighbour_breaks", spy)
     fld = synthetic.field("front")
     sol = solve(fld, synthetic.areas(), WINDOW)
-    assert found[0] > 0 and found[-1] == 0
+    # The first redraw finds clashes; a later one (after feeding them back) has none.
+    assert found[0] > 0 and 0 in found[1:]
     assert sol.ok, sol.conflicts
     assert verify(sol.to_geojson(), []).neighbour_violations == []
 
@@ -356,3 +357,35 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     for p in sol.pieces:
         for b in p.bands:
             assert b.band.lower <= b.value <= b.band.upper
+
+
+def test_neighbour_retry_relaxes_steps_it_no_longer_needs(monkeypatch):
+    from areaqnh import constraints, solver
+
+    # Force two clashes at the start, so the retry tightens some areas, then
+    # let reconciliation succeed. With nothing really clashing, relaxing must
+    # take every area back to its loosest banding.
+    real = constraints.assign
+    calls = {"n": 0}
+
+    def flaky(bounds, preferred, edges, max_diff, order=None):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise constraints.InfeasibleError(max(bounds), "forced clash")
+        return real(bounds, preferred, edges, max_diff, order)
+
+    seen = []
+    real_band = solver._band_area
+
+    def spy(grid, start, end, tol, max_diff, bin_width, tighten=0):
+        seen.append(tighten)
+        return real_band(grid, start, end, tol, max_diff, bin_width, tighten)
+
+    fld = synthetic.field("front")
+    base = solve(fld, synthetic.areas(), WINDOW)
+    monkeypatch.setattr(constraints, "assign", flaky)
+    monkeypatch.setattr(solver, "_band_area", spy)
+    sol = solve(fld, synthetic.areas(), WINDOW)
+    assert any(t > 0 for t in seen)  # the retry did tighten
+    assert sol.ok, sol.conflicts
+    assert sum(len(p.bands) for p in sol.pieces) == sum(len(p.bands) for p in base.pieces)
