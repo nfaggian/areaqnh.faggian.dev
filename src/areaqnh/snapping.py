@@ -224,10 +224,18 @@ def snap_piece(
     return out
 
 
-def _contains(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """``shapely.contains_xy(geom, x, y)``, testing only points inside its bounds."""
+def _contains(
+    geom: BaseGeometry, x: np.ndarray, y: np.ndarray, among: np.ndarray | None = None
+) -> np.ndarray:
+    """``shapely.contains_xy(geom, x, y)``, testing only points inside its bounds.
+
+    With ``among``, only those points are tested and the rest come back
+    False: the caller must know they are not in ``geom``.
+    """
     minx, miny, maxx, maxy = geom.bounds
     box = (x >= minx) & (x <= maxx) & (y >= miny) & (y <= maxy)
+    if among is not None:
+        box &= among
     out = np.zeros(x.shape, dtype=bool)
     if box.any():
         out[box] = shapely.contains_xy(geom, x[box], y[box])
@@ -788,6 +796,10 @@ def straight_piece(
     # each face's overlaps and cell mask are worked out once.
     if cache is not None:
         cache = cache.setdefault(("faces", tuple(None if p.is_empty else id(p) for p in contour_polys)), {})
+    # Faces don't overlap, so a point strictly inside one face is in no
+    # other: a new face's cell mask only needs the points no face has yet.
+    claimed = np.zeros(cells_x.shape, dtype=bool)
+    masks = []
     for face in faces:
         key = face.wkb if cache is not None else None
         hit = cache.get(key) if cache is not None else None
@@ -798,10 +810,12 @@ def straight_piece(
                 0.0 if pb is None or _apart(fb, pb) else face.intersection(poly).area
                 for poly, pb in zip(contour_polys, poly_bounds)
             ]
-            hit = (overlap, _contains(face, cells_x, cells_y))
+            hit = (overlap, _contains(face, cells_x, cells_y, ~claimed))
             if cache is not None:
                 cache[key] = hit
         overlap, inside = hit
+        claimed |= inside
+        masks.append(inside)
         order = _face_order(face, overlap, contour_polys)
         if fitted:
             # A fitted circle says which band lies inside it.
@@ -836,9 +850,18 @@ def straight_piece(
         mine = [f for f, fv in zip(faces, face_val) if fv == j]
         regions.append(shapely.unary_union(mine) if mine else Polygon())
 
+    # Each cell goes to the first band whose region, grown by 1e-9, holds it.
+    # A cell strictly inside one of a band's faces is inside that grown
+    # region without a test; only the other cells still free are tested.
+    cell_face_val = np.full(cells_x.size, -1)
+    for mask, fv in zip(masks, face_val):
+        cell_face_val[mask] = fv
     band_of = np.full(cells_x.size, -1)
     for j, region in enumerate(regions):
-        band_of[(band_of < 0) & _contains(region.buffer(1e-9), cells_x, cells_y)] = j
+        free = band_of < 0
+        mine = free & (cell_face_val == j)
+        band_of[mine] = j
+        band_of[_contains(region.buffer(1e-9), cells_x, cells_y, free & ~mine)] = j
     if (band_of < 0).any():
         return None
 
