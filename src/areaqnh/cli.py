@@ -1,4 +1,4 @@
-"""Command line: ``areaqnh solve | verify | demo``."""
+"""Command line: ``areaqnh solve | verify | demo | example``."""
 
 from __future__ import annotations
 
@@ -95,6 +95,66 @@ def cmd_demo(args) -> int:
         print("verification:", json.dumps(report.to_dict()["overall"]))
         for c in sol.conflicts:
             print(f"WARNING: {c}")
+        print()
+    return 0
+
+
+def example_report(name: str, margin: float = 0.0, gaz=None) -> str:
+    """Solve a named example window by window and describe how it went."""
+    from . import examples
+    from .zones import load_points, load_zones
+
+    ex = examples.EXAMPLES[name]
+    fld = examples.field(name)
+    obs = examples.check_observations(name)
+    areas = load_zones()
+    gaz = load_points() if gaz is None else gaz
+    out = [f"== {ex.name}: {ex.title} ({ex.when}) ==",
+           f"Issued from the ECMWF {ex.forecast_run}Z run; checked against the {ex.check_run}Z run "
+           "at aerodromes below 1,000 ft.",
+           f"Lowest forecast QNH: {fld.qnh.min():.1f} hPa."]
+    for start in ex.window_starts:
+        sol = solve(fld, areas, start, tol=5 - margin, points=gaz)
+        end = start + np.timedelta64(3, "h")
+        geo = sol.to_geojson()
+        report = verify(geo, [o for o in obs if start <= o.time <= end]).to_dict()
+        full = f"{str(start)[11:13]}/{str(end)[11:13]}"
+        out.append("")
+        out.append(f"-- window {str(start)[:16]}Z --")
+        out.append(sol.messages(gazetteer=gaz))
+        split = sorted({p.area_id for p in sol.pieces if p.bands and p.period != full})
+        out.append("time splits: " + (", ".join(split) or "none"))
+        for aid in ex.areas:
+            for p in (p for p in sol.pieces if p.area_id == aid):
+                vals = "/".join(str(b.value) for b in p.bands) or "NIL"
+                out.append(f"  area {aid} {p.period}: {vals} (worst {p.max_error:.2f} hPa against the forecast)")
+        worst = max((p.max_error for p in sol.pieces if p.bands), default=0.0)
+        o = report["overall"]
+        out.append(f"worst error against the forecast: {worst:.2f} hPa")
+        out.append(
+            f"against the later run: {o['hit_rate'] * 100:.1f}% within ±5 hPa "
+            f"({o['n']} aerodrome-hours), worst {o['worst_hpa']:+.1f} hPa"
+        )
+        for aid, s in report["by_area"].items():
+            if s["hit_rate"] < 1:
+                out.append(f"  area {aid}: {s['hit_rate'] * 100:.1f}% within, worst {s['worst_hpa']:+.1f} hPa")
+        for c in sol.conflicts:
+            out.append(f"conflict: {c}")
+    return "\n".join(out)
+
+
+def cmd_example(args) -> int:
+    from . import examples
+    from .zones import load_points
+
+    gaz = load_points()
+    for name in args.names or examples.NAMES:
+        if name not in examples.EXAMPLES:
+            print(f"unknown example {name!r}; pick from {', '.join(examples.NAMES)}", file=sys.stderr)
+            return 1
+        print(example_report(name, args.margin, gaz))
+        if args.save_field:
+            examples.field(name).save(Path(args.save_field) / f"{name}.npz")
         print()
     return 0
 
@@ -201,6 +261,12 @@ def main(argv=None) -> int:
     d.add_argument("--margin", type=float, default=0.0, help="as for solve")
     d.add_argument("scenarios", nargs="*", help=f"any of {', '.join(synthetic.SCENARIOS)} (default: all)")
     d.set_defaults(func=cmd_demo)
+
+    e = sub.add_parser("example", help="run the real past-event examples (cyclones, east coast low, troughs)")
+    e.add_argument("names", nargs="*", help="example names (default: all); see areaqnh.examples")
+    e.add_argument("--margin", type=float, default=0.0, help="as for solve")
+    e.add_argument("--save-field", metavar="DIR", help="also write each forecast as an .npz for 'solve --field'")
+    e.set_defaults(func=cmd_example)
 
     w = sub.add_parser("serve", help="run the local web page")
     w.add_argument("--host", default="127.0.0.1")
