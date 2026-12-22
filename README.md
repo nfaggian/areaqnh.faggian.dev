@@ -32,9 +32,12 @@ Rules come from the BoM note
    first.
 4. **Neighbours:** touching bands across areas become difference
    constraints `|a - b| <= 5`; interval propagation finds a joint
-   assignment or reports the conflict instead of issuing a bad forecast.
+   assignment. When none exists, the area at the clash is re-banded 1 hPa
+   more strictly (narrower bands accept more values) and it tries again,
+   up to 4 hPa stricter; only then is the conflict reported instead of
+   issuing a bad forecast.
 5. **Messages:** band boundaries are contours, simplified and written as
-   coordinates (`2730S13115E`) or snapped to names from a gazetteer CSV.
+   coordinates (`2730S13115E`) or named after a nearby aerodrome or navaid.
 
 ## Quick start
 
@@ -47,18 +50,46 @@ areaqnh demo                    # synthetic scenarios -> examples/output/
 
 ## Web page
 
-`areaqnh serve` runs a local page styled like faggian.dev/blog. Pick a
-synthetic scenario, the live forecast, or your own files, and it shows:
+`areaqnh serve` (or `make serve`) runs a local page at
+http://127.0.0.1:8000, styled like faggian.dev/blog: a full-screen map of
+Australia with floating panels.
 
-- the bands on a map, shaded by value (lighter is lower QNH), with forecast
-  isobars and stations marked within or outside ±5 hPa
-- the BoM-style message, ready to copy
-- every piece with its worst error against the forecast
-- verification against observations: hit rate, bias, MAE, worst error,
-  by area, and each miss
+- **Top bar:** data source. It opens on the ECMWF live forecast; if that
+  can't be reached it falls back to the front example. Three made-up
+  examples and your own files are one click away.
+- **Map:** the issued values shaded by QNH (lighter is lower), forecast
+  isobars every 2 hPa for the hour shown, zone outlines, stations within
+  or outside ±5 hPa, and optional aerodromes and navaids. Hover for
+  details; click a zone for its values.
+- **Timeline:** the current 3-hour window and the next ones, hour by hour,
+  with a play button.
+- **Left panel:** margin, amendment and layer switches.
+- **Right panel:** the BoM-style message, every zone's values and worst
+  error, and verification against observations.
 
 The server listens on 127.0.0.1 only. Map tiles come from CARTO and
-OpenStreetMap, so the base map needs internet; everything else is local.
+OpenStreetMap, so the base map needs internet.
+
+## Zones and named points
+
+**Zones:** the 31 Area QNH zones (20–88) in
+`src/areaqnh/data/area_qnh_zones.geojson`, traced by eye from the map in
+the BoM's Area QNH guide by `tools/trace_area_qnh_zones.py`. 71 towns on
+that map georeference it (median fit error 6 km, worst 21 km), and
+neighbouring zones share corners so they tile with no gaps. They are
+approximate, with errors of tens of km; the official boundaries are in
+Airservices Australia's Planning Chart Australia, which isn't published
+as open data.
+
+**Named points:** BoM messages draw split lines through "coordinates or
+PCA locations". `src/areaqnh/data/au_points.csv` holds 1,998 Australian
+aerodromes (ICAO codes such as YSMI) and navaids from
+[OurAirports](https://ourairports.com/data/) (public domain), built by
+`tools/build_points.py`. Split-line corners within 25 km of one are named
+after it; the rest are written as coordinates. Airservices' own geographic
+location codes and waypoints (such as MARR or MIKIS in the BoM examples)
+come from the AIP, which is copyright Airservices with no open licence,
+so they aren't included.
 
 ## Live data
 
@@ -121,43 +152,19 @@ areaqnh verify --solution solution.geojson --obs obs.csv
 - `obs.csv`: `time,lon,lat,elev_ft,qnh` and optional `station`.
 - `--margin` holds back part of the ±5 hPa budget for forecast error.
 
-## Synthetic examples
+## Examples
 
-Areas S1-S4 and the pressure fields are made up (no real PCA geometry is
-in the repo). Window 01/04 UTC:
+`areaqnh demo` runs three made-up pressure fields over the real zones:
+a cold front with a high and a heat low (`front`), an east coast low
+deepening more than 10 hPa in 3 hours (`deepening-low`, which splits Area
+24 in time), and a slack pattern (`calm`). The front example also shows
+the neighbour rule at work: Area 63 can only take 1015 on its own, which
+clashes with Areas 60 and 61, so the solver re-bands 63 more finely until
+every touching pair is within 5 hPa.
 
-```
-== front ==
-AREA QNH 01/04
-AREA S1: NW OF 3356S141E/31S14530E 1019, BETWEEN 3356S141E/31S14530E AND 3503S14214E/3215S14633E 1014, REST 1010
-AREA S2: W OF 3217S14633E/3134S14748E/3150S14830E/3455S14837E 1010, REST 1014
-AREA S3: NW OF 3703S141E/3518S14342E 1012, REST 1007
-AREA S4: 1012
-
-== deepening-low ==   (S4 falls >10 hPa in 3 h, so its window splits)
-AREA QNH 01/02
-AREA S4: S OF 38S14905E/37S14905E/37S15050E/38S15050E 1007, REST 1011
-
-AREA QNH 01/04
-AREA S1: 1013
-AREA S2: 1014
-AREA S3: 1013
-
-AREA QNH 02/04
-AREA S4: WITHIN 3750S14954E/... 999, BETWEEN ... 1000, ..., REST 1010
-```
-
-Verification against synthetic stations (truth = forecast + a smooth
-forecast-error field + noise, 136 hourly obs):
-
-| Scenario | Hit rate (±5) | MAE | Worst | With `--margin 1` |
-| --- | --- | --- | --- | --- |
-| calm | 100% | 1.0 | -3.6 | 100% |
-| front | 100% | 1.5 | +4.8 | 100% |
-| deepening low | 96.3% | 1.6 | -5.8 | 100% |
-
-The solver is exact against the *forecast*; misses come from forecast
-error, which is what the margin is for.
+Verification uses made-up stations: the forecast plus a smooth forecast
+error and noise. The solver is exact against the *forecast*; misses come
+from forecast error, which is what `--margin` is for.
 
 ## Limitations and next steps
 
@@ -165,7 +172,7 @@ error, which is what the margin is for.
   examples but isn't the only legal split.
 - A band boundary with several separate contour pieces is described by the
   longest one (flagged as a note).
-- Needs real PCA area polygons and a PCA gazetteer. Live runs use the
-  synthetic areas S1–S4 unless you load your own.
+- Zone boundaries are traced, not official, and Airservices' own location
+  codes and waypoints aren't included (see above).
 - The live feeds couldn't be reached from the environment this was built
   in, so they are tested against sample files, not live downloads.

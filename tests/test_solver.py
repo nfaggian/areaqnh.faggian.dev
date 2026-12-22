@@ -66,7 +66,7 @@ def test_front_subdivides_but_keeps_full_window():
 
 def test_deepening_low_splits_the_window():
     sol = solve(synthetic.field("deepening-low"), synthetic.areas(), WINDOW)
-    s4 = [p for p in sol.pieces if p.area_id == "S4"]
+    s4 = [p for p in sol.pieces if p.area_id == "24"]
     assert len(s4) > 1
     assert s4[0].start == WINDOW and s4[-1].end == WINDOW + np.timedelta64(3, "h")
 

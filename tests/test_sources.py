@@ -122,7 +122,7 @@ def test_fetch_open_meteo_field_assembles_grid(tmp_path):
 
 def test_bbox_is_clipped_to_australia():
     west, south, east, north = sources.bbox_of(areas())
-    assert 110 <= west < east <= 155 and -45 <= south < north <= -9
+    assert 110 <= west < east <= 161 and -45 <= south < north <= -9
     from shapely.geometry import box
     from areaqnh.solver import Area
 
@@ -222,3 +222,20 @@ def test_fetch_ecmwf_field_interpolates_hourly(tmp_path):
     # Terrain recovered from the pressures.
     assert fld.elev_ft[0, -1] == pytest.approx(500 * 3.28084, rel=0.01)
     assert fld.elev_ft[0, 0] == pytest.approx(0, abs=5)
+
+
+def test_fetch_ecmwf_stops_when_the_server_is_unreachable(tmp_path):
+    class Down:
+        calls = 0
+
+        def retrieve(self, **kw):
+            Down.calls += 1
+            raise ConnectionError("proxy refused")
+
+    with pytest.raises(RuntimeError, match="could not reach ECMWF"):
+        sources.fetch_ecmwf_field(
+            (140.0, -40.0, 142.0, -38.0), np.datetime64("2026-12-22T10:00"),
+            np.datetime64("2026-12-22T13:00"), cache_dir=tmp_path, client=Down(),
+            now=np.datetime64("2026-12-22T09:40"),
+        )
+    assert Down.calls == 1

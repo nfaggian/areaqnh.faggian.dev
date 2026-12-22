@@ -1,43 +1,45 @@
-"""Synthetic areas, pressure fields and observations for demos and tests.
+"""Synthetic pressure fields and observations for demos and tests.
 
-None of this is real PCA geometry or real weather. The four areas S1-S4
-are made-up polygons over south-east Australia.
+The pressure fields are made up. The areas are the approximate Area QNH
+zones traced from the BoM guide (see :mod:`areaqnh.zones`).
 """
 
 from __future__ import annotations
 
 import numpy as np
-from shapely.geometry import Polygon
+import shapely
 
 from .solver import Area, Field
+from .zones import DOMAIN, load_zones
 
 DAY = np.datetime64("2026-12-22T00:00", "m")
 SCENARIOS = ("calm", "front", "deepening-low")
 
 
-def grid(step: float = 0.1):
-    lon = np.round(np.arange(140.0, 152.0 + step / 2, step), 6)
-    lat = np.round(np.arange(-40.0, -30.0 + step / 2, step), 6)
+def grid(step: float = 0.25):
+    west, south, east, north = DOMAIN
+    lon = np.round(np.arange(west, east + step / 2, step), 6)
+    lat = np.round(np.arange(south, north + step / 2, step), 6)
     return lon, lat
 
 
 def areas() -> list[Area]:
-    """Four irregular synthetic areas sharing boundaries."""
-    shared_ns = [(146.3, -31.0), (146.8, -33.5), (146.4, -35.2), (146.9, -38.0)]
-    shared_ew_w = [(141.0, -34.8), (143.5, -35.3), (146.4, -35.2)]
-    shared_ew_e = [(146.4, -35.2), (148.8, -34.9), (151.0, -35.5)]
-    s1 = Polygon([(141.0, -31.0), *shared_ns[:3], *reversed(shared_ew_w)])
-    s2 = Polygon([*shared_ns[:3], *shared_ew_e[1:], (151.0, -31.0)])
-    s3 = Polygon([*shared_ew_w, shared_ns[3], (141.0, -38.0)])
-    s4 = Polygon([*shared_ew_e, (151.0, -38.0), shared_ns[3]])
-    return [Area("S1", s1), Area("S2", s2), Area("S3", s3), Area("S4", s4)]
+    """The 31 approximate Area QNH zones."""
+    return load_zones()
 
 
 def terrain(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
-    """A north-south range near 148.5E with peaks above 1,000 ft."""
+    """Made-up terrain (ft): an eastern range, central ranges and a western plateau."""
     xx, yy = np.meshgrid(lon, lat)
-    ridge = np.exp(-(((xx - 148.6 - 0.15 * np.sin(yy * 1.3)) / 0.5) ** 2))
-    return 3500.0 * ridge * (0.6 + 0.4 * np.cos(yy * 2.1)) + 150.0
+    east = 3500.0 * np.exp(-(((xx - 149.0 + 0.12 * (yy + 30)) / 1.0) ** 2)) * (yy < -16)
+    central = 2200.0 * np.exp(-(((xx - 133.0) / 3.0) ** 2 + ((yy + 23.5) / 1.2) ** 2))
+    west = 1400.0 * np.exp(-(((xx - 120.0) / 4.0) ** 2 + ((yy + 25.0) / 4.0) ** 2))
+    return 150.0 + east + central + west
+
+
+def _blob(xx, yy, x0, y0, sx, sy=None):
+    sy = sx if sy is None else sy
+    return np.exp(-(((xx - x0) / sx) ** 2 + ((yy - y0) / sy) ** 2) / 2)
 
 
 def field(scenario: str = "front", step_minutes: int = 30, day=DAY) -> Field:
@@ -48,17 +50,29 @@ def field(scenario: str = "front", step_minutes: int = 30, day=DAY) -> Field:
     t = hours[:, None, None]
 
     if scenario == "calm":
-        q = 1016.0 + 0.35 * (xx - 146) - 0.3 * (yy + 35) + 0.4 * np.sin(t / 3)
+        q = 1014.0 + 0.15 * (xx - 135) - 0.12 * (yy + 27) + 0.4 * np.sin(t / 3) + 0 * t
     elif scenario == "front":
-        # A trough line tilted NW-SE moving east, pressure rising behind it.
-        d = (xx - 144.5 - 0.4 * t) * 0.8 - (yy + 35) * 0.6
-        q = 1008.0 + 1.9 * np.abs(d) + 1.2 * (yy + 35) - 0.3 * t
+        # A high over the Bight, a heat low over the Pilbara and a cold front
+        # (trough line tilted NW-SE) crossing the south-east, moving east.
+        d = (xx - 141.0 - 0.6 * t) * 0.8 - (yy + 34.0) * 0.6
+        q = (
+            1010.0
+            + 14.0 * _blob(xx, yy, 124.0, -38.0, 7.0, 5.0)
+            - 7.0 * _blob(xx, yy, 120.0, -22.0, 5.0)
+            - 9.0 * np.exp(-(d**2) / (2 * 2.2**2)) * (yy < -26)
+            + 1.5 * np.tanh(d / 3.0)
+            - 0.3 * t
+        )
     elif scenario == "deepening-low":
-        # A low off the south-east coast deepening fast (explosive
-        # cyclogenesis), so some points fall more than 10 hPa in 3 hours.
-        r2 = (xx - 150.0) ** 2 + (yy + 37.5) ** 2
+        # An east coast low off New South Wales deepening fast, so some
+        # points fall more than 10 hPa in 3 hours.
         depth = 3.0 + 4.5 * t
-        q = 1014.0 - depth * np.exp(-r2 / (2 * 1.1**2)) + 0.25 * (xx - 146)
+        q = (
+            1016.0
+            + 0.1 * (xx - 135)
+            - depth * _blob(xx, yy, 155.0, -31.8, 1.1)
+            + 0 * t
+        )
     else:
         raise ValueError(f"unknown scenario {scenario!r}; pick one of {SCENARIOS}")
     return Field(lon, lat, times, q, terrain(lon, lat))
@@ -66,7 +80,7 @@ def field(scenario: str = "front", step_minutes: int = 30, day=DAY) -> Field:
 
 def observations(
     fld: Field,
-    n_stations: int = 60,
+    n_stations: int = 80,
     forecast_error_sd: float = 1.5,
     noise_sd: float = 0.5,
     seed: int = 0,
@@ -83,7 +97,8 @@ def observations(
     xx, yy = np.meshgrid(fld.lon, fld.lat)
     phase = rng.uniform(0, 2 * np.pi, 2)
     smooth = forecast_error_sd * np.sin(xx / 2.0 + phase[0]) * np.cos(yy / 2.0 + phase[1])
-    low = np.argwhere(fld.elev_ft < 1000)
+    inside = shapely.contains_xy(shapely.unary_union([a.polygon for a in areas()]), xx, yy)
+    low = np.argwhere((fld.elev_ft < 1000) & inside)
     picks = low[rng.choice(len(low), size=n_stations, replace=False)]
     hourly = [i for i, t in enumerate(fld.times) if int((t - t.astype("datetime64[h]")).astype(int)) == 0]
     obs = []

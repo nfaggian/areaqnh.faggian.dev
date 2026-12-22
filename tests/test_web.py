@@ -84,12 +84,12 @@ def test_live_request_with_fake_feeds(tmp_path, monkeypatch):
 
     out = web.run({"source": "live", "refresh_obs": True}, fetch_field=fake_field, fetch_obs=fake_obs)
     assert out["source"] == "live"
-    assert "ECMWF" in out["attribution"][0]
-    assert "Bureau of Meteorology" in out["attribution"][1]
+    assert any("ECMWF" in a for a in out["attribution"])
+    assert any("FTP" in a and "Bureau of Meteorology" in a for a in out["attribution"])
     assert "Added 1" in out["obs_note"]
     assert out["verification"]["overall"]["n"] == 1
     west, south, east, north = calls["bbox"]
-    assert 110 <= west and east <= 155 and -45 <= south and north <= -9
+    assert 110 <= west and east <= 161 and -45 <= south and north <= -9
 
 
 def test_live_reports_fetch_failure(monkeypatch, tmp_path):
@@ -98,7 +98,7 @@ def test_live_reports_fetch_failure(monkeypatch, tmp_path):
     def broken(*a, **k):
         raise OSError("network down")
 
-    with pytest.raises(web.BadRequest, match="ECMWF"):
+    with pytest.raises(web.BadRequest, match="Live forecast unavailable"):
         web.run({"source": "live"}, fetch_field=broken)
 
 
@@ -114,7 +114,7 @@ def server():
 
 def test_http_serves_page_and_api(server):
     html = urllib.request.urlopen(server + "/").read().decode()
-    assert "Area QNH solver" in html
+    assert "Area QNH" in html and "id=\"map\"" in html
     css = urllib.request.urlopen(server + "/app.css").read().decode()
     assert "--accent" in css
     font = urllib.request.urlopen(server + "/geist-latin.woff2")
