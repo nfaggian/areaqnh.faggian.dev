@@ -466,7 +466,9 @@ def parse_bom_observations(xml_bytes: bytes) -> list[Observation]:
     """Stations' latest QNH from a BoM ``IDx60920.xml`` observations file.
 
     Uses ``qnh_pres`` only (the actual QNH); stations that don't report it
-    are skipped. Station height (``stn-height``, metres) becomes ``elev_ft``.
+    are skipped. Station height (``stn-height``, metres) becomes ``elev_ft``;
+    a station with no height gets ``nan``, which verification does not score
+    (it cannot tell whether the station is low-level).
     """
     root = ET.fromstring(xml_bytes)
     out = []
@@ -493,7 +495,7 @@ def parse_bom_observations(xml_bytes: bytes) -> list[Observation]:
                     when,
                     lon,
                     lat,
-                    (height or 0.0) * FT_PER_M,
+                    float("nan") if height is None else height * FT_PER_M,
                     qnh,
                     f"{wmo} {name}".strip(),
                 )
@@ -540,7 +542,14 @@ def append_observations(path: str | Path, obs: list[Observation]) -> int:
             w.writerow(OBS_COLUMNS)
         for o in new:
             w.writerow(
-                [o.station, str(o.time) + "Z", o.lon, o.lat, round(o.elev_ft), round(o.qnh, 1)]
+                [
+                    o.station,
+                    str(o.time) + "Z",
+                    o.lon,
+                    o.lat,
+                    "nan" if math.isnan(o.elev_ft) else round(o.elev_ft),
+                    round(o.qnh, 1),
+                ]
             )
     return len(new)
 

@@ -34,3 +34,16 @@ def test_hits_misses_and_neighbours():
     assert r["unmatched_low_level_obs"] == 2
     assert r["misses"][0]["station"] == "B"
     assert len(r["neighbour_violations"]) == 1
+
+
+def test_station_with_no_height_is_counted_not_scored():
+    sol = {"type": "FeatureCollection", "features": [_feature("1", 1015, box(0, 0, 1, 1))]}
+    t = np.datetime64("2026-12-22T02:00")
+    obs = [
+        Observation(t, 0.5, 0.5, 100, 1013.0, "A"),
+        Observation(t, 0.5, 0.5, float("nan"), 1030.0, "NOHEIGHT"),  # would be a miss
+    ]
+    r = verify(sol, obs).to_dict()
+    assert r["overall"]["n"] == 1
+    assert r["no_height_obs"] == 1
+    assert r["misses"] == []

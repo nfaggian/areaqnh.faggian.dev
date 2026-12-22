@@ -264,7 +264,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         missed = {(m["station"], m["time"]) for m in report.misses}
         covered = shapely.unary_union([shape(f["geometry"]) for f in geo["features"]]).buffer(1e-6)
         for o in in_window:
-            if o.elev_ft >= 1000 or not covered.covers(shapely.Point(o.lon, o.lat)):
+            if not o.elev_ft < 1000 or not covered.covers(shapely.Point(o.lon, o.lat)):
                 continue
             obs_points.append(
                 {

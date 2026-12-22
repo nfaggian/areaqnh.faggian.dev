@@ -213,6 +213,20 @@ def test_hot_weather_no_longer_biases_qnh_high():
     assert abs(qnh_err) < 0.05
 
 
+def test_station_without_height_is_not_called_sea_level(tmp_path):
+    xml = BOM_XML.replace(b'stn-height="113.40"', b"")
+    obs = sources.parse_bom_observations(xml)
+    assert len(obs) == 1 and np.isnan(obs[0].elev_ft)
+    # The CSV keeps "unknown" through a round trip.
+    from areaqnh.verify import load_observations
+
+    path = tmp_path / "obs.csv"
+    assert sources.append_observations(path, obs) == 1
+    back = load_observations(path)
+    assert len(back) == 1 and np.isnan(back[0].elev_ft)
+    assert back[0].qnh == 1012.6
+
+
 def test_run_selection_uses_runs_before_the_window():
     runs = sources.ecmwf_run_and_steps(
         np.datetime64("2026-12-22T10:00"), np.datetime64("2026-12-22T13:00"),
