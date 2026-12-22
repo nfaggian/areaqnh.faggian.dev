@@ -27,6 +27,7 @@ from shapely.geometry import mapping, shape
 from . import examples, sources, synthetic, zones
 from .geometry import Gazetteer, Location
 from .labels import add_label_points
+from .scoring import SplitWeights
 from .solver import Area, Field, solve
 from .verify import Observation, verify
 
@@ -334,7 +335,12 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     else:
         gaz = None
 
-    sol = solve(fld, areas, window, tol=5 - margin, points=gaz)
+    try:
+        weights = SplitWeights.parse(req.get("split_weights"))
+    except (TypeError, ValueError) as exc:
+        raise BadRequest(f"split_weights: {exc}") from exc
+
+    sol = solve(fld, areas, window, tol=5 - margin, points=gaz, weights=weights)
     geo = add_label_points(sol.to_geojson())
     end = window + np.timedelta64(3, "h")
     in_window = [o for o in obs if window <= o.time <= end]
