@@ -472,12 +472,27 @@ def _finalise(
     """
     if not piece.bands:
         return piece
-    area = grid.area
     values = sorted({int(b.value) for b in piece.bands})
     hi, lo = grid.hi_lo(piece.start, piece.end)
     mid = (hi + lo) / 2
-    if SplitWeights.parse(weights).part > 0:
-        mid = _tidy_regions(grid, mid, values, hi, lo, tol, max_diff)
+    if SplitWeights.parse(weights).part > 0 and len(values) > 1:
+        # Fold stray pieces, including pieces at the area's edge, unless the
+        # message could then not describe every part of a band.
+        from .message import plan
+
+        for edges in (True, False):
+            tidy = _tidy_regions(grid, mid, values, hi, lo, tol, max_diff, edges=edges)
+            if np.array_equal(tidy, mid):
+                break
+            drawn = _draw_final(grid, piece, values, tidy, hi, lo, tol, max_diff, points, weights)
+            if not plan(drawn)[1]:
+                return drawn
+    return _draw_final(grid, piece, values, mid, hi, lo, tol, max_diff, points, weights)
+
+
+def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_diff, points, weights):
+    """Bands, lines and snapped labels for ``values`` drawn on the field ``mid``."""
+    area = grid.area
     thresholds = [(a + b) / 2 for a, b in zip(values[:-1], values[1:])]
     polys = band_polygons(grid.x, grid.y, mid, thresholds, area.polygon)
     cell_hi, cell_lo = hi[grid.cells], lo[grid.cells]
@@ -528,7 +543,7 @@ def _components(lab: np.ndarray) -> np.ndarray:
         comp = new
 
 
-def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: int = 4):
+def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: int = 4, edges: bool = True):
     """``mid`` with stray pieces of a value folded into the value around them.
 
     Drawing each value where it is the best one can leave small separate
@@ -536,7 +551,8 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
     other than its largest is given the value of the band it borders most
     inside the area, when that value is still within the
     tolerance at every low-level sample point of the piece and within
-    ``max_diff`` of every other value the piece touches. The forecast stays
+    ``max_diff`` of every other value the piece touches. With ``edges``
+    False, only pieces wholly inside the area are folded. The forecast stays
     valid; the regions become simpler. The returned field is ``mid`` with
     those points set to their new value, so contours of it give the new
     boundaries.
@@ -569,6 +585,11 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
             ring[:, 1:] |= sel[:, :-1]
             ring[:, :-1] |= sel[:, 1:]
             ring &= ~sel
+            if not edges and (
+                (lab[ring] < 0).any()
+                or sel[0, :].any() or sel[-1, :].any() or sel[:, 0].any() or sel[:, -1].any()
+            ):
+                continue
             nbs, counts = np.unique(lab[ring][lab[ring] >= 0], return_counts=True)
             if nbs.size == 0:
                 continue
@@ -876,6 +897,7 @@ def solve(
                 final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
                 break
             continue
+
 
         final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
         breaks = _neighbour_breaks(final, max_diff)

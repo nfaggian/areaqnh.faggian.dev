@@ -210,3 +210,4 @@ def test_web_and_cli_take_weights(tmp_path):
     with pytest.raises(SystemExit):
         cli.main(["solve", "--field", str(path), "--window", "2026-12-22T01:00Z", "--weights", "nope=1"])
     assert cli.main(["solve", "--field", str(path), "--window", "2026-12-22T01:00Z", "--weights", "mae=2"]) == 0
+

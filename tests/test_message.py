@@ -103,9 +103,9 @@ def test_unwritten_part_is_checked_against_the_rest_value():
 
 def test_front_message_covers_both_parts_of_a_split_band():
     # With the traced zones, the front leaves area 22's 1007 band in two
-    # parts either side of the trough.
+    # parts either side of the trough (with stray pieces left unfolded).
     areas = synthetic.areas()
-    sol = solve(synthetic.field("front"), areas, START)
+    sol = solve(synthetic.field("front"), areas, START, weights="part=0")
     piece = next(p for p in sol.pieces if p.area_id == "22")
     split = [b for b in piece.bands if len(faces(b.polygon)) > 1]
     assert split, "expected a band in more than one part"
