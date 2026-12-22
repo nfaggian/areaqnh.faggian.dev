@@ -158,11 +158,13 @@ only decides which of them to issue; lower is better:
 Complexity is counted in bands and error in hPa. Each period keeps the
 fewest bands unless `max_extra_bands` is raised, in which case an extra
 band is taken when it cuts the area's mean error by more than its cost.
-Each split line is re-drawn through named points (aerodromes, navaids)
-with up to five, four or three corners, at snap radii from 75 km down to
-none; every version that keeps the final values valid is scored and the
-lowest is used, so a named point beats a coordinate unless it costs more
-than about 0.25 hPa of the area's mean error.
+Each split line is re-drawn as a straight polyline through named points
+(aerodromes, navaids) with up to five, four or three corners, at snap
+radii from 75 km down to none; every version that keeps the final values
+valid is scored and the lowest is used, so a named point beats a
+coordinate unless it costs more than about 0.25 hPa of the area's mean
+error. Then each corner still written as a coordinate is tried on a named
+point of its own. See "Straight splits" below.
 
 Weights are set with `--weights 'mae=2,unnamed=0.5'` on `areaqnh solve`
 and `areaqnh demo`, `split_weights` in a web request, or
@@ -301,9 +303,56 @@ leaves it under `REST`. The solver then checks the `REST` value at the
 low-level sample points of that region: within tolerance it adds a warning
 (the map and the text differ there), otherwise a conflict.
 
-Not checked: the lines are simplified to a few points and may be snapped
-to named locations, so the written line can sit some kilometres from the
-contour.
+## Straight splits
+
+Splits are always straight lines or polylines (BoM style,
+`N OF A/B/C 1007`), and circles or `WITHIN` polygons only where they are
+needed. The isobars from "Final boundaries" are only a guide: each piece
+of one becomes a polyline with a few corners, and the area is cut along
+those lines, an open line carried straight on past its end corners to the
+area's edge (`N OF A/B/C` divides the whole area). Each part of the cut
+area takes the final value that covers most of it on the isobar drawing,
+or the next one, so long as every low-level sample point in the part is
+within the tolerance of it. A drawing is used only when
+
+* every low-level sample point is within the tolerance of its value,
+* touching bands are within the neighbour limit,
+* every line separates one pair of consecutive values, and the message
+  describes every part of every band with every line drawn.
+
+So the map and the text show the same lines, and the accuracy check runs
+on them: nothing is left between the written line and the contour.
+
+The shapes are tried in order, each tier scored as in "Choosing among
+valid splits" and the first tier that holds used:
+
+1. polylines of up to 5 corners; a closed isobar is cut off by a straight
+   line (a support line of its region, in one of nine directions);
+2. the same with up to 8 corners;
+3. a closed isobar as a polygon of up to 5 corners (`WITHIN A/B/C`), as a
+   circle (`WITHIN 30NM OF YPPD`), or as circles fitted round a cyclone;
+4. polygons of up to 8 corners.
+
+**Fitted circles.** Closed isobars round one centre (a cyclone or a deep
+low) share the centre of the innermost one, moved onto a named point when
+one is near. A cyclone moves during the period, so the points at one
+distance from its centre span a wider range than its isobars suggest. A
+dynamic programme over the radii (whole nautical miles, or steps of 5)
+finds circles such that the ring between two circles has a whole-hPa value
+within the tolerance of all its low-level points, each within the
+neighbour limit of the next and of the value outside, as near the isobars
+as it can; up to three circles more than the isobars may be added. The
+values inside the circles are chosen again for this, nearest the ones they
+replace. A circle that crosses the area's edge keeps the value it
+replaces, which the neighbouring areas were reconciled with, and no circle
+crosses another split line.
+
+**When none holds.** The area is banded 1 hPa more strictly (narrower
+bands give the values room to spare, as in the neighbour retry) and drawn
+again, up to 4 hPa, keeping the stricter level only when it leaves fewer
+splits on the isobars and the neighbour rule still holds. A split still
+drawn along the isobars after that carries the warning "split lines kept
+as isobars".
 
 ## Verification
 
