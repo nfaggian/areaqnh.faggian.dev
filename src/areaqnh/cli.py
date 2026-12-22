@@ -12,6 +12,7 @@ import numpy as np
 
 from . import synthetic
 from .geometry import Gazetteer
+from .labels import add_label_points
 from .solver import Field, load_areas, solve
 from .verify import verify, verify_files
 
@@ -27,13 +28,17 @@ def _write_obs(path: Path, obs) -> None:
 def _areas_geojson(areas) -> dict:
     from shapely.geometry import mapping
 
-    return {
-        "type": "FeatureCollection",
-        "features": [
-            {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
-            for a in areas
-        ],
-    }
+    from .labels import add_label_points
+
+    return add_label_points(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
+                for a in areas
+            ],
+        }
+    )
 
 
 def cmd_solve(args) -> int:
@@ -49,7 +54,7 @@ def cmd_solve(args) -> int:
     sol = solve(fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin, points=gaz)
     print(sol.messages(gazetteer=gaz, amendment=args.amd))
     if args.geojson:
-        Path(args.geojson).write_text(json.dumps(sol.to_geojson()))
+        Path(args.geojson).write_text(json.dumps(add_label_points(sol.to_geojson())))
     for c in sol.conflicts:
         print(f"WARNING: {c}", file=sys.stderr)
     for p in sol.pieces:
@@ -79,7 +84,7 @@ def cmd_demo(args) -> int:
         sol = solve(fld, areas, window, tol=5 - args.margin, points=gaz)
         text = sol.messages(gazetteer=gaz)
         (out / f"{scenario}.txt").write_text(text + "\n")
-        geo = sol.to_geojson()
+        geo = add_label_points(sol.to_geojson())
         (out / f"{scenario}.geojson").write_text(json.dumps(geo))
         obs = synthetic.observations(fld, seed=1)
         _write_obs(out / f"{scenario}-obs.csv", obs)

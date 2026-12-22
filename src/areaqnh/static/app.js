@@ -57,6 +57,10 @@
   map.createPane('base'); map.getPane('base').style.zIndex = 250;
   map.createPane('baselines'); map.getPane('baselines').style.zIndex = 420; map.getPane('baselines').style.pointerEvents = 'none';
   map.createPane('error'); map.getPane('error').style.zIndex = 380; map.getPane('error').style.pointerEvents = 'none';
+  // Labels sit above the station markers but let the mouse through to the bands.
+  map.createPane('leaders'); map.getPane('leaders').style.zIndex = 630; map.getPane('leaders').style.pointerEvents = 'none';
+  map.createPane('labels'); map.getPane('labels').style.zIndex = 640; map.getPane('labels').style.pointerEvents = 'none';
+  const leaderRenderer = L.svg({ pane: 'leaders', padding: 0.3 });
   map.attributionControl.addAttribution('Coastline and borders: <a href="https://www.naturalearthdata.com">Natural Earth</a>');
   const layers = {
     bands: L.layerGroup(), labels: L.layerGroup(), isobars: L.layerGroup(),
@@ -81,7 +85,7 @@
     });
     applyLayers();
   }
-  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'error' && data) redraw(); }));
+  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'error' && data) redraw(); else if (data) layoutLabels(); }));
   setTiles();
 
   // Bundled base map (Natural Earth), drawn locally so it shows without tiles.
@@ -240,6 +244,159 @@
   }
 
   const DATA_LAYERS = ['bands', 'labels', 'isobars', 'zones', 'obs', 'points', 'error'];
+// ---- labels -----------------------------------------------------------------
+  // Every band piece gets its issued value inside it; the main piece of each
+  // band gets a leader line when the value cannot fit inside. Area numbers and
+  // isobar levels come after, in their own styles, and give way to values.
+  let labelItems = [], bandLayers = [], stationPts = [], hiddenValues = 0;
+  const LEADER_MIN_ZOOM = 3.75;
+  const LABEL_LAYER = { value: 'labels', area: 'zones', iso: 'isobars' };
+  const LABEL_STYLE = {
+    value: { font: '600 12px "Geist Mono", ui-monospace, monospace', padX: 5, h: 18, cls: 'lbl lbl-val' },
+    area: { font: '500 10px "Geist Mono", ui-monospace, monospace', padX: 4, h: 15, cls: 'lbl lbl-area' },
+    iso: { font: 'italic 400 9.5px "Geist Mono", ui-monospace, monospace', padX: 2, h: 12, cls: 'lbl lbl-iso' },
+  };
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  const textWidth = (t, font) => { measureCtx.font = font; return measureCtx.measureText(t).width; };
+
+  // GeoJSON (Multi)Polygon -> list of parts, each a list of rings as [lat, lng].
+  const partsOf = (g) => {
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    return polys.map((rings) => rings.map((ring) => ring.map(([x, y]) => [y, x])));
+  };
+
+  const inRings = (x, y, rings) => {
+    let inside = false;
+    for (const r of rings) {
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [xi, yi] = r[i], [xj, yj] = r[j];
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+    }
+    return inside;
+  };
+  // Does segment a-b touch the box b = [x0, y0, x1, y1]? (Liang-Barsky clip)
+  const segHitsBox = (ax, ay, bx, by, box) => {
+    let t0 = 0, t1 = 1;
+    const dx = bx - ax, dy = by - ay;
+    for (const [p, q] of [[-dx, ax - box[0]], [dx, box[2] - ax], [-dy, ay - box[1]], [dy, box[3] - ay]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return true;
+  };
+  const boxInside = (box, rings) => {
+    const [x0, y0, x1, y1] = box;
+    if (![[x0, y0], [x1, y0], [x0, y1], [x1, y1]].every(([x, y]) => inRings(x, y, rings))) return false;
+    for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      if (segHitsBox(r[j][0], r[j][1], r[i][0], r[i][1], box)) return false;
+    }
+    return true;
+  };
+  const overlaps = (a, b, gap = 2) => a[0] < b[2] + gap && b[0] < a[2] + gap && a[1] < b[3] + gap && b[1] < a[3] + gap;
+
+  function layoutLabels() {
+    if (!data) return;
+    ['labels', 'zones', 'isobars'].forEach((k) => {
+      const stale = []; layers[k].eachLayer((l) => { if (l.options && l.options.isLabel) stale.push(l); });
+      stale.forEach((l) => layers[k].removeLayer(l));
+    });
+    hiddenValues = 0;
+    const size = map.getSize(), pt = (ll) => map.latLngToContainerPoint(ll);
+    const placed = [];
+    const stations = shown.obs ? stationPts.map((ll) => { const q = pt(ll); return [q.x - 8, q.y - 8, q.x + 8, q.y + 8]; }) : [];
+    const free = (box, soft) => !placed.some((b) => overlaps(box, b)) && !(soft && stations.some((b) => overlaps(box, b, 0)));
+    const ringsPx = (it) => it.px || (it.px = it.rings.map((r) => r.map((ll) => { const q = pt(ll); return [q.x, q.y]; })));
+    const add = (it, cx, cy, w, h, extra = {}) => {
+      const st = LABEL_STYLE[it.kind], html = `<span class="${st.cls}${extra.leader ? ' lbl-leader' : ''}" data-key="${esc(it.key || '')}" data-area="${esc(it.area || '')}"${extra.angle ? ` style="transform:rotate(${extra.angle}deg)"` : ''}>${esc(it.text)}</span>`;
+      L.marker(map.containerPointToLatLng([cx, cy]), {
+        pane: 'labels', interactive: false, keyboard: false, isLabel: true,
+        icon: L.divIcon({ className: 'lbl-wrap', html, iconSize: [w, h], iconAnchor: [w / 2, h / 2] }),
+      }).addTo(layers[LABEL_LAYER[it.kind]]);
+    };
+
+    const rank = { value: 0, area: 2, iso: 3 };
+    const items = labelItems.filter((it) => map.hasLayer(layers[LABEL_LAYER[it.kind]]));
+    items.forEach((it) => { it.px = null; });
+    items.sort((a, b) => (rank[a.kind] + (a.kind === 'value' && !a.main ? 1 : 0)) - (rank[b.kind] + (b.kind === 'value' && !b.main ? 1 : 0)) || (b.r || 0) - (a.r || 0));
+
+    for (const it of items) {
+      const st = LABEL_STYLE[it.kind], w = Math.ceil(textWidth(it.text, st.font)) + 2 * st.padX + 2, h = st.h;
+      if (it.kind === 'iso') {
+        // Along the isobar, turned to follow it, at the middle or quarter points.
+        let done = false;
+        for (const f of [0.5, 0.3, 0.7]) {
+          const i = Math.min(it.line.length - 2, Math.floor(f * (it.line.length - 1)));
+          const a = pt(it.line[Math.max(0, i - 2)]), b = pt(it.line[Math.min(it.line.length - 1, i + 3)]), c = pt(it.line[i]);
+          let ang = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+          if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
+          const rad = (Math.abs(ang) * Math.PI) / 180, bw = w * Math.cos(rad) + h * Math.sin(rad), bh = w * Math.sin(rad) + h * Math.cos(rad);
+          const box = [c.x - bw / 2, c.y - bh / 2, c.x + bw / 2, c.y + bh / 2];
+          if (box[2] < 0 || box[0] > size.x || box[3] < 0 || box[1] > size.y) continue;
+          if (free(box, true)) { placed.push(box); add(it, c.x, c.y, w, h, { angle: ang }); done = true; break; }
+        }
+        continue;
+      }
+      const rings = ringsPx(it);
+      const pole = pt([it.cands[0][1], it.cands[0][0]]);
+      let spot = null;
+      for (const soft of [true, false]) {
+        for (const [lon, lat] of it.cands) {
+          const c = pt([lat, lon]);
+          for (const [ox, oy] of [[0, 0], [0, -h * 0.75], [0, h * 0.75], [-w * 0.5, 0], [w * 0.5, 0]]) {
+            const box = [c.x + ox - w / 2, c.y + oy - h / 2, c.x + ox + w / 2, c.y + oy + h / 2];
+            if (boxInside([box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1], rings) && free(box, soft)) { spot = { box, x: c.x + ox, y: c.y + oy }; break; }
+          }
+          if (spot) break;
+        }
+        if (spot) break;
+      }
+      if (spot) { placed.push(spot.box); add(it, spot.x, spot.y, w, h); continue; }
+      const inView = pole.x >= 0 && pole.y >= 0 && pole.x <= size.x && pole.y <= size.y;
+      // Leader lines only while the map is big enough for them to read; far
+      // out they would tangle, so those values wait for a zoom in.
+      if (it.kind !== 'value' || !it.main || map.getZoom() < LEADER_MIN_ZOOM) { if (it.kind === 'value' && inView) hiddenValues += 1; continue; }
+      // Too small to hold its value: put it just outside with a line to a dot
+      // at the piece's middle, so there is no doubt where it belongs.
+      const dot = [pole.x - 4, pole.y - 4, pole.x + 4, pole.y + 4];
+      let lead = null;
+      outer: for (const d of [16, 30, 46]) {
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4 - Math.PI / 4, dx = Math.cos(a), dy = Math.sin(a);
+          const cx = pole.x + dx * (d + w / 2), cy = pole.y + dy * (d + h / 2);
+          const box = [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
+          if (overlaps(box, dot, 3) || !free(box, true)) continue;
+          lead = { box, cx, cy, ex: cx - dx * (w / 2), ey: cy - dy * (h / 2) };
+          break outer;
+        }
+      }
+      if (!lead) { if (inView) hiddenValues += 1; continue; }
+      placed.push(lead.box, dot);
+      const col = css('--text'), ends = [map.containerPointToLatLng([pole.x, pole.y]), map.containerPointToLatLng([lead.ex, lead.ey])];
+      L.polyline(ends, { renderer: leaderRenderer, pane: 'leaders', color: col, weight: 1.2, opacity: 0.85, interactive: false, isLabel: true }).addTo(layers.labels);
+      L.circleMarker(ends[0], { renderer: leaderRenderer, pane: 'leaders', radius: 2.6, color: css('--bg'), weight: 1.5, fillColor: col, fillOpacity: 1, interactive: false, isLabel: true }).addTo(layers.labels);
+      add(it, lead.cx, lead.cy, w, h, { leader: true });
+    }
+    const note = $('#hidden-note');
+    if (note) { note.hidden = !hiddenValues; note.textContent = `Zoom in to see ${hiddenValues} more value${hiddenValues > 1 ? 's' : ''}.`; }
+  }
+  map.on('zoomend', () => { if (data) layoutLabels(); });
+  map.on('resize', () => { if (data) layoutLabels(); });
+  if (document.fonts) document.fonts.ready.then(() => { if (data) layoutLabels(); });
+
+  // Hovering a band, a message line or a zone row lights up the same area
+  // everywhere: its outline, its value labels and its line in the message.
+  function highlight(area, key) {
+    $$('.lbl.hi').forEach((el) => el.classList.remove('hi'));
+    $$('#messages .ln.hi, #pieces tr.hi').forEach((el) => el.classList.remove('hi'));
+    for (const z of Object.values(zoneLayers)) z.setStyle({ weight: 1.1, opacity: 0.55 });
+    if (area == null) return;
+    const sel = key ? `.lbl-val[data-key="${CSS.escape(key)}"]` : `.lbl[data-area="${CSS.escape(area)}"]`;
+    $$(sel).forEach((el) => el.classList.add('hi'));
+    $$(`#messages .ln[data-area="${CSS.escape(area)}"], #pieces tr[data-area="${CSS.escape(area)}"]`).forEach((el) => el.classList.add('hi'));
+    if (zoneLayers[area]) zoneLayers[area].setStyle({ weight: 2.6, opacity: 1 }).bringToFront();
+  }
 
   // ---- forecast error: issued Area QNH minus forecast QNH --------------------
   // Diverging blue <-> red with a neutral grey midpoint (validated palette).
@@ -319,6 +476,7 @@
     if (!data) return;
     DATA_LAYERS.forEach((k) => layers[k].clearLayers());
     for (const k in zoneLayers) delete zoneLayers[k];
+    labelItems = []; bandLayers = []; stationPts = [];
     const vals = data.solution.features.map((f) => f.properties.value);
     const lo = Math.min(...vals), hi = Math.max(...vals);
     const bg = css('--bg'), text = css('--text'), muted = css('--muted'), cell = css('--cell');
@@ -330,11 +488,9 @@
     L.geoJSON(iso, {
       style: { color: muted, weight: 1, opacity: 0.6, dashArray: '3 4', interactive: false },
       onEachFeature: (f, layer) => {
-        const ll = layer.getLatLngs(); const line = Array.isArray(ll[0]) ? ll[0] : ll;
-        if (line.length > 20 && f.properties.level % 4 === 0) {
-          const mid = line[Math.floor(line.length / 2)];
-          L.marker(mid, { interactive: false, icon: L.divIcon({ className: 'pt-label', html: String(f.properties.level), iconSize: null }) }).addTo(layers.isobars);
-        }
+        const ll = layer.getLatLngs();
+        const lines = Array.isArray(ll[0]) ? ll : [ll];
+        for (const line of lines) if (line.length > 8 && f.properties.level % 4 === 0) labelItems.push({ kind: 'iso', text: String(f.properties.level), line });
       },
     }).addTo(layers.isobars);
 
@@ -342,19 +498,28 @@
       const p = f.properties, t = hi > lo ? (p.value - lo) / (hi - lo) : 0.5;
       const layer = L.geoJSON(f, { style: { color: bg, weight: 1.5, fillColor: `rgb(${cell})`, fillOpacity: 0.08 + 0.52 * t } });
       layer.bindTooltip(`<b>Area ${esc(p.area_id)} · ${esc(p.period)}</b><br>${p.value} hPa · worst error ${p.max_error_hpa} hPa<br>Every point accepts ${p.accepts[0]}–${p.accepts[1]}`, { sticky: true });
-      layer.on('mouseover', (e) => e.target.setStyle({ weight: 2.5, color: text }));
-      layer.on('mouseout', (e) => e.target.setStyle({ weight: 1.5, color: bg }));
+      const key = `${p.area_id}/${p.band}`;
+      layer.on('mouseover', (e) => { e.target.setStyle({ weight: 2.5, color: text }); highlight(p.area_id, key); });
+      layer.on('mouseout', (e) => { e.target.setStyle({ weight: 1.5, color: bg }); highlight(null); });
       layer.on('click', (e) => L.popup().setLatLng(e.latlng).setContent(zonePopup(p.area_id)).openOn(map));
       layer.addTo(layers.bands);
-      if (p.label_at) L.marker([p.label_at[1], p.label_at[0]], { interactive: false, icon: L.divIcon({ className: 'band-label', html: String(p.value), iconSize: null }) }).addTo(layers.labels);
+      bandLayers.push({ area: p.area_id, layer });
+      const rings = partsOf(f.geometry);
+      (p.labels || []).forEach((lp, i) => labelItems.push({
+        kind: 'value', text: String(p.value), area: p.area_id, key, main: i === 0,
+        r: lp.r, cands: [lp.at, ...lp.alt], rings: rings[lp.part] || rings[0],
+      }));
     }
 
     L.geoJSON(data.areas, {
       style: { color: text, weight: 1.1, opacity: 0.55, fill: false, interactive: false },
       onEachFeature: (f, layer) => {
         zoneLayers[f.properties.id] = layer;
-        const c = layer.getBounds().getCenter();
-        L.marker(c, { interactive: false, icon: L.divIcon({ className: 'zone-label', html: esc(f.properties.id), iconSize: null, iconAnchor: [8, -10] }) }).addTo(layers.zones);
+        const rings = partsOf(f.geometry);
+        (f.properties.labels || []).slice(0, 1).forEach((lp) => labelItems.push({
+          kind: 'area', text: String(f.properties.id), area: f.properties.id,
+          r: lp.r, cands: [lp.at, ...lp.alt], rings: rings[lp.part] || rings[0],
+        }));
       },
     }).addTo(layers.zones);
 
@@ -371,12 +536,14 @@
       const html = o.hit
         ? `<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="${good}" stroke="${bg}" stroke-width="2"/></svg>`
         : `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="${bg}" stroke-width="5" stroke-linecap="round"/><path d="M3 3l10 10M13 3L3 13" stroke="${bad}" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+      stationPts.push([o.lat, o.lon]);
       L.marker([o.lat, o.lon], { icon: L.divIcon({ className: '', html, iconSize: [16, 16], iconAnchor: [8, 8] }), keyboard: false })
         .bindTooltip(`<b>${esc(o.station || 'Station')}</b><br>${o.time.slice(11, 16)}Z · observed ${o.qnh} hPa<br>${o.hit ? 'Within tolerance' : '<span class="tag-miss">✕ Outside tolerance</span>'}`)
         .addTo(layers.obs);
     }
     applyLayers();
     if (!fitted) { map.fitBounds([[data.bbox[1], data.bbox[0]], [data.bbox[3], data.bbox[2]]], { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90] }); fitted = true; }
+    layoutLabels();
     renderLegend(lo, hi);
   }
 
@@ -389,11 +556,16 @@
     const cell = css('--cell'), bg = css('--bg'), good = css('--accent'), bad = css('--bad');
     $('#legend').innerHTML = `
       <div class="ramp"><span>${lo}</span><i style="background:linear-gradient(90deg,rgba(${cell},.08),rgba(${cell},.6))"></i><span>${hi} hPa</span></div>
+      <div class="keys lbl-keys">
+        <span><span class="lbl lbl-val">1013</span>Issued QNH</span>
+        <span><span class="lbl lbl-area">30</span>Area</span>
+        <span><span class="lbl lbl-iso">1012</span>Isobar</span>
+      </div>
       <div class="keys">
         <span><svg width="22" height="8"><path d="M1 4h20" stroke="${css('--muted')}" stroke-dasharray="3 4"/></svg>Isobar, 2 hPa</span>
         ${data.observations.length ? `<span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="${good}" stroke="${bg}" stroke-width="1.5"/></svg>Within ±5</span>
         <span><svg width="12" height="12"><path d="M2 2l8 8M10 2L2 10" stroke="${bad}" stroke-width="2.2" stroke-linecap="round"/></svg>Outside</span>` : ''}
-      </div>${shown.error && data.error_grid ? errLegend() : ''}`;
+      </div><small class="hint" id="hidden-note"${hiddenValues ? '' : ' hidden'}>Zoom in to see ${hiddenValues} more value${hiddenValues === 1 ? '' : 's'}.</small>${shown.error && data.error_grid ? errLegend() : ''}`;
     fitPanel();
   }
 
@@ -405,7 +577,15 @@
   }
 
   function renderResults() {
-    $('#messages').textContent = data.messages;
+    // One span per AREA line, so hovering it lights up that area on the map.
+    $('#messages').innerHTML = data.messages.split('\n').map((ln) => {
+      const m = /^AREA (\S+):/.exec(ln);
+      return m ? `<span class="ln" data-area="${esc(m[1])}">${esc(ln)}</span>` : esc(ln);
+    }).join('\n');
+    $$('#messages .ln').forEach((el) => {
+      el.addEventListener('mouseenter', () => highlight(el.dataset.area));
+      el.addEventListener('mouseleave', () => highlight(null));
+    });
     const flags = [];
     for (const c of data.conflicts) flags.push(`<p class="flag bad">${esc(c)}</p>`);
     for (const n of data.notes) flags.push(`<p class="flag">${esc(n)}</p>`);
@@ -414,7 +594,7 @@
     $('#flags').innerHTML = flags.join('');
 
     const body = $('#pieces tbody');
-    body.innerHTML = data.pieces.map((p, i) => `<tr data-i="${i}" tabindex="0"><td>${esc(p.area_id)}</td><td class="num">${esc(p.period)}</td><td class="num">${p.values.join(', ') || '—'}</td><td class="num">${p.max_error_hpa.toFixed(1)}</td></tr>`).join('');
+    body.innerHTML = data.pieces.map((p, i) => `<tr data-i="${i}" data-area="${esc(p.area_id)}" tabindex="0"><td>${esc(p.area_id)}</td><td class="num">${esc(p.period)}</td><td class="num">${p.values.join(', ') || '—'}</td><td class="num">${p.max_error_hpa.toFixed(1)}</td></tr>`).join('');
     body.querySelectorAll('tr').forEach((tr) => {
       const go = () => {
         const p = data.pieces[Number(tr.dataset.i)], layer = zoneLayers[p.area_id];
@@ -423,6 +603,8 @@
         L.popup().setLatLng(layer.getBounds().getCenter()).setContent(zonePopup(p.area_id)).openOn(map);
       };
       tr.addEventListener('click', go);
+      tr.addEventListener('mouseenter', () => highlight(tr.dataset.area));
+      tr.addEventListener('mouseleave', () => highlight(null));
       tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
     });
 
