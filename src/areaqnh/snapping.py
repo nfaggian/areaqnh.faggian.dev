@@ -130,6 +130,7 @@ def snap_piece(
     simplify_deg: float = 0.25,
     max_points: int = 5,
     worst_weight: float = 0.0,
+    cache: dict | None = None,
 ) -> SnappedPiece | None:
     """Re-draw one piece's bands from snapped split lines, or ``None``."""
     k = len(contour_polys)
@@ -137,12 +138,21 @@ def snap_piece(
         return None
     if any(line is None for line in contour_lines):
         return None
-    zone = area_polygon.buffer(cell_size)
+    # The zone and each line's reference region depend only on the piece:
+    # callers trying several radii and shapes can pass one ``cache`` dict.
+    cache = {} if cache is None else cache
+    if "zone" not in cache:
+        cache["zone"] = area_polygon.buffer(cell_size)
+        cache["refs"] = [
+            shapely.unary_union(contour_polys[: j + 1]).buffer(1.5 * cell_size)
+            for j in range(len(contour_lines))
+        ]
+    zone = cache["zone"]
     lines, labels, lows = [], [], []
     for j, line in enumerate(contour_lines):
         corners, closed = line_vertices(line, simplify_deg, max_points)
         snapped, names = snap_vertices(corners, gazetteer, radius_km)
-        lower_ref = shapely.unary_union(contour_polys[: j + 1]).buffer(1.5 * cell_size)
+        lower_ref = cache["refs"][j]
         low = _low_side(zone, snapped, closed, lower_ref)
         if low is None:
             return None

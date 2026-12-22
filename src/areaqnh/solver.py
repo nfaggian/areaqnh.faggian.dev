@@ -456,6 +456,7 @@ def _finalise(
     max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
     points=None,
     weights: SplitWeights | None = None,
+    fold: str = "edges",
 ) -> Piece:
     """Redraw one piece from its final values.
 
@@ -475,12 +476,12 @@ def _finalise(
     values = sorted({int(b.value) for b in piece.bands})
     hi, lo = grid.hi_lo(piece.start, piece.end)
     mid = (hi + lo) / 2
-    if SplitWeights.parse(weights).part > 0 and len(values) > 1:
+    if fold != "none" and SplitWeights.parse(weights).part > 0 and len(values) > 1:
         # Fold stray pieces, including pieces at the area's edge, unless the
         # message could then not describe every part of a band.
         from .message import plan
 
-        for edges in (True, False):
+        for edges in (True, False) if fold == "edges" else (False,):
             tidy = _tidy_regions(grid, mid, values, hi, lo, tol, max_diff, edges=edges)
             if np.array_equal(tidy, mid):
                 break
@@ -526,18 +527,27 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
 def _components(lab: np.ndarray) -> np.ndarray:
     """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere."""
     ny, nx = lab.shape
-    comp = np.where(lab >= 0, np.arange(lab.size).reshape(ny, nx), -1)
+    idx = np.arange(lab.size).reshape(ny, nx)
+    comp = np.where(lab >= 0, idx, -1)
     big = lab.size + 1
+    down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
+    right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
     while True:
         cur = np.where(comp >= 0, comp, big)
         new = cur.copy()
-        same = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
-        new[1:, :] = np.where(same, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
-        new[:-1, :] = np.where(same, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
-        same = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
-        new[:, 1:] = np.where(same, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
-        new[:, :-1] = np.where(same, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
+        new[1:, :] = np.where(down, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
+        new[:-1, :] = np.where(down, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
+        new[:, 1:] = np.where(right, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
+        new[:, :-1] = np.where(right, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
         new = np.where(comp >= 0, new, -1)
+        # Pointer jumping: follow each id to its own id until it settles.
+        flat = new.ravel()
+        while True:
+            jumped = np.where(flat >= 0, flat[np.maximum(flat, 0)], -1)
+            if np.array_equal(jumped, flat):
+                break
+            flat = jumped
+        new = flat.reshape(ny, nx)
         if np.array_equal(new, comp):
             return comp
         comp = new
@@ -634,13 +644,13 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
     min_part = 0.25 * step * step
     values = [b.value for b in bands]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
-    best, best_score, seen = None, None, set()
+    best, best_score, seen, cache = None, None, set(), {}
     for simplify_deg, max_points in SNAP_SHAPES:
         for radius in radii:
             out = snap_piece(
                 grid.area.polygon, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
                 [b.polygon for b in bands], lines, points, radius, tol, max_diff,
-                samples, simplify_deg, max_points, w.value_worst,
+                samples, simplify_deg, max_points, w.value_worst, cache,
             )
             if out is None:
                 continue
@@ -797,6 +807,25 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
     return conflicts
 
 
+def _finalise_all(grids, pieces, tol, max_diff, points, weights) -> list[Piece]:
+    """Final geometry for every piece, folding stray band pieces where it is safe.
+
+    Folding a piece at an area's edge into another value can make bands
+    touch across the edge that break the neighbour rule. Pieces in such a
+    clash are redrawn folding only pieces inside the area, then not folding
+    at all, before the clash is left to the neighbour step.
+    """
+    final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+    for fold in ("interior", "none"):
+        breaks = _neighbour_breaks(final, max_diff)
+        if not breaks:
+            break
+        for i in {i for pa, _, pb, _ in breaks for i in (pa, pb)}:
+            p = pieces[i]
+            final[i] = _finalise(grids[p.area_id], p, tol, max_diff, points, weights, fold)
+    return final
+
+
 def solve(
     fld: Field,
     areas: list[Area],
@@ -894,12 +923,12 @@ def solve(
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
-                final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+                final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
                 break
             continue
 
 
-        final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+        final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
@@ -941,7 +970,7 @@ def solve(
                 tighten[aid] = level
                 pieces, conflict = reconcile_all()
                 if conflict is None:
-                    trial = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
                         break
