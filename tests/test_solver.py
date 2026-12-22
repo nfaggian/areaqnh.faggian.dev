@@ -115,3 +115,217 @@ def test_field_shape_checked():
     with pytest.raises(ValueError):
         Field([0, 1], [0, 1, 2], np.array(["2026-12-22T00:00"], "datetime64[m]"),
               np.zeros((1, 2, 2)), np.zeros((3, 2)))
+
+
+# ------------------------------------------------- between grid points
+
+
+def _bilinear(arr, f):
+    """Bilinear supersample of the last two axes (independent of the solver)."""
+    ny, nx = arr.shape[-2:]
+    yi = np.arange((ny - 1) * f + 1) / f
+    xi = np.arange((nx - 1) * f + 1) / f
+    y0 = np.minimum(yi.astype(int), ny - 2)
+    x0 = np.minimum(xi.astype(int), nx - 2)
+    wy = (yi - y0)[:, None]
+    wx = xi - x0
+    top = arr[..., y0, :][..., x0] * (1 - wx) + arr[..., y0, :][..., x0 + 1] * wx
+    bot = arr[..., y0 + 1, :][..., x0] * (1 - wx) + arr[..., y0 + 1, :][..., x0 + 1] * wx
+    return top * (1 - wy) + bot * wy
+
+
+def _crop(fld, polygon, pad=1.0):
+    minx, miny, maxx, maxy = polygon.bounds
+    xs = (fld.lon >= minx - pad) & (fld.lon <= maxx + pad)
+    ys = (fld.lat >= miny - pad) & (fld.lat <= maxy + pad)
+    return Field(fld.lon[xs], fld.lat[ys], fld.times, fld.qnh[:, ys][:, :, xs], fld.elev_ft[ys][:, xs])
+
+
+def _worst_between_grid_points(fld, sol, factor):
+    """Worst error of the issued polygons on a grid ``factor`` times finer.
+
+    Each time step is interpolated to the fine grid before the highest and
+    lowest values are taken, so this is the true error of a field that is
+    bilinear between nodes.
+    """
+    xx, yy = np.meshgrid(_bilinear(fld.lon[None, None, :].repeat(2, 1), factor)[0, 0],
+                         _bilinear(fld.lat[None, :, None].repeat(2, 2), factor)[0, :, 0])
+    low = _bilinear(fld.elev_ft, factor) < 1000
+    worst = 0.0
+    for p in sol.pieces:
+        q = _bilinear(fld.qnh[fld.period_slice(p.start, p.end)], factor)
+        hi, lo = q.max(axis=0), q.min(axis=0)
+        for b in p.bands:
+            m = low & shapely.contains_xy(b.polygon, xx, yy)
+            if m.any():
+                worst = max(worst, float(np.maximum(hi[m] - b.value, b.value - lo[m]).max()))
+    return worst
+
+
+@pytest.mark.parametrize("hour", [1, 4])
+def test_bands_hold_between_grid_points(hour):
+    # Regression: boundaries used to be drawn where the banding cut the
+    # sorted cells, before the values were final. Points between grid nodes
+    # next to a boundary then carried a value up to 5.15 hPa out.
+    area = next(a for a in synthetic.areas() if a.id == "24")
+    fld = _crop(synthetic.field("deepening-low"), area.polygon)
+    sol = solve(fld, [area], synthetic.DAY + np.timedelta64(hour, "h"))
+    assert sol.ok, sol.conflicts
+    for factor in (3, 5, 8):  # not the solver's own sampling (4)
+        assert _worst_between_grid_points(fld, sol, factor) <= 5.0 + 1e-9
+    for p in sol.pieces:
+        for b in p.bands:
+            assert b.checked_error is not None
+            assert b.band.error(b.value) <= b.max_error <= 5.0 + 1e-9
+    assert all(f["properties"]["max_error_hpa"] <= 5.0 for f in sol.to_geojson()["features"])
+
+
+def test_boundaries_sit_halfway_between_final_values():
+    # Static west-east gradient, 2 hPa per degree: several bands.
+    lon = np.arange(0.0, 13.0)
+    lat = np.arange(0.0, 4.0)
+    times = WINDOW + np.arange(0, 181, 60).astype("timedelta64[m]")
+    q = np.broadcast_to(1000.0 + 2.0 * lon, (4, 4, 13)).copy()
+    fld = Field(lon, lat, times, q, np.zeros((4, 13)))
+    area = Area("1", shapely.box(0, 0, 12, 3))
+    sol = solve(fld, [area], WINDOW)
+    assert sol.ok, sol.conflicts
+    (piece,) = sol.pieces
+    values = [b.value for b in piece.bands]
+    assert len(values) >= 2 and values == sorted(set(values))
+    for a, b, line in zip(piece.bands[:-1], piece.bands[1:], piece.lines):
+        # The line is the isobar halfway between the two values.
+        x = (0.5 * (a.value + b.value) - 1000.0) / 2.0
+        assert line.distance(shapely.Point(x, 1.5)) < 1e-6
+        assert a.polygon.bounds[2] == pytest.approx(x) and b.polygon.bounds[0] == pytest.approx(x)
+
+
+def test_final_geometry_merges_equal_values_and_sorts_the_rest():
+    from areaqnh import solver
+
+    lon = np.arange(0.0, 13.0)
+    lat = np.arange(0.0, 4.0)
+    times = WINDOW + np.arange(0, 181, 60).astype("timedelta64[m]")
+    q = np.broadcast_to(1000.0 + 1.0 * lon, (4, 4, 13)).copy()
+    fld = Field(lon, lat, times, q, np.zeros((4, 13)))
+    area = Area("1", shapely.box(0, 0, 12, 3))
+    grid = solver._AreaGrid(fld, area, 1000.0)
+    (piece,) = solver._band_area(grid, WINDOW, WINDOW + np.timedelta64(3, "h"), 5, 5, 0.1)
+    assert len(piece.bands) == 2
+
+    # Both bands given the same value: one band, the whole area.
+    for b in piece.bands:
+        b.value = 1006
+    (band,) = solver._finalise(grid, piece, 5).bands
+    assert band.value == 1006 and band.polygon.equals(area.polygon)
+    assert band.band.n_cells == int(grid.cells.sum())
+
+    # Values out of order: issued in increasing order, each point taking
+    # the nearer value, so no point is worse off than under the banding.
+    piece.bands[0].value, piece.bands[1].value = 1008, 1004
+    final = solver._finalise(grid, piece, 5)
+    assert [b.value for b in final.bands] == [1004, 1008]
+    assert final.bands[0].polygon.bounds[2] == pytest.approx(6.0)
+    assert all(b.band.lower <= b.value <= b.band.upper for b in final.bands)
+
+
+def test_final_check_reports_a_value_that_is_out_between_grid_points():
+    from areaqnh import solver
+
+    fld = synthetic.field("front")
+    area = next(a for a in synthetic.areas() if a.id == "22")
+    sol = solve(fld, [area], WINDOW)
+    assert sol.ok
+    grids = {area.id: solver._AreaGrid(fld, area, 1000.0)}
+    sol.pieces[0].bands[0].value += 4
+    conflicts = solver._final_checks(grids, sol.pieces, 5)
+    assert len(conflicts) == 1 and "hPa out" in conflicts[0]
+    assert sol.pieces[0].bands[0].max_error > 5
+
+
+# ------------------------------------------------- neighbour retries
+
+
+def test_tightening_never_drops_an_area(monkeypatch):
+    from areaqnh import constraints, solver
+
+    area = next(a for a in synthetic.areas() if a.id == "24")
+    fld = _crop(synthetic.field("deepening-low"), area.polygon)
+    # The strictest retry level leaves this fast-changing area with no forecast.
+    grid = solver._AreaGrid(fld, area, 1000.0)
+    strict = solver._band_area(grid, WINDOW, WINDOW + np.timedelta64(3, "h"), 5, 5, 0.1, tighten=4)
+    assert not all(p.bands for p in strict)
+
+    def always_clash(bounds, preferred, edges, max_diff):
+        raise constraints.InfeasibleError(next(iter(bounds)), "forced clash")
+
+    monkeypatch.setattr(constraints, "assign", always_clash)
+    sol = solve(fld, [area], WINDOW)
+    # The neighbour clash is what gets reported, and the area keeps a forecast.
+    assert all(p.bands for p in sol.pieces)
+    assert len(sol.conflicts) == 1 and "neighbour rule cannot be met" in sol.conflicts[0]
+    assert not any("no feasible forecast" in c for c in sol.conflicts)
+
+
+def test_neighbour_rule_is_rechecked_on_the_final_geometry(monkeypatch):
+    from areaqnh import solver
+
+    # Hide every cross-area touch from the first reconciliation, as if the
+    # provisional polygons had not touched. The check on the redrawn bands
+    # must find the clashes and feed them back.
+    real_edges = solver._neighbour_edges
+
+    def chain_only(pieces):
+        nodes, edges = real_edges(pieces)
+        return nodes, [(a, b) for a, b in edges if a[0] == b[0]]
+
+    found = []
+    real_breaks = solver._neighbour_breaks
+
+    def spy(pieces, max_diff):
+        out = real_breaks(pieces, max_diff)
+        found.append(len(out))
+        return out
+
+    monkeypatch.setattr(solver, "_neighbour_edges", chain_only)
+    monkeypatch.setattr(solver, "_neighbour_breaks", spy)
+    fld = synthetic.field("front")
+    sol = solve(fld, synthetic.areas(), WINDOW)
+    assert found[0] > 0 and found[-1] == 0
+    assert sol.ok, sol.conflicts
+    assert verify(sol.to_geojson(), []).neighbour_violations == []
+
+
+# ------------------------------------------------- time splits
+
+
+def test_time_split_prefers_fewest_pieces_over_fewest_periods():
+    # Three strips 3 hPa apart, all rising 4 hPa an hour. Any single hour
+    # fits one value. Any two hours need three bands, so splitting in two
+    # (1 + 3 = 4 pieces) is worse than splitting in three (3 pieces).
+    lon = np.arange(0.0, 6.0)
+    lat = np.arange(0.0, 3.0)
+    times = WINDOW + np.arange(0, 181, 60).astype("timedelta64[m]")
+    offset = np.repeat([0.0, 3.0, 6.0], 2)
+    q = 1000.0 + offset[None, None, :] + 4.0 * np.arange(4)[:, None, None] + np.zeros((4, 3, 6))
+    fld = Field(lon, lat, times, q, np.zeros((3, 6)))
+    sol = solve(fld, [Area("1", shapely.box(0, 0, 5, 2))], WINDOW)
+    assert sol.ok, sol.conflicts
+    assert [p.period for p in sol.pieces] == ["01/02", "02/03", "03/04"]
+    assert [len(p.bands) for p in sol.pieces] == [1, 1, 1]
+
+
+def test_plan_key_orders_pieces_then_periods_then_error():
+    from areaqnh.bands import Band
+    from areaqnh.solver import _PeriodResult, _plan_key
+
+    def result(n_bands, err):
+        b = Band(1010, 1005, 1015, 1010, 1010 + err, 1010 - err, 1010.0, 1010.0, 1)
+        return _PeriodResult(WINDOW, WINDOW, [b] * n_bands, None)
+
+    three_periods = [result(1, 4.0)] * 3
+    two_periods_four_pieces = [result(1, 1.0), result(3, 1.0)]
+    two_periods_three_pieces = [result(1, 4.5), result(2, 4.5)]
+    assert _plan_key(three_periods) < _plan_key(two_periods_four_pieces)
+    assert _plan_key(two_periods_three_pieces) < _plan_key(three_periods)
+    assert _plan_key([result(2, 1.0)]) < _plan_key([result(2, 2.0)])
