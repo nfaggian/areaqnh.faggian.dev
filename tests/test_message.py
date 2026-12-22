@@ -123,3 +123,35 @@ def test_every_part_of_every_band_has_a_clause():
                 rest = clauses[-1].value
                 parts = sum(len(faces(b.polygon)) for b in p.bands if b.value != rest)
                 assert len(clauses) == parts + 1
+
+
+def test_time_split_area_stays_in_the_window_message():
+    import numpy as np
+    import shapely
+    from areaqnh.solver import Area, Field, solve
+
+    # Three strips 3 hPa apart, all rising 4 hPa an hour: the window splits
+    # into three single-value hours.
+    window = np.datetime64("2026-12-22T01:00")
+    lon = np.arange(0.0, 6.0)
+    lat = np.arange(0.0, 3.0)
+    times = window + np.arange(0, 181, 60).astype("timedelta64[m]")
+    offset = np.repeat([0.0, 3.0, 6.0], 2)
+    q = 1000.0 + offset[None, None, :] + 4.0 * np.arange(4)[:, None, None] + np.zeros((4, 3, 6))
+    fld = Field(lon, lat, times, q, np.zeros((3, 6)))
+    sol = solve(fld, [Area("1", shapely.box(0, 0, 5, 2)), Area("2", shapely.box(5, 0, 6, 2))], window)
+    lines = sol.messages().splitlines()
+    assert lines[0] == "AREA QNH 01/04"
+    assert [ln.split(":")[0] for ln in lines[1:4]] == ["AREA 1"] * 3
+    assert [ln.split(": ")[1][:5] for ln in lines[1:4]] == ["01/02", "02/03", "03/04"]
+    assert all(not ln.startswith("AREA QNH") for ln in lines[1:])
+
+
+def test_ring_round_one_named_point_is_written_as_coordinates():
+    from shapely.geometry import LineString
+    from areaqnh.geometry import Gazetteer, Location, describe_line
+
+    gaz = Gazetteer([Location("YPPD", -20.38, 118.63)], snap_km=25.0)
+    ring = LineString([(118.6, -20.3), (118.7, -20.3), (118.7, -20.45), (118.6, -20.45), (118.6, -20.3)])
+    text = describe_line(ring, gaz, simplify_deg=0.01)
+    assert "YPPD" not in text and text.count("/") >= 2

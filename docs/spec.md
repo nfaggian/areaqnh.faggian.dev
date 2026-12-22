@@ -243,7 +243,17 @@ worst error by a small amount (second order in the sample spacing).
 AREA QNH HH/HH
 AREA <id>: <value>                                   (one band)
 AREA <id>: <SIDE> OF <line> <v1>, BETWEEN <line> AND <line> <v2>, ..., REST <vk>
+AREA <id>: HH/HH <...>                               (one line per part of a time split)
 ```
+
+The header always carries the full window (`01/04`, `04/07`, ...), the only
+validity periods the BoM guide uses. The guide says a window may be split
+in time but shows no format for it, so an area with a time split gets one
+line per part, its period first, inside the window's message: no area
+drops out of the message for its window. A line written with named points
+must still describe a region: a ring needs three distinct points and an
+open line two; when snapping to named points would leave fewer (a small
+ring round a low), the corners are written as coordinates.
 
 Lines are the band boundaries (contours), simplified and written as
 coordinates (`2730S13115E`, minutes dropped when zero) or snapped to named

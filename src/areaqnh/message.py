@@ -78,17 +78,24 @@ def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, in
     return clauses, unwritten
 
 
-def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
-    """``AREA 70: N OF A/B/C 1007, BETWEEN ... AND ... 1004, REST 997``."""
+def format_piece(
+    piece: "Piece", gazetteer: Gazetteer | None = None, with_period: bool = False
+) -> str:
+    """``AREA 70: N OF A/B/C 1007, BETWEEN ... AND ... 1004, REST 997``.
+
+    With ``with_period`` the piece's own period follows the area number
+    (``AREA 70: 01/02 1007``), for an area whose window is split in time.
+    """
+    head = f"AREA {piece.area_id}: " + (f"{piece.period} " if with_period else "")
     if not piece.bands:
-        return f"AREA {piece.area_id}: NIL"
+        return head + "NIL"
     clauses, _ = plan(piece)
     if len(clauses) == 1:
-        return f"AREA {piece.area_id}: {clauses[0].value}"
-    # Snapped lines carry the names of their corners.
+        return head + str(clauses[0].value)
+    # Snapped lines carry the names of their corners (a ring needs three).
     named = {}
     for line, names in zip(piece.lines, piece.line_labels or []):
-        if line is not None and names:
+        if line is not None and names and len(set(names)) >= (3 if is_closed(line) else 2):
             named[id(line)] = "/".join(names)
 
     def desc(line) -> str:
@@ -105,21 +112,35 @@ def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
         else:
             lead = f"{c.kind} {desc(c.lines[0])}"
         parts.append(f"{lead} {c.value}")
-    return f"AREA {piece.area_id}: " + ", ".join(parts)
+    return head + ", ".join(parts)
+
+
+def _period(start, end) -> str:
+    def hour(t):
+        return int((t - t.astype("datetime64[D]")).astype("timedelta64[h]").astype(int))
+
+    return f"{hour(start):02d}/{hour(end) or 24:02d}"
 
 
 def format_messages(
     solution: "Solution", gazetteer: Gazetteer | None = None, amendment: bool = False
 ) -> str:
-    """One message per (sub-)period, areas in numeric order."""
-    by_period: dict[tuple, list] = defaultdict(list)
-    for p in solution.pieces:
-        by_period[(p.start, p.end)].append(p)
+    """One message for the validity window, areas in numeric order.
+
+    The header always carries the full 3-hour window (``01/04``, ``04/07``
+    ...), the only validity periods the BoM guide uses. An area whose window
+    had to be split in time gets one line per part, each with its own
+    period after the area number (``AREA 68: 04/05 ...``), so no area drops
+    out of the window's message.
+    """
     header = "AMD AREA QNH" if amendment else "AREA QNH"
-    blocks = []
-    for key in sorted(by_period):
-        pieces = sorted(by_period[key], key=lambda p: _area_sort_key(p.area_id))
-        lines = [f"{header} {pieces[0].period}"]
-        lines += [format_piece(p, gazetteer) for p in pieces]
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+    by_area: dict[str, list] = defaultdict(list)
+    for p in solution.pieces:
+        by_area[p.area_id].append(p)
+    window = _period(solution.window_start, solution.window_end)
+    lines = [f"{header} {window}"]
+    for area_id in sorted(by_area, key=_area_sort_key):
+        pieces = sorted(by_area[area_id], key=lambda p: p.start)
+        split = len(pieces) > 1
+        lines += [format_piece(p, gazetteer, with_period=split) for p in pieces]
+    return "\n".join(lines)
