@@ -15,13 +15,16 @@ decides which of those valid splittings to issue. Lower is better:
 
 Errors are issued value minus forecast QNH, over the area's low-level grid
 points and every time step of the window. Complexity is counted in "bands":
-by default an extra band costs 1, an extra time period 1.5 (it repeats every
-band in a second message block), and each corner of a split line 0.1, plus
-0.1 more when it has to be written as a coordinate. So the solver keeps the
-fewest bands and periods unless one more would cut the area's mean error by
-more than ``band / mae`` hPa plus the cost of its line (with the defaults,
-about 1.3 hPa or more), and among equally simple splittings it picks the
-one with the smallest error.
+an extra band costs 1, an extra time period 1.5 (it repeats every band in a
+second message block), and each corner of a split line 0.1, plus 0.25 more
+when it has to be written as a coordinate rather than a named point. Error
+is counted in hPa of mean absolute error (weight 1).
+
+By default each period keeps the fewest bands (the BoM rule: split only
+when one value can't meet the tolerance), and the score chooses the time
+partition, where the cuts fall, each band's value and the shape of each
+split line. Set ``max_extra_bands`` to let one more band in when it cuts
+the area's mean error by more than its cost.
 """
 
 from __future__ import annotations

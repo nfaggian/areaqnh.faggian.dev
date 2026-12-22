@@ -24,19 +24,24 @@ Rules come from the BoM note
 1. **Per point:** over the period, each low-level grid point accepts the
    whole-hPa values within 5 hPa of both its highest and lowest forecast.
 2. **Per area:** points are ordered by mid-period QNH and cut into isobar
-   bands. A dynamic programme finds the fewest bands, then the smallest
-   worst-case error, with neighbouring bands at most 5 hPa apart. It is
-   exact for this banding (tests check it against brute force).
-3. **Time splits:** only when no banding of the full window works, the
-   window is split on whole hours (01/02 + 02/04, ...), fewest periods
-   first.
-4. **Neighbours:** touching bands across areas become difference
+   bands. A dynamic programme finds the fewest bands, then the least mean
+   absolute error over the period, with neighbouring bands at most 5 hPa
+   apart. It is exact for this banding (tests check it against brute
+   force).
+3. **Time splits:** when no single value works for the window, splits on
+   whole hours (01/02 + 02/04, ...) are scored alongside spatial bands.
+4. **Choosing among valid splits:** every candidate meets both rules; a
+   score picks the simplest and lowest-error one (fewer periods, bands,
+   line corners and coordinates, then mean error, bias and worst error).
+   The weights are a setting: `areaqnh solve --weights 'mae=2,unnamed=0.5'`
+   (see `docs/spec.md`).
+5. **Neighbours:** touching bands across areas become difference
    constraints `|a - b| <= 5`; interval propagation finds a joint
    assignment. When none exists, the area at the clash is re-banded 1 hPa
    more strictly (narrower bands accept more values) and it tries again,
    up to 4 hPa stricter; only then is the conflict reported instead of
    issuing a bad forecast.
-5. **Messages:** band boundaries are contours, simplified and written as
+6. **Messages:** band boundaries are contours, simplified and written as
    coordinates (`2730S13115E`) or named after a nearby aerodrome or navaid.
 
 ## Quick start
