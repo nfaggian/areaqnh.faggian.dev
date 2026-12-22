@@ -21,6 +21,7 @@ def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
         return f"AREA {piece.area_id}: NIL"
     bands = list(piece.bands)
     lines = list(piece.lines)
+    labels = list(piece.line_labels) if piece.line_labels else [None] * len(lines)
     if len(bands) == 1:
         return f"AREA {piece.area_id}: {bands[0].value}"
 
@@ -28,8 +29,12 @@ def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
     if bands[0].polygon.area > bands[-1].polygon.area:
         bands.reverse()
         lines.reverse()
+        labels.reverse()
 
-    def desc(line) -> str:
+    def desc(j) -> str:
+        if labels[j]:
+            return "/".join(labels[j])
+        line = lines[j]
         return describe_line(line, gazetteer) if line is not None else "UNDEFINED LINE"
 
     parts = []
@@ -40,12 +45,12 @@ def format_piece(piece: "Piece", gazetteer: Gazetteer | None = None) -> str:
         bands[0].polygon.representative_point()
     ):
         # A closed isobar (around a high or low): the band is the inside.
-        lead = f"WITHIN {desc(first_line)}"
+        lead = f"WITHIN {desc(0)}"
     else:
-        lead = f"{side_of(first_line, bands[0].polygon)} OF {desc(first_line)}"
+        lead = f"{side_of(first_line, bands[0].polygon)} OF {desc(0)}"
     parts.append(f"{lead} {bands[0].value}")
     for j in range(1, len(bands) - 1):
-        parts.append(f"BETWEEN {desc(lines[j - 1])} AND {desc(lines[j])} {bands[j].value}")
+        parts.append(f"BETWEEN {desc(j - 1)} AND {desc(j)} {bands[j].value}")
     parts.append(f"REST {bands[-1].value}")
     return f"AREA {piece.area_id}: " + ", ".join(parts)
 

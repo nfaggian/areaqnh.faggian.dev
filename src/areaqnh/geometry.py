@@ -146,13 +146,22 @@ class Gazetteer:
             locs = [Location(r["name"].strip(), float(r["lat"]), float(r["lon"])) for r in rows]
         return cls(locs, snap_km)
 
-    def nearest(self, lon: float, lat: float) -> Location | None:
-        best, best_d = None, self.snap_km
-        for loc in self.locations:
-            d = haversine_km(lat, lon, loc.lat, loc.lon)
-            if d <= best_d:
-                best, best_d = loc, d
-        return best
+    def nearest(self, lon: float, lat: float, radius_km: float | None = None) -> Location | None:
+        """Closest location within ``radius_km`` (default: ``snap_km``), or ``None``."""
+        if not self.locations:
+            return None
+        if not hasattr(self, "_lat"):
+            self._lat = np.radians([loc.lat for loc in self.locations])
+            self._lon = np.radians([loc.lon for loc in self.locations])
+        p1, l1 = math.radians(lat), math.radians(lon)
+        a = (
+            np.sin((self._lat - p1) / 2) ** 2
+            + math.cos(p1) * np.cos(self._lat) * np.sin((self._lon - l1) / 2) ** 2
+        )
+        d = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+        i = int(np.argmin(d))
+        limit = self.snap_km if radius_km is None else radius_km
+        return self.locations[i] if d[i] <= limit else None
 
 
 def describe_line(

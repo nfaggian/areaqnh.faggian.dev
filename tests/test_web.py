@@ -134,3 +134,64 @@ def test_http_serves_page_and_api(server):
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(server + "/static/../pyproject.toml")
     assert err.value.code == 404
+
+
+def _decode(grid, h):
+    a = np.frombuffer(base64.b64decode(grid["hours"][h]), np.int8)
+    return a.reshape(grid["ny"], grid["nx"])
+
+
+def test_error_grid_is_issued_minus_forecast():
+    out = web.run({"scenario": "front"})
+    grid = out["error_grid"]
+    assert len(grid["hours"]) == 4
+    fld = synthetic.field("front")
+    window = np.datetime64("2026-12-22T01:00")
+    k = int(np.argmin(np.abs(fld.times - window)))
+    a = _decode(grid, 0)
+    valid = a > -127
+    assert valid.sum() > 1000
+    # High ground is marked, not scored.
+    assert not valid[fld.elev_ft >= 1000].any()
+    assert (a == -127).any() and (a[fld.elev_ft < 1000] != -127).all()
+    # Every low point is within the tolerance, and the values match a band.
+    err = a[valid] / grid["scale"]
+    assert np.abs(err).max() <= 5.0 + 0.5 / grid["scale"]
+    j, i = np.argwhere(valid)[len(err) // 2]
+    issued = err[len(err) // 2] + fld.qnh[k, j, i]
+    assert abs(issued - round(issued)) < 0.05
+    import shapely
+    from shapely.geometry import shape
+
+    hits = [
+        f["properties"]["value"]
+        for f in out["solution"]["features"]
+        if f["properties"]["start"] == "2026-12-22T01:00Z"
+        and shapely.contains_xy(shape(f["geometry"]), fld.lon[i], fld.lat[j])
+    ]
+    assert hits == [round(issued)]
+
+
+def test_live_request_names_the_source_used(monkeypatch, tmp_path):
+    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
+    fld = synthetic.field("calm")
+
+    def fake_field(bbox, start, end, res=None):
+        out = synthetic.field("calm")
+        out.times = out.times + (start - np.datetime64("2026-12-22T01:00"))
+        out.provenance = {"source": "google", "run": "2026-12-22T00Z",
+                          "failed": ["ECMWF's own server: could not connect"]}
+        return out
+
+    window = web.live_windows()[0]
+    out = web.run({"source": "live", "window": str(window) + "Z"}, fetch_field=fake_field)
+    assert "Google Cloud" in out["provenance"] and "could not connect" in out["provenance"]
+    assert fld.qnh.shape  # fixture sanity
+
+
+def test_page_serves_the_base_map(server):
+    base = json.loads(urllib.request.urlopen(server + "/basemap.json").read())
+    assert "Natural Earth" in base["source"]
+    isos = {f["properties"].get("iso") for f in base["countries"]["features"]}
+    assert "AUS" in isos and "PNG" in isos
+    assert base["states"]["features"]

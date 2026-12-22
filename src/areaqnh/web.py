@@ -178,12 +178,15 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
         raise BadRequest(f"Live forecast unavailable: {exc}.") from exc
     obs_note = None
     if req.get("refresh_obs"):
-        states = req.get("states") or ["VIC", "NSW", "TAS", "SA"]
+        states = req.get("states") or list(sources.ALL_STATES)
         try:
-            added = sources.append_observations(LIVE_OBS_CSV, fetch_obs(states))
+            got = fetch_obs(states)
+            added = sources.append_observations(LIVE_OBS_CSV, got)
             obs_note = f"Added {added} new BoM observations to the local cache."
-        except Exception as exc:  # noqa: BLE001
-            obs_note = f"Could not fetch BoM observations: {exc}"
+            if getattr(got, "failed", None):
+                obs_note += " Missing: " + "; ".join(got.failed) + "."
+        except Exception:  # noqa: BLE001
+            obs_note = "Could not reach the BoM observations server."
     obs = []
     if LIVE_OBS_CSV.exists():
         obs = _parse_obs(LIVE_OBS_CSV.read_text())
@@ -217,6 +220,74 @@ def _load_inputs(req: dict):
     return fld, areas, obs, False
 
 
+ERROR_SCALE = 20  # int8 steps per hPa: 0.05 hPa resolution, +/-6.35 hPa range
+
+
+def error_grid(fld: Field, geo: dict, window: np.datetime64, hours: int,
+               low_level_ft: float = 1000.0) -> dict:
+    """Issued Area QNH minus forecast QNH at every grid point, hour by hour.
+
+    Each hour is a base64 ``int8`` array (row by row, ``lat`` then ``lon``)
+    of ``round(error * ERROR_SCALE)``, clipped to +/-126. ``-128`` marks a
+    point outside every area and ``-127`` a point on ground at or above
+    ``low_level_ft``, where the +/-5 hPa rule doesn't apply. A point uses the band whose period covers that hour (the
+    later period at a split hour, the last at the window end).
+    """
+    lon2, lat2 = np.meshgrid(fld.lon, fld.lat)
+    low = fld.elev_ft < low_level_ft
+    feats = []
+    for f in geo["features"]:
+        g = shape(f["geometry"])
+        if g.is_empty:
+            continue
+        pr = f["properties"]
+        inside = np.zeros(lon2.shape, bool)
+        x0, y0, x1, y1 = g.bounds
+        box = (lon2 >= x0) & (lon2 <= x1) & (lat2 >= y0) & (lat2 <= y1)
+        inside[box] = shapely.contains_xy(g, lon2[box], lat2[box])
+        feats.append((np.datetime64(pr["start"].rstrip("Z"), "m"),
+                      np.datetime64(pr["end"].rstrip("Z"), "m"), pr["value"], inside))
+    out, worst = [], 0.0
+    for h in range(hours + 1):
+        t = window + np.timedelta64(h, "h")
+        k = int(np.argmin(np.abs(fld.times - t)))
+        issued = np.full(lon2.shape, np.nan)
+        for start, end, value, inside in feats:
+            if start <= t < end or (t == end == window + np.timedelta64(hours, "h")):
+                issued[inside] = value
+        err = issued - fld.qnh[k]
+        high = np.isfinite(err) & ~low
+        err[~low] = np.nan
+        if np.isfinite(err).any():
+            worst = max(worst, float(np.nanmax(np.abs(err))))
+        q = np.where(np.isfinite(err), np.clip(np.round(err * ERROR_SCALE), -126, 126), -128)
+        q[high] = -127
+        out.append(base64.b64encode(q.astype(np.int8).tobytes()).decode())
+    return {
+        "lon": [float(fld.lon[0]), float(fld.lon[-1])],
+        "lat": [float(fld.lat[0]), float(fld.lat[-1])],
+        "nx": int(fld.lon.size),
+        "ny": int(fld.lat.size),
+        "scale": ERROR_SCALE,
+        "hours": out,
+        "max_abs_hpa": round(worst, 2),
+        "low_level_ft": low_level_ft,
+    }
+
+
+def _provenance(fld: Field) -> str | None:
+    prov = getattr(fld, "provenance", None)
+    if not prov:
+        return None
+    if prov["source"] == "cache":
+        text = f"ECMWF run {prov['run']}, from the copy saved on this machine."
+    else:
+        text = f"ECMWF run {prov['run']}, from {sources.ECMWF_SOURCE_NAMES[prov['source']]}."
+    if prov.get("failed"):
+        text += " Skipped: " + "; ".join(prov["failed"]) + "."
+    return text
+
+
 def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     """Solve one request; the JSON the page renders."""
     obs_note = None
@@ -248,7 +319,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     else:
         gaz = None
 
-    sol = solve(fld, areas, window, tol=5 - margin)
+    sol = solve(fld, areas, window, tol=5 - margin, points=gaz)
     geo = sol.to_geojson()
     for feat in geo["features"]:
         g = shape(feat["geometry"])
@@ -311,6 +382,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         "areas": _areas_geojson(areas),
         "isobars": _isobars(fld, window, end, bbox),
         "isobars_hourly": _hourly_isobars(fld, window, 3, bbox),
+        "error_grid": error_grid(fld, geo, window, 3),
         "bbox": bbox,
         "verification": report.to_dict() if report else None,
         "observations": obs_points,
@@ -319,6 +391,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         "obs_note": obs_note,
         "attribution": notes
         + ([sources.ECMWF_ATTRIBUTION, sources.BOM_ATTRIBUTION] if source == "live" else []),
+        "provenance": _provenance(fld) if source == "live" else None,
         "points": [
             [r["name"], round(float(r["lon"]), 4), round(float(r["lat"]), 4), r["kind"]]
             for r in zones.point_rows()

@@ -20,10 +20,7 @@
   <a class="brand" href="https://faggian.dev/" aria-label="faggian.dev home"><img src="/favicon-192.png" alt="" width="28" height="28"></a>
   <div class="title"><b>Area QNH</b><span id="title-window">Australia</span></div>
   <div class="chips" id="sources" role="group" aria-label="Data source">
-    <button type="button" data-src="live" aria-pressed="true">ECMWF live</button>
-    <button type="button" data-src="front" aria-pressed="false">Example: front</button>
-    <button type="button" data-src="deepening-low" aria-pressed="false">Example: deepening low</button>
-    <button type="button" data-src="calm" aria-pressed="false">Example: calm</button>
+    <button type="button" data-src="live" aria-pressed="true">ECMWF forecast</button>
     <button type="button" data-src="upload" aria-pressed="false">Your files</button>
   </div>
   <nav class="links" aria-label="Site">
@@ -58,10 +55,18 @@
     <small class="k">Layers</small>
     <div class="layers" id="layers">
       <label class="check"><input type="checkbox" data-layer="bands" checked> Issued values</label>
+      <label class="check"><input type="checkbox" data-layer="error"> Forecast error (issued − forecast)</label>
       <label class="check"><input type="checkbox" data-layer="isobars" checked> Forecast isobars</label>
       <label class="check"><input type="checkbox" data-layer="zones" checked> Zone outlines</label>
       <label class="check"><input type="checkbox" data-layer="obs" checked> Stations</label>
       <label class="check"><input type="checkbox" data-layer="points"> Aerodromes and navaids</label>
+    </div>
+    <small class="k">Base map</small>
+    <div class="layers" id="baselayers">
+      <label class="check"><input type="checkbox" data-layer="land" checked> Land and coastline</label>
+      <label class="check"><input type="checkbox" data-layer="borders" checked> Country borders</label>
+      <label class="check"><input type="checkbox" data-layer="states" checked> State borders</label>
+      <label class="check"><input type="checkbox" data-layer="tiles" checked> Map tiles (needs internet)</label>
     </div>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </div>

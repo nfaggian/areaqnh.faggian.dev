@@ -109,6 +109,8 @@ class Piece:
     lines: list[LineString | None]
     """Boundary between ``bands[j]`` and ``bands[j + 1]``."""
     warnings: list[str] = field(default_factory=list)
+    line_labels: list[list[str]] | None = None
+    """Names or coordinates of each line's corners, when lines were snapped."""
 
     @property
     def period(self) -> str:
@@ -221,8 +223,13 @@ def solve_area(
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
     tighten: float = 0,
+    points=None,
 ) -> list[Piece]:
-    """Best pieces for one area: no time split if possible, then fewest bands."""
+    """Best pieces for one area: no time split if possible, then fewest bands.
+
+    With ``points`` (a :class:`~areaqnh.geometry.Gazetteer`), split lines
+    are re-drawn through named points where the tolerance still holds.
+    """
     mask = cell_mask(area.polygon, fld.lon, fld.lat) & (fld.elev_ft < low_level_ft)
     if not mask.any():
         return [
@@ -275,9 +282,37 @@ def solve_area(
                 warnings.append(f"the {t:.1f} hPa boundary has {n} pieces; described by the longest")
             if line is None:
                 warnings.append(f"no boundary line found at {t:.1f} hPa")
-        issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
-        pieces.append(Piece(area.id, r.start, r.end, issued, lines, warnings))
+        bands, labels = r.bands, None
+        if len(r.bands) > 1:
+            snapped = _snap(fld, area, mask, r, polys, lines, points, tol, max_diff)
+            if snapped is not None:
+                bands, polys, lines, labels = snapped.bands, snapped.polygons, snapped.lines, snapped.labels
+                warnings = [w for w in warnings if "pieces" not in w]
+            else:
+                warnings.append("split lines kept as isobars: no simplified line met the tolerance")
+        issued = [IssuedBand(b.value, b, poly) for b, poly in zip(bands, polys)]
+        pieces.append(Piece(area.id, r.start, r.end, issued, lines, warnings, labels))
     return pieces
+
+
+def _snap(fld: Field, area: Area, mask, r: "_PeriodResult", polys, lines, points, tol, max_diff):
+    """Snapped split lines for a piece: largest radius that keeps the tolerance."""
+    from .snapping import SNAP_RADII_KM, snap_piece
+
+    idx = fld.period_slice(r.start, r.end)
+    q = fld.qnh[idx]
+    hi, lo = q.max(axis=0)[mask], q.min(axis=0)[mask]
+    xx, yy = np.meshgrid(fld.lon, fld.lat)
+    cell = float(max(np.abs(np.diff(fld.lon)).min(), np.abs(np.diff(fld.lat)).min()))
+    radii = SNAP_RADII_KM if points is not None else (0.0,)
+    for radius in radii:
+        out = snap_piece(
+            area.polygon, cell, xx[mask], yy[mask], hi, lo, polys, lines,
+            points, radius, tol, max_diff,
+        )
+        if out is not None:
+            return out
+    return None
 
 
 def _overlaps(a: Piece, b: Piece) -> bool:
@@ -339,6 +374,7 @@ def solve(
     max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
     low_level_ft: float = LOW_LEVEL_FT,
     bin_width: float = 0.1,
+    points=None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -356,7 +392,8 @@ def solve(
         key = (aid, tighten[aid])
         if key not in cache:
             cache[key] = solve_area(
-                fld, by_id[aid], start, end, tol, max_diff, low_level_ft, bin_width, tighten[aid]
+                fld, by_id[aid], start, end, tol, max_diff, low_level_ft, bin_width, tighten[aid],
+                points,
             )
         return [dataclasses.replace(p, bands=[dataclasses.replace(b) for b in p.bands]) for p in cache[key]]
 
