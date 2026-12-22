@@ -252,8 +252,11 @@ class _FakeClient:
         _write_grib(target, run, step)
 
 
-def test_fetch_ecmwf_field_interpolates_hourly(tmp_path):
+def test_fetch_ecmwf_field_interpolates_hourly(tmp_path, monkeypatch):
     pytest.importorskip("eccodes")
+    # This test checks the model terrain; the real-ground correction of the
+    # low-level heights is tested on its own below.
+    monkeypatch.setattr(sources, "_low_ground", lambda: None)
     client = _FakeClient(None, fail_first=True)
     start = np.datetime64("2026-12-22T10:00")
     fld = sources.fetch_ecmwf_field(
