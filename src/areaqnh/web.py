@@ -25,6 +25,7 @@ from shapely.geometry import mapping, shape
 
 from . import sources, synthetic, zones
 from .geometry import Gazetteer, Location
+from .labels import add_label_points
 from .solver import Area, Field, solve
 from .verify import Observation, verify
 
@@ -94,13 +95,15 @@ def _hourly_isobars(fld: Field, start, hours: int, bbox, step: float = 2.0) -> l
 
 
 def _areas_geojson(areas: list[Area]) -> dict:
-    return {
-        "type": "FeatureCollection",
-        "features": [
-            {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
-            for a in areas
-        ],
-    }
+    return add_label_points(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
+                for a in areas
+            ],
+        }
+    )
 
 
 def _parse_obs(text: str) -> list[Observation]:
@@ -320,12 +323,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         gaz = None
 
     sol = solve(fld, areas, window, tol=5 - margin, points=gaz)
-    geo = sol.to_geojson()
-    for feat in geo["features"]:
-        g = shape(feat["geometry"])
-        if not g.is_empty:
-            pt = g.representative_point()
-            feat["properties"]["label_at"] = [round(pt.x, 4), round(pt.y, 4)]
+    geo = add_label_points(sol.to_geojson())
     end = window + np.timedelta64(3, "h")
     in_window = [o for o in obs if window <= o.time <= end]
     report = verify(geo, in_window) if in_window else None
