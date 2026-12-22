@@ -46,6 +46,7 @@ pip install -e ".[dev]"
 pytest -q
 areaqnh serve                   # web page at http://127.0.0.1:8000
 areaqnh demo                    # synthetic scenarios -> examples/output/
+areaqnh example                 # real past events: cyclones, east coast low, troughs
 ```
 
 ## Web page
@@ -54,9 +55,12 @@ areaqnh demo                    # synthetic scenarios -> examples/output/
 http://127.0.0.1:8000, styled like faggian.dev/blog: a full-screen map of
 Australia with floating panels.
 
-- **Top bar:** data source: the real ECMWF forecast, or your own files.
-  If no ECMWF source can be reached the page says so; it never swaps in
-  made-up data. The made-up examples are for testing only: open
+- **Top bar:** data source: the real ECMWF forecast, past events, or your
+  own files. If no ECMWF source can be reached the page says so; it never
+  swaps in other data. **Past events** opens a picker of real past
+  forecasts (see [Past events](#past-events)); the title bar marks them
+  as an example, not the live forecast. Link straight to one with
+  `/?example=tc-zelia`. The made-up examples are for testing only: open
   `/?example=front` (or `calm`, `deepening-low`).
 - **Map:** the issued values shaded by QNH (lighter is lower), forecast
   isobars every 2 hPa for the hour shown, zone outlines, stations within
@@ -190,7 +194,33 @@ areaqnh verify --solution solution.geojson --obs obs.csv
 - `obs.csv`: `time,lon,lat,elev_ft,qnh` and optional `station`.
 - `--margin` holds back part of the ±5 hPa budget for forecast error.
 
-## Examples
+## Past events
+
+Real ECMWF IFS forecasts of hard weather, saved with the package so they
+run offline: `areaqnh example` (or one name, e.g. `areaqnh example
+tc-zelia`), or **Past events** on the page.
+
+| Name | Event | Windows (UTC) | What it tests |
+| --- | --- | --- | --- |
+| `tc-zelia` | Severe Tropical Cyclone Zelia crosses the Pilbara coast, 14 Feb 2025 | 04/07, 07/10 | A compact low near 976 hPa on the coast: 30 hPa across Area 68, points falling or rising almost 10 hPa in 3 hours |
+| `tc-alfred` | Tropical Cyclone Alfred off south-east Queensland, 7 Mar 2025 | 04/07, 07/10 | A 994 hPa low just off the coastal zones: many bands in Areas 40, 20 and 24 |
+| `ecl-july-2025` | East coast low off New South Wales, 1 Jul 2025 | 10/13, 13/16 | A 985 hPa low just offshore: 5 to 6 bands in Areas 20 and 21, little room left for forecast error |
+| `troughs-dec-2025` | Three troughs at once, 20 Dec 2025 | 04/07, 07/10 | West coast trough, a trough from a low in the Bight, and an inland trough: shallow, so most zones keep one value |
+
+How each one is built (`tools/build_examples.py`, which downloads them
+again from ECMWF's copy on Google Cloud, no account needed):
+
+- **Forecast:** the run a forecaster would have had, about 10 hours old
+  at the start of the first window (for example the 18Z run for windows
+  from 04Z), with `msl`, `sp` and `2t` turned into QNH as for live data.
+- **Check:** the next run (6 hours later) sampled at aerodromes below
+  1,000 ft stands in for station observations, which aren't openly
+  archived. It measures how the issued values hold up against a newer
+  forecast, so misses there are forecast change, not solver error.
+- **Storage:** QNH to 0.01 hPa and terrain to the nearest foot, about
+  350 kB per event. ECMWF open data is CC BY 4.0, © ECMWF.
+
+## Made-up examples
 
 `areaqnh demo` runs three made-up pressure fields over the real zones:
 a cold front with a high and a heat low (`front`), an east coast low

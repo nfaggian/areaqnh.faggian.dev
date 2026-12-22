@@ -111,6 +111,8 @@
 
   // ---- state ------------------------------------------------------------------
   let source = 'live';
+  let exampleName = null;
+  let catalogue = [];
   let data = null;
   let hour = 0; // 0..2 within the window
   let fitted = false;
@@ -124,6 +126,7 @@
     front: 'Example: a made-up pressure field with a cold front, a high and a heat low.',
     'deepening-low': 'Example: a made-up east coast low deepening fast, so Area 24 splits in time.',
     calm: 'Example: a made-up slack pressure pattern.',
+    example: 'Past events, not the live forecast: the ECMWF forecast a forecaster had at the time (CC BY 4.0, © ECMWF), saved with the page.',
     upload: 'Your own forecast field and areas, solved on this machine.',
   };
 
@@ -146,7 +149,8 @@
       body.source = 'live';
       if (files.areas_geojson) body.areas_geojson = files.areas_geojson;
       if (opts.refreshObs) body.refresh_obs = true;
-    } else body.scenario = source;
+    } else if (source === 'example') body.example = exampleName;
+    else body.scenario = source;
     if (!opts.keepStatus) status(source === 'live' ? 'Fetching the ECMWF forecast and solving…' : 'Solving…');
     document.body.classList.add('busy');
     try {
@@ -174,10 +178,23 @@
     $('#uploads').hidden = !(src === 'upload' || src === 'live');
     $$('[data-for=upload]').forEach((el) => { el.hidden = src !== 'upload'; });
     $('#live-actions').hidden = src !== 'live';
+    $('#examples').hidden = src !== 'example';
+    if (src === 'example') { if (!exampleName && catalogue.length) exampleName = catalogue[0].name; showExample(); fitted = false; }
     $('#run-upload').hidden = src !== 'upload';
     if (run && src !== 'upload') solve({ newSource: true, refreshObs: src === 'live' });
   }
   $$('#sources button').forEach((b) => b.addEventListener('click', () => { stop(); pick(b.dataset.src); }));
+  function showExample() {
+    const ex = catalogue.find((e) => e.name === exampleName);
+    $('#example-pick').value = exampleName || '';
+    $('#example-card').innerHTML = ex
+      ? `<b>${esc(ex.when)}.</b> ${esc(ex.summary)} Issued from the ECMWF ${esc(ex.forecast_run.slice(11, 13))}Z run of ${esc(ex.forecast_run.slice(0, 10))}.`
+      : '';
+  }
+  $('#example-pick').addEventListener('change', (e) => {
+    stop(); exampleName = e.target.value; showExample(); fitted = false; solve({ newSource: true });
+    try { const u = new URL(location.href); u.searchParams.set('example', exampleName); history.replaceState(null, '', u); } catch (err) {}
+  });
   $('#f-field').addEventListener('change', async (e) => { files.field_npz_b64 = await readFile(e.target, true); });
   $('#f-areas').addEventListener('change', async (e) => { files.areas_geojson = await readFile(e.target, false); fitted = false; if (source === 'live') solve(); });
   $('#f-obs').addEventListener('change', async (e) => { files.obs_csv = await readFile(e.target, false); });
@@ -216,7 +233,9 @@
       track.append(box);
     }
     const s = new Date(data.window), e = new Date(s.getTime() + 3 * 3600e3);
-    $('#title-window').textContent = `${hh(s)}/${hh24(e)}Z · ${s.toISOString().slice(0, 10)}`;
+    const when = `${hh(s)}/${hh24(e)}Z · ${s.toISOString().slice(0, 10)}`;
+    if (data.example) $('#title-window').innerHTML = `<span class="ex-tag">Example</span>${esc(data.example.title)} · ${esc(when)}`;
+    else $('#title-window').textContent = when;
   }
   const stop = () => { if (playing) { clearInterval(playing); playing = null; $('#play').setAttribute('aria-pressed', 'false'); } };
   $('#play').addEventListener('click', () => {
@@ -542,7 +561,11 @@
         .addTo(layers.obs);
     }
     applyLayers();
-    if (!fitted) { map.fitBounds([[data.bbox[1], data.bbox[0]], [data.bbox[3], data.bbox[2]]], { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90] }); fitted = true; }
+    if (!fitted) {
+      const b = data.example ? data.example.focus : data.bbox;
+      map.fitBounds([[b[1], b[0]], [b[3], b[2]]], { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90] });
+      fitted = true;
+    }
     layoutLabels();
     renderLegend(lo, hi);
   }
@@ -616,7 +639,9 @@
         : 'No observations for this window.';
       return;
     }
-    note.textContent = data.synthetic
+    note.textContent = data.example
+      ? `Aerodromes below 1,000 ft scored against ECMWF's later ${data.example.check_run.slice(11, 13)}Z run, standing in for observations, which are not openly archived for past events.`
+      : data.synthetic
       ? 'Made-up stations: the forecast plus a made-up forecast error, to show what forecast error does to the ±5 hPa budget.'
       : 'Issued values against observed QNH at stations below 1,000 ft.';
     const o = v.overall, pct = (x) => `${(x * 100).toFixed(1)}%`;
@@ -634,16 +659,29 @@
 
   function renderAll() { renderTimeline(); redraw(); renderResults(); }
 
-  // The page uses the real ECMWF forecast. Made-up examples are for testing
-  // only and load with ?example=front (or calm, deepening-low).
-  const example = new URLSearchParams(location.search).get('example');
-  if (example && ['front', 'calm', 'deepening-low'].includes(example)) {
-    source = example;
-    $('#src-note').textContent = 'Test mode: ' + notes[example];
-    $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
-    solve({ newSource: true });
-  } else {
-    pick('live', false);
-    solve({ newSource: true, refreshObs: true });
+  // The page opens on the real ECMWF forecast. Past events (real ECMWF
+  // forecasts of cyclones, an east coast low and troughs) are under "Past
+  // events" and load directly with ?example=tc-zelia. Made-up examples are
+  // for testing only and load with ?example=front (or calm, deepening-low).
+  async function start() {
+    try {
+      const r = await fetch('/api/examples');
+      catalogue = (await r.json()).examples || [];
+    } catch (e) { catalogue = []; }
+    $('#example-pick').innerHTML = catalogue.map((e) => `<option value="${esc(e.name)}">${esc(e.title)} · ${esc(e.when)}</option>`).join('');
+    const example = new URLSearchParams(location.search).get('example');
+    if (example && catalogue.some((e) => e.name === example)) {
+      exampleName = example;
+      pick('example');
+    } else if (example && ['front', 'calm', 'deepening-low'].includes(example)) {
+      source = example;
+      $('#src-note').textContent = 'Test mode: ' + notes[example];
+      $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+      solve({ newSource: true });
+    } else {
+      pick('live', false);
+      solve({ newSource: true, refreshObs: true });
+    }
   }
+  start();
 })();

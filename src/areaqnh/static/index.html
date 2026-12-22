@@ -21,6 +21,7 @@
   <div class="title"><b>Area QNH</b><span id="title-window">Australia</span></div>
   <div class="chips" id="sources" role="group" aria-label="Data source">
     <button type="button" data-src="live" aria-pressed="true">ECMWF forecast</button>
+    <button type="button" data-src="example" aria-pressed="false">Past events</button>
     <button type="button" data-src="upload" aria-pressed="false">Your files</button>
   </div>
   <nav class="links" aria-label="Site">
@@ -35,6 +36,11 @@
   <div class="panel-body">
     <small class="k">Data</small>
     <p class="hint" id="src-note"></p>
+    <div class="examples" id="examples" hidden>
+      <label for="example-pick">Example <span>not the live forecast</span></label>
+      <select id="example-pick"></select>
+      <p class="hint" id="example-card"></p>
+    </div>
     <div class="uploads" id="uploads" hidden>
       <label data-for="upload">Forecast field <span>.npz: lon, lat, times, qnh, elev_ft</span><input type="file" id="f-field" accept=".npz"></label>
       <label>Areas <span>optional .geojson with an id per area</span><input type="file" id="f-areas" accept=".geojson,.json"></label>
