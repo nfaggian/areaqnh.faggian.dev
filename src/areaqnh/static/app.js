@@ -31,9 +31,9 @@
   $('#theme').addEventListener('click', () => {
     const t = current() === 'dark' ? 'light' : 'dark'; root.dataset.theme = t;
     try { localStorage.setItem('theme', t); } catch (e) {}
-    sync(); strip(); setTiles(); redraw();
+    sync(); strip(); setTiles(); drawBase(); redraw();
   });
-  mq.addEventListener('change', () => { if (!root.dataset.theme) { sync(); strip(); setTiles(); redraw(); } });
+  mq.addEventListener('change', () => { if (!root.dataset.theme) { sync(); strip(); setTiles(); drawBase(); redraw(); } });
   addEventListener('resize', strip);
   sync(); strip();
 
@@ -54,29 +54,56 @@
     .setView([-27, 134], 4.5);
   L.control.zoom({ position: 'topright' }).addTo(map);
   const canvas = L.canvas({ padding: 0.3 });
-  let tiles = null;
-  function setTiles() {
-    const style = current() === 'dark' ? 'dark_nolabels' : 'light_nolabels';
-    if (tiles) map.removeLayer(tiles);
-    tiles = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`, {
-      subdomains: 'abcd', maxZoom: 12,
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',
-    }).addTo(map);
-    tiles.bringToBack();
-  }
-  setTiles();
+  map.createPane('base'); map.getPane('base').style.zIndex = 250;
+  map.createPane('baselines'); map.getPane('baselines').style.zIndex = 420; map.getPane('baselines').style.pointerEvents = 'none';
+  map.createPane('error'); map.getPane('error').style.zIndex = 380; map.getPane('error').style.pointerEvents = 'none';
+  map.attributionControl.addAttribution('Coastline and borders: <a href="https://www.naturalearthdata.com">Natural Earth</a>');
   const layers = {
     bands: L.layerGroup(), labels: L.layerGroup(), isobars: L.layerGroup(),
-    zones: L.layerGroup(), obs: L.layerGroup(), points: L.layerGroup(),
+    zones: L.layerGroup(), obs: L.layerGroup(), points: L.layerGroup(), error: L.layerGroup(),
+    land: L.layerGroup(), borders: L.layerGroup(), states: L.layerGroup(), tiles: null,
   };
-  const shown = { bands: true, isobars: true, zones: true, obs: true, points: false };
+  const shown = { error: false, bands: true, isobars: true, zones: true, obs: true, points: false, land: true, borders: true, states: true, tiles: true };
   const applyLayers = () => {
     for (const [k, l] of Object.entries(layers)) {
+      if (!l) continue;
       const on = k === 'labels' ? shown.bands : shown[k];
       if (on && !map.hasLayer(l)) l.addTo(map); else if (!on && map.hasLayer(l)) map.removeLayer(l);
     }
+    if (layers.tiles && map.hasLayer(layers.tiles)) layers.tiles.bringToBack();
   };
-  $$('#layers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); }));
+  function setTiles() {
+    const style = current() === 'dark' ? 'dark_nolabels' : 'light_nolabels';
+    if (layers.tiles && map.hasLayer(layers.tiles)) map.removeLayer(layers.tiles);
+    layers.tiles = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`, {
+      subdomains: 'abcd', maxZoom: 12,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',
+    });
+    applyLayers();
+  }
+  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'error' && data) redraw(); }));
+  setTiles();
+
+  // Bundled base map (Natural Earth), drawn locally so it shows without tiles.
+  let basemap = null;
+  function drawBase() {
+    if (!basemap) return;
+    ['land', 'borders', 'states'].forEach((k) => layers[k].clearLayers());
+    L.geoJSON(basemap.countries, {
+      pane: 'base', interactive: false,
+      style: (f) => ({ stroke: false, fill: true, fillColor: f.properties.iso === 'AUS' ? css('--raise') : css('--surface'), fillOpacity: 1 }),
+    }).addTo(layers.land);
+    L.geoJSON(basemap.countries, {
+      pane: 'baselines', interactive: false,
+      style: { color: css('--muted'), weight: 1, opacity: 0.9, fill: false },
+    }).addTo(layers.borders);
+    L.geoJSON(basemap.states, {
+      pane: 'baselines', interactive: false,
+      style: { color: css('--faint'), weight: 0.8, opacity: 0.8, dashArray: '4 3', fill: false },
+    }).addTo(layers.states);
+    applyLayers();
+  }
+  fetch('/basemap.json').then((r) => r.json()).then((j) => { basemap = j; drawBase(); }).catch(() => {});
 
   // ---- state ------------------------------------------------------------------
   let source = 'live';
@@ -122,11 +149,6 @@
       const res = await fetch('/api/solve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const json = await res.json();
       if (!res.ok) {
-        if (source === 'live' && !data) {
-          status(`${json.error || 'The live forecast failed.'} Showing the front example instead.`, true);
-          pick('front', false);
-          return solve({ newSource: true, keepStatus: true });
-        }
         status(json.error || 'Something went wrong.', true);
         return;
       }
@@ -217,13 +239,91 @@
     return `<b>Area ${esc(zid)}</b>` + rows.map((p) => `<div class="mono">${esc(p.period)}: ${p.values.join(', ') || '—'} hPa · worst ${p.max_error_hpa.toFixed(1)}</div>`).join('');
   }
 
+  const DATA_LAYERS = ['bands', 'labels', 'isobars', 'zones', 'obs', 'points', 'error'];
+
+  // ---- forecast error: issued Area QNH minus forecast QNH --------------------
+  // Diverging blue <-> red with a neutral grey midpoint (validated palette).
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const ERR_MAX = 5;
+  const errColors = () => current() === 'dark'
+    ? { neg: hex('#338ced'), mid: hex('#383838'), pos: hex('#eb6263') }
+    : { neg: hex('#257de0'), mid: hex('#efefef'), pos: hex('#ec4647') };
+  const errRgb = (e, c) => {
+    const t = Math.min(Math.abs(e) / ERR_MAX, 1), pole = e < 0 ? c.neg : c.pos;
+    return c.mid.map((m, i) => Math.round(m + (pole[i] - m) * t));
+  };
+  const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+  const imerc = (y) => (360 / Math.PI) * Math.atan(Math.exp(y)) - 90;
+  const errDecoded = {};
+  function errValues(h) {
+    const g = data.error_grid; if (!g || !g.hours[h]) return null;
+    const key = data.window + h;
+    if (!errDecoded[key]) {
+      const bin = atob(g.hours[h]), a = new Int8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) a[i] = (bin.charCodeAt(i) << 24) >> 24;
+      errDecoded[key] = a;
+    }
+    return errDecoded[key];
+  }
+  function errAt(latlng) {
+    const g = data && data.error_grid, a = g && errValues(hour);
+    if (!a) return null;
+    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1), dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
+    const i = Math.round((latlng.lng - g.lon[0]) / dx), j = Math.round((latlng.lat - g.lat[0]) / dy);
+    if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) return null;
+    const v = a[j * g.nx + i];
+    return v === -128 ? null : v === -127 ? 'high' : v / g.scale;
+  }
+  function drawError() {
+    const g = data.error_grid, a = errValues(hour);
+    if (!a) return;
+    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1), dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
+    const south = Math.min(g.lat[0], g.lat[1]) - Math.abs(dy) / 2, north = Math.max(g.lat[0], g.lat[1]) + Math.abs(dy) / 2;
+    const west = Math.min(g.lon[0], g.lon[1]) - Math.abs(dx) / 2, east = Math.max(g.lon[0], g.lon[1]) + Math.abs(dx) / 2;
+    // Rows are laid out in Mercator so the picture lines up with the map.
+    // Ground above 1,000 ft (outside the rule) gets a thin diagonal hatch.
+    const S = 4, W = g.nx * S, H = g.ny * S, yN = merc(north), yS = merc(south), c = errColors();
+    const hatch = hex(current() === 'dark' ? '#8a8a8a' : '#9a9a9a');
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
+    for (let r = 0; r < H; r++) {
+      const lat = imerc(yN + ((r + 0.5) / H) * (yS - yN));
+      const j = Math.round((lat - g.lat[0]) / dy);
+      if (j < 0 || j >= g.ny) continue;
+      for (let x = 0; x < W; x++) {
+        const v = a[j * g.nx + Math.floor(x / S)]; if (v === -128) continue;
+        const o = (r * W + x) * 4;
+        if (v === -127) {
+          if ((x + r) % 7 !== 0) continue;
+          img.data[o] = hatch[0]; img.data[o + 1] = hatch[1]; img.data[o + 2] = hatch[2]; img.data[o + 3] = 200;
+          continue;
+        }
+        const [R, G, B] = errRgb(v / g.scale, c);
+        img.data[o] = R; img.data[o + 1] = G; img.data[o + 2] = B; img.data[o + 3] = 225;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    L.imageOverlay(cv.toDataURL(), [[south, west], [north, east]], { pane: 'error', className: 'err-img', interactive: false }).addTo(layers.error);
+  }
+  const errTip = L.tooltip({ direction: 'top', offset: [0, -8], className: 'err-tip' });
+  map.on('mousemove', (e) => {
+    const v = shown.error && data ? errAt(e.latlng) : null;
+    if (v == null) { if (map.hasLayer(errTip)) map.removeLayer(errTip); return; }
+    errTip.setLatLng(e.latlng).setContent(v === 'high' ? 'Ground above 1,000 ft: not scored'
+      : `Issued − forecast <b>${v > 0 ? '+' : ''}${v.toFixed(1)} hPa</b>`);
+    if (!map.hasLayer(errTip)) errTip.addTo(map);
+  });
+  map.on('mouseout', () => { if (map.hasLayer(errTip)) map.removeLayer(errTip); });
+
   function redraw() {
     if (!data) return;
-    Object.values(layers).forEach((l) => l.clearLayers());
+    DATA_LAYERS.forEach((k) => layers[k].clearLayers());
     for (const k in zoneLayers) delete zoneLayers[k];
     const vals = data.solution.features.map((f) => f.properties.value);
     const lo = Math.min(...vals), hi = Math.max(...vals);
     const bg = css('--bg'), text = css('--text'), muted = css('--muted'), cell = css('--cell');
+
+    if (data.error_grid) drawError();
 
     // isobars for this hour (falls back to the window mean)
     const iso = (data.isobars_hourly && data.isobars_hourly[hour]) || data.isobars;
@@ -280,6 +380,11 @@
     renderLegend(lo, hi);
   }
 
+  function fitPanel() {
+    const h = $('#legend').offsetHeight;
+    $('#settings').style.bottom = (h ? Math.max(96, h + 32) : 96) + 'px';
+  }
+
   function renderLegend(lo, hi) {
     const cell = css('--cell'), bg = css('--bg'), good = css('--accent'), bad = css('--bad');
     $('#legend').innerHTML = `
@@ -288,7 +393,15 @@
         <span><svg width="22" height="8"><path d="M1 4h20" stroke="${css('--muted')}" stroke-dasharray="3 4"/></svg>Isobar, 2 hPa</span>
         ${data.observations.length ? `<span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="${good}" stroke="${bg}" stroke-width="1.5"/></svg>Within ±5</span>
         <span><svg width="12" height="12"><path d="M2 2l8 8M10 2L2 10" stroke="${bad}" stroke-width="2.2" stroke-linecap="round"/></svg>Outside</span>` : ''}
-      </div>`;
+      </div>${shown.error && data.error_grid ? errLegend() : ''}`;
+    fitPanel();
+  }
+
+  function errLegend() {
+    const c = errColors(), rgb = (e) => `rgb(${errRgb(e, c).join(',')})`;
+    return `<div class="err-legend"><small class="k">Issued − forecast QNH, this hour</small>
+      <div class="ramp"><span>−5</span><i style="background:linear-gradient(90deg,${rgb(-5)},${rgb(0)},${rgb(5)})"></i><span>+5 hPa</span></div>
+      <small class="hint">Blue: issued below the forecast. Red: above. Hatched: ground above 1,000 ft, not scored. Worst this window: ${data.error_grid.max_abs_hpa.toFixed(1)} hPa.</small></div>`;
   }
 
   function renderResults() {
@@ -296,6 +409,7 @@
     const flags = [];
     for (const c of data.conflicts) flags.push(`<p class="flag bad">${esc(c)}</p>`);
     for (const n of data.notes) flags.push(`<p class="flag">${esc(n)}</p>`);
+    if (data.provenance) flags.push(`<p class="hint">${esc(data.provenance)}</p>`);
     for (const a of data.attribution || []) flags.push(`<p class="hint">${esc(a)}</p>`);
     $('#flags').innerHTML = flags.join('');
 
@@ -338,6 +452,16 @@
 
   function renderAll() { renderTimeline(); redraw(); renderResults(); }
 
-  pick('live', false);
-  solve({ newSource: true, refreshObs: true });
+  // The page uses the real ECMWF forecast. Made-up examples are for testing
+  // only and load with ?example=front (or calm, deepening-low).
+  const example = new URLSearchParams(location.search).get('example');
+  if (example && ['front', 'calm', 'deepening-low'].includes(example)) {
+    source = example;
+    $('#src-note').textContent = 'Test mode: ' + notes[example];
+    $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+    solve({ newSource: true });
+  } else {
+    pick('live', false);
+    solve({ newSource: true, refreshObs: true });
+  }
 })();

@@ -46,7 +46,7 @@ def cmd_solve(args) -> int:
         gaz = Gazetteer.from_csv(args.gazetteer)
     else:
         gaz = None if args.no_points else load_points()
-    sol = solve(fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin)
+    sol = solve(fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin, points=gaz)
     print(sol.messages(gazetteer=gaz, amendment=args.amd))
     if args.geojson:
         Path(args.geojson).write_text(json.dumps(sol.to_geojson()))
@@ -70,11 +70,14 @@ def cmd_demo(args) -> int:
     areas = synthetic.areas()
     (out / "areas.geojson").write_text(json.dumps(_areas_geojson(areas)))
     window = synthetic.DAY + np.timedelta64(1, "h")
+    from .zones import load_points
+
+    gaz = load_points()
     for scenario in args.scenarios or synthetic.SCENARIOS:
         fld = synthetic.field(scenario)
         fld.save(out / f"{scenario}.npz")
-        sol = solve(fld, areas, window, tol=5 - args.margin)
-        text = sol.messages()
+        sol = solve(fld, areas, window, tol=5 - args.margin, points=gaz)
+        text = sol.messages(gazetteer=gaz)
         (out / f"{scenario}.txt").write_text(text + "\n")
         geo = sol.to_geojson()
         (out / f"{scenario}.geojson").write_text(json.dumps(geo))
@@ -115,6 +118,11 @@ def cmd_fetch_field(args) -> int:
     else:
         fld = sources.fetch_ecmwf_field(bbox, start, end, source=args.mirror)
         credit = sources.ECMWF_ATTRIBUTION
+        prov = fld.provenance
+        name = sources.ECMWF_SOURCE_NAMES.get(prov["source"], "the local cache")
+        print(f"ECMWF run {prov['run']} from {name}")
+        for f in prov["failed"]:
+            print(f"  skipped {f}")
     fld.save(args.out)
     print(f"wrote {args.out}: {fld.lat.size} x {fld.lon.size} grid, {fld.times.size} hours")
     print(credit)
@@ -127,8 +135,32 @@ def cmd_fetch_obs(args) -> int:
     obs = sources.fetch_bom_observations(args.states.split(","))
     added = sources.append_observations(args.out, obs)
     print(f"{len(obs)} stations reported QNH; {added} new rows in {args.out}")
+    for f in getattr(obs, "failed", []):
+        print(f"  could not fetch {f}")
     print(sources.BOM_ATTRIBUTION)
     return 0
+
+
+def cmd_check_sources(args) -> int:
+    """Try every forecast source and the BoM observations; report each."""
+    from . import sources
+    from .web import live_windows
+
+    start = live_windows()[0]
+    rows = sources.check_ecmwf_sources(start, start + np.timedelta64(3, "h"))
+    for r in rows:
+        mark = "ok  " if r["ok"] else "FAIL"
+        print(f"{mark} {r['name']:<38} {r['seconds']:>5.1f}s  {r['detail']}")
+    try:
+        obs = sources.fetch_bom_observations(["VIC"])
+        print(f"ok   BoM observations (anonymous FTP)        {len(obs)} Victorian stations")
+        obs_ok = True
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL BoM observations (anonymous FTP)        {exc}")
+        obs_ok = False
+    good = sum(r["ok"] for r in rows)
+    print(f"{good} of {len(rows)} forecast sources answered; the page tries them in this order.")
+    return 0 if good and obs_ok else 1
 
 
 def main(argv=None) -> int:
@@ -174,7 +206,8 @@ def main(argv=None) -> int:
     ff = sub.add_parser("fetch-field", help="ECMWF IFS forecast QNH (Australian domain)")
     ff.add_argument("--provider", choices=["ecmwf", "open-meteo"], default="ecmwf",
                     help="ECMWF open data 0.25° 3-hourly (default) or Open-Meteo 9 km hourly")
-    ff.add_argument("--mirror", default="ecmwf", help="ecmwf-opendata source: ecmwf, aws, azure, google")
+    ff.add_argument("--mirror", default="auto",
+                    help="auto (default: ECMWF, then its Google, Amazon and Azure copies), or one of ecmwf, google, aws, azure")
     ff.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T10:00Z")
     g = ff.add_mutually_exclusive_group()
     g.add_argument(
@@ -187,9 +220,12 @@ def main(argv=None) -> int:
     ff.set_defaults(func=cmd_fetch_field)
 
     fo = sub.add_parser("fetch-obs", help="latest BoM station QNH (anonymous FTP, personal use)")
-    fo.add_argument("--states", default="VIC,NSW,TAS,SA", help="comma-separated, e.g. VIC,NSW")
+    fo.add_argument("--states", default="NSW,NT,QLD,SA,TAS,VIC,WA", help="comma-separated, e.g. VIC,NSW")
     fo.add_argument("--out", default=str(Path.home() / ".cache" / "areaqnh" / "bom-obs.csv"))
     fo.set_defaults(func=cmd_fetch_obs)
+
+    cs = sub.add_parser("check-sources", help="try each forecast source and the BoM observations")
+    cs.set_defaults(func=cmd_check_sources)
 
     args = ap.parse_args(argv)
     return args.func(args)

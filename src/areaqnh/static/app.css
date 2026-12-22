@@ -159,3 +159,6 @@ body.results-collapsed .leaflet-top.leaflet-right{right:12px}
   .leaflet-top.leaflet-right{right:12px;top:130px}
 }
 @media (prefers-reduced-motion:reduce){.panel{transition:none}}
+.err-img{image-rendering:pixelated}
+.err-legend{margin-top:8px;display:grid;gap:4px}
+.err-legend .hint{max-width:240px;color:var(--muted)}
