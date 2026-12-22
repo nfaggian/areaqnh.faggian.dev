@@ -646,32 +646,39 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
 
 
 def _components(lab: np.ndarray) -> np.ndarray:
-    """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere."""
+    """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere.
+
+    Each component's id is the smallest flat index in it. Union-find over
+    the grid edges, done on whole arrays: every round links the root of
+    each edge's larger end to the root of its smaller end, then compresses
+    the paths by pointer jumping. A root's parent only ever gets smaller
+    and comes from the same component, so the smallest index stays its
+    component's root.
+    """
     ny, nx = lab.shape
     idx = np.arange(lab.size).reshape(ny, nx)
-    comp = np.where(lab >= 0, idx, -1)
-    big = lab.size + 1
     down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
     right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
-    while True:
-        cur = np.where(comp >= 0, comp, big)
-        new = cur.copy()
-        new[1:, :] = np.where(down, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
-        new[:-1, :] = np.where(down, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
-        new[:, 1:] = np.where(right, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
-        new[:, :-1] = np.where(right, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
-        new = np.where(comp >= 0, new, -1)
-        # Pointer jumping: follow each id to its own id until it settles.
-        flat = new.ravel()
+    u = np.concatenate([idx[:-1, :][down], idx[:, :-1][right]])
+    v = np.concatenate([idx[1:, :][down], idx[:, 1:][right]])
+    parent = np.arange(lab.size)
+
+    def compress(par: np.ndarray) -> np.ndarray:
         while True:
-            jumped = np.where(flat >= 0, flat[np.maximum(flat, 0)], -1)
-            if np.array_equal(jumped, flat):
-                break
-            flat = jumped
-        new = flat.reshape(ny, nx)
-        if np.array_equal(new, comp):
-            return comp
-        comp = new
+            nxt = par[par]
+            if np.array_equal(nxt, par):
+                return par
+            par = nxt
+
+    while u.size:
+        ru, rv = parent[u], parent[v]
+        apart = ru != rv
+        if not apart.any():
+            break
+        u, v, ru, rv = u[apart], v[apart], ru[apart], rv[apart]
+        np.minimum.at(parent, np.maximum(ru, rv), np.minimum(ru, rv))
+        parent = compress(parent)
+    return np.where(lab >= 0, parent.reshape(ny, nx), -1)
 
 
 def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: int = 4, edges: bool = True):

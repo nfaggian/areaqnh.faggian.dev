@@ -107,3 +107,23 @@ def test_margin_shrinks_tolerance():
     q = np.array([1010.0, 1018.5])
     assert len(solve_bands(q, q, tol=5)) == 1
     assert len(solve_bands(q, q, tol=4)) == 2
+
+
+def test_bin_value_costs_match_summed_value_errors():
+    from areaqnh.bands import bin_value_costs, value_errors
+
+    rng = np.random.default_rng(1)
+    for trial in range(60):
+        n, nt = int(rng.integers(1, 2000)), int(rng.integers(1, 6))
+        samples = rng.uniform(980, 1030, n)[:, None] + rng.normal(0, 2, (n, nt))
+        if trial % 4 == 0:
+            samples = np.round(samples)  # samples exactly on whole hPa
+        keys = np.floor(samples.mean(axis=1) / 0.1).astype(np.int64)
+        uniq, inv = np.unique(keys, return_inverse=True)
+        vmin = int(np.floor(samples.min() - 5)) - 1
+        nv = int(np.ceil(samples.max() + 5)) + 1 - vmin + 1
+        order = np.argsort(inv, kind="stable")
+        starts = np.searchsorted(inv[order], np.arange(uniq.size))
+        ref = np.add.reduceat(value_errors(samples[order], np.arange(vmin, vmin + nv)), starts, axis=0)
+        got = bin_value_costs(samples, inv, uniq.size, vmin, nv)
+        assert np.allclose(got, ref, rtol=0, atol=1e-9), trial
