@@ -29,6 +29,9 @@ from .scoring import Complexity, Score, SplitWeights, extra_parts, line_complexi
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
+FREE_RANGE_HPA = 30
+"""How far from its median QNH an area with no low ground may be set."""
+
 TIGHTEN_STEP = 1.0
 """hPa by which the neighbour retry makes an area's banding stricter each time."""
 
@@ -373,6 +376,8 @@ def _band_area(
     area = grid.area
     if not grid.cells.any():
         return [Piece(area.id, start, end, [], [], ["no grid points in this area"])]
+    if grid.no_low_ground:
+        return [_free_piece(grid, start, end)]
 
     solved: dict[tuple, list | None] = {}
 
@@ -419,14 +424,43 @@ def _band_area(
         ]
         polys = band_polygons(grid.x, grid.y, r.mid, thresholds, area.polygon)
         issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
-        warnings = []
-        if grid.no_low_ground:
-            warnings.append(
-                "no ground below 1,000 ft: the value suits the whole area, "
-                "though the accuracy rule has no low-level points here"
-            )
-        pieces.append(Piece(area.id, r.start, r.end, issued, [], warnings))
+        pieces.append(Piece(area.id, r.start, r.end, issued, []))
     return pieces
+
+
+NO_LOW_GROUND = (
+    "no ground below 1,000 ft: the accuracy rule has no points here, so the "
+    "value follows the area's QNH and its neighbours"
+)
+
+
+def _free_piece(grid: _AreaGrid, start, end) -> Piece:
+    """One value for an area with no ground below 1,000 ft.
+
+    The ±5 hPa rule has no points to hold at, so the band accepts any value
+    within ``FREE_RANGE_HPA`` of the area's median QNH (the neighbour rule
+    still applies) and prefers that median. Over a hot plateau the QNH
+    reduced from high ground runs well below the lowland around it, and a
+    band held to ±5 hPa of it would clash with every neighbour.
+    """
+    hi, lo = grid.hi_lo(start, end)
+    hi, lo = hi[grid.cells], lo[grid.cells]
+    mid = (hi + lo) / 2
+    centre = int(round(float(np.median(mid))))
+    band = Band(
+        value=centre,
+        lower=centre - FREE_RANGE_HPA,
+        upper=centre + FREE_RANGE_HPA,
+        preferred=centre,
+        hi=float(hi.max()),
+        lo=float(lo.min()),
+        m_min=float(mid.min()),
+        m_max=float(mid.max()),
+        n_cells=int(hi.size),
+    )
+    return Piece(
+        grid.area.id, start, end, [IssuedBand(centre, band, grid.area.polygon)], [], [NO_LOW_GROUND]
+    )
 
 
 def _band_stats(value: int, hi: np.ndarray, lo: np.ndarray, tol: float) -> Band:
@@ -783,6 +817,8 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
         grid = grids[p.area_id]
         for b in p.bands:
             b.checked_error = grid.worst(b.polygon, b.value, p.start, p.end)
+            if grid.no_low_ground:
+                continue  # no low-level points: nothing for the rule to hold at
             if b.checked_error > tol + 1e-6:
                 conflicts.append(
                     f"area {p.area_id} {p.period}: {b.value} is up to "

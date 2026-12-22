@@ -408,3 +408,25 @@ def test_area_with_no_low_ground_still_gets_a_value():
     (piece,) = sol.pieces
     assert piece.bands and 1011 <= piece.bands[0].value <= 1014
     assert any("no ground below 1,000 ft" in w for w in piece.warnings)
+
+
+def test_plateau_with_no_low_ground_follows_its_neighbours():
+    # A hot plateau (all above 1,000 ft) whose reduced QNH runs well below
+    # the lowland next to it (16 hPa). The accuracy rule has no points on the
+    # plateau, so its value must bend to meet the neighbour rule rather
+    # than cause a conflict.
+    lon = np.round(np.arange(0.0, 4.01, 0.25), 4)
+    lat = np.round(np.arange(0.0, 2.01, 0.25), 4)
+    times = np.datetime64("2026-12-22T07:00") + np.arange(4).astype("timedelta64[h]")
+    xx, _ = np.meshgrid(lon, lat)
+    plateau = xx < 2.0
+    qnh = np.stack([np.where(plateau, 1000.0, 1016.0) for _ in times])
+    elev = np.where(plateau, 1800.0, 200.0)
+    fld = Field(lon, lat, times, qnh, elev)
+    areas = [Area("66", shapely.box(0.0, 0.0, 1.7, 2.0)), Area("64", shapely.box(1.7, 0.0, 4.0, 2.0))]
+    sol = solve(fld, areas, times[0])
+    assert sol.ok, sol.conflicts
+    v = {p.area_id: [b.value for b in p.bands] for p in sol.pieces}
+    assert len(v["66"]) == 1
+    assert all(abs(v["66"][0] - x) <= 5 for x in v["64"])
+    assert any("no ground below 1,000 ft" in w for p in sol.pieces if p.area_id == "66" for w in p.warnings)
