@@ -193,6 +193,20 @@ loosest level at which the whole solution still meets the neighbour rule
 become unnecessary once other areas were tightened, and this keeps each
 area split no more finely than its clashes need.
 
+Before tightening, the retry tries one cheaper step: **splitting off an
+area's high ground**. The accuracy rule only holds at ground below 1,000 ft,
+so when an area's low ground is a small part of it (a valley in one corner
+of a plateau, like area 66), one value for the whole area is tied to that
+corner and can clash with neighbours that only touch the high ground. The
+split draws a four-cornered box (the smallest rotated rectangle round the
+low sample points, grown by one grid step): the box keeps the banded value,
+and the rest of the area becomes a band of its own that accepts any value
+within 30 hPa of its median QNH, subject to the neighbour rule (also against
+the box). This applies only when the low ground takes one value and the
+high ground is at least a tenth of the area. The message then reads, for
+example, `AREA 66: W OF 2353S11630E/YGIF 1006, REST 1011`. A split that is
+no longer needed once the clashes are resolved is dropped again.
+
 ## Final boundaries
 
 The error of a value `v` at a point is
