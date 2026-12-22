@@ -238,6 +238,12 @@ def describe_line(
     coords = list(simple.coords)
     if is_closed(line) and len(coords) > 1 and coords[0] == coords[-1]:
         coords = coords[:-1]
+    if is_closed(line) and len(coords) < 3:
+        # Simplifying a small ring can leave two points, which enclose
+        # nothing: take corners spread round the original ring instead.
+        ring = list(line.coords)[:-1]
+        idx = np.linspace(0, len(ring), max(max_points, 3), endpoint=False).astype(int)
+        coords = [ring[i] for i in idx]
     if len(coords) > max_points:
         # Keep the end points and evenly spaced interior vertices.
         idx = np.linspace(0, len(coords) - 1, max_points).round().astype(int)

@@ -155,3 +155,16 @@ def test_ring_round_one_named_point_is_written_as_coordinates():
     ring = LineString([(118.6, -20.3), (118.7, -20.3), (118.7, -20.45), (118.6, -20.45), (118.6, -20.3)])
     text = describe_line(ring, gaz, simplify_deg=0.01)
     assert "YPPD" not in text and text.count("/") >= 2
+
+
+def test_small_ring_keeps_at_least_three_corners():
+    import math
+    from shapely.geometry import LineString
+    from areaqnh.geometry import describe_line
+
+    # A ring about 0.2 degrees across: simplifying at 0.25 degrees would
+    # leave two points.
+    ring = LineString(
+        [(118.7 + 0.1 * math.cos(a), -20.3 + 0.1 * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 41)]
+    )
+    assert len(set(describe_line(ring).split("/"))) >= 3
