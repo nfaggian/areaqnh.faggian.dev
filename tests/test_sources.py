@@ -353,3 +353,37 @@ def test_bom_observations_keep_the_states_that_answer():
     assert obs == [] and len(obs.failed) == 1 and "IDW60920" in obs.failed[0]
     with pytest.raises(RuntimeError, match="could not fetch BoM"):
         sources.fetch_bom_observations(["WA"], fetch=fetch)
+
+
+def test_low_level_heights_use_real_low_ground():
+    from areaqnh.sources import low_level_heights
+
+    # A 0.02 degree mask over 0-1E, 0-1N with low ground only in the
+    # south-west corner (a valley the model cell average hides).
+    mlon = np.round(np.arange(0.01, 1.0, 0.02), 4)
+    mlat = np.round(np.arange(0.01, 1.0, 0.02), 4)
+    low = np.zeros((mlat.size, mlon.size), bool)
+    low[:5, :5] = True
+    lon = np.array([0.25, 0.75])
+    lat = np.array([0.25, 0.75])
+    model = np.array([[1500.0, 1500.0], [800.0, 2000.0]])
+    out = low_level_heights(lon, lat, model, mask=(mlon, mlat, low))
+    assert out[0, 0] < 1000  # valley found inside a high cell
+    assert out[0, 1] >= 1000
+    assert out[1, 0] >= 1000  # model said low, real ground is not
+    assert out[1, 1] == 2000
+    # Outside the mask the model height stands.
+    far = low_level_heights(np.array([5.25, 5.75]), np.array([5.25, 5.75]), model, mask=(mlon, mlat, low))
+    assert np.array_equal(far, model)
+
+
+def test_bundled_low_ground_mask_loads():
+    from areaqnh.sources import _low_ground
+
+    mlon, mlat, low = _low_ground()
+    assert low.shape == (mlat.size, mlon.size)
+    # Sea off Sydney is low; the Australian Alps near Kosciuszko are not.
+    def at(lo, la):
+        return low[np.abs(mlat - la).argmin(), np.abs(mlon - lo).argmin()]
+    assert at(152.0, -34.0)
+    assert not at(148.26, -36.45)
