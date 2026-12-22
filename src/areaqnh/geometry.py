@@ -218,7 +218,8 @@ class Gazetteer:
             self._lon = np.radians([loc.lon for loc in self.locations])
             self._seen = {}
         # The solver asks about the same corners at several radii: keep the
-        # closest location and its distance for each point asked about.
+        # closest location and its distance for each point asked about. Like
+        # the arrays above, this assumes ``locations`` is not changed later.
         key = (float(lon), float(lat))
         hit = self._seen.get(key)
         if hit is None:

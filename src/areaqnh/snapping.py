@@ -754,13 +754,13 @@ def _face_order(face: BaseGeometry, overlap: list[float], polys: list[BaseGeomet
 def _overlaps(face: BaseGeometry, polys: list[BaseGeometry], bounds: list) -> list[float]:
     """Area of ``face`` inside each band polygon, as far as the face order needs it.
 
-    Exactly ``face.intersection(poly).area`` except in one case: when the
-    face lies strictly inside one band, that band's entry is the face's own
-    area (the intersection is the face, so the two agree to rounding). The
-    order of :func:`_face_order` is the same either way, because every
-    other band then has zero or only a rounding sliver of overlap, and
-    those entries are still worked out exactly. Bands whose box is apart
-    from the face's, or that don't meet it at all, overlap it by exactly 0.
+    Exactly ``face.intersection(poly).area`` except in one case: when only
+    one band meets the face and holds it strictly inside, that band's entry
+    is the face's own area (the intersection is the face, so the two agree
+    to rounding). It is then the only positive entry either way, so the
+    order of :func:`_face_order` is the same. Bands whose box is apart from
+    the face's, or that don't meet it at all, overlap it by exactly 0. The
+    band polygons are left prepared (faster predicates, same geometry).
     """
     fb = face.bounds
     near = []
