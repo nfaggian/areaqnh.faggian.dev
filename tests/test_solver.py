@@ -456,3 +456,60 @@ def test_high_ground_is_split_off_when_a_low_corner_clashes_with_a_neighbour():
     text = sol.messages()
     line = next(ln for ln in text.splitlines() if ln.startswith("AREA 66"))
     assert " OF " in line and "REST" in line
+
+
+def test_every_split_is_a_straight_line_and_the_map_matches_the_text():
+    from areaqnh import synthetic, zones
+    from areaqnh.solver import CURVED_SPLIT, solve
+
+    gaz = zones.load_points()
+    sol = solve(synthetic.field("front"), synthetic.areas(), np.datetime64("2026-12-22T01:00"), points=gaz)
+    assert sol.ok, sol.conflicts
+    text = sol.messages(gazetteer=gaz)
+    for p in sol.pieces:
+        assert CURVED_SPLIT not in p.warnings, p.area_id
+        if len(p.bands) < 2 or p.high_ground_split:
+            continue
+        for line in p.lines:
+            for part in getattr(line, "geoms", [line]):
+                # The line on the map is the line in the message, corner for corner.
+                written = p.part_texts[part.wkb]
+                assert written in text
+                if "NM OF" not in written:
+                    assert len(written.split("/")) == len(part.coords) - (part.is_ring)
+
+
+def test_a_deepening_low_is_written_with_circles():
+    from areaqnh import synthetic, zones
+    from areaqnh.solver import CURVED_SPLIT, solve
+
+    gaz = zones.load_points()
+    sol = solve(synthetic.field("deepening-low"), synthetic.areas(), np.datetime64("2026-12-22T01:00"), points=gaz)
+    assert sol.ok, sol.conflicts
+    text = sol.messages(gazetteer=gaz)
+    assert re.search(r"WITHIN \d+NM OF \S+ \d{3,4}", text)
+    assert not any(CURVED_SPLIT in p.warnings for p in sol.pieces)
+
+
+def test_straight_piece_cuts_along_the_drawn_line():
+    from areaqnh.snapping import SplitPart, _open_cutter, straight_piece
+
+    area = shapely.box(0, 0, 4, 2)
+    zone = area.buffer(0.25)
+    xs, ys = np.meshgrid(np.linspace(0, 4, 41), np.linspace(0, 2, 21))
+    x, y = xs.ravel(), ys.ravel()
+    q = 1000.0 + 3.0 * x  # 1000 to 1012 west to east
+    left, right = shapely.box(0, 0, 2.1, 2), shapely.box(2.1, 0, 4, 2)
+    coords = [(2.0, 0.5), (2.0, 1.5)]  # straight, inside the area
+    cutter, noding = _open_cutter(coords, zone)
+    part = SplitPart(shapely.LineString(coords), ["A", "B"], "A/B", cutter, noding=noding)
+    out = straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6, 0.0)
+    assert out is not None
+    west, east = out.polygons
+    # The line runs on to the area's edge: the split is exactly at x = 2.
+    assert west.bounds[2] == pytest.approx(2.0) and east.bounds[0] == pytest.approx(2.0)
+    # Too far east, the west value no longer holds there.
+    coords = [(3.0, 0.5), (3.0, 1.5)]
+    cutter, noding = _open_cutter(coords, zone)
+    part = SplitPart(shapely.LineString(coords), ["A", "B"], "A/B", cutter, noding=noding)
+    assert straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6, 0.0) is None
