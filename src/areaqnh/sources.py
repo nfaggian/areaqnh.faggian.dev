@@ -167,6 +167,70 @@ def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
     return 0.5 * (lo + hi)
 
 
+LOW_GROUND_NOTE = (
+    "Low ground: AWS Terrain Tiles (Mapzen). Australia terrain data (c) Commonwealth "
+    "of Australia (Geoscience Australia) 2017; ETOPO1 (NOAA); GMTED2010 and SRTM "
+    "(U.S. Geological Survey)."
+)
+
+
+def _low_ground():
+    """The bundled 0.02 degree mask of ground below 1,000 ft, or ``None``."""
+    from importlib import resources
+
+    path = resources.files("areaqnh") / "data" / "low_ground.npz"
+    try:
+        with path.open("rb") as fh, np.load(fh) as data:
+            low = np.unpackbits(data["low"], axis=1, count=int(data["ncols"])).astype(bool)
+            return data["lon"], data["lat"], low
+    except FileNotFoundError:
+        return None
+
+
+def low_level_heights(lon, lat, elev_ft, limit_ft: float = 1000.0, mask=None):
+    """Heights for the low-level test, corrected with real terrain.
+
+    The Area QNH rule applies at ground below 1,000 ft. A model grid node
+    carries the average height of its cell, which hides valleys and plains
+    inside higher cells and can put a plateau edge below the limit. Each
+    node's cell (half a grid step either way) is looked up in the bundled
+    terrain mask: a cell that holds any ground below the limit gets a
+    height just under it (or its own height if lower); a cell with none
+    gets at least the limit. Nodes outside the mask keep their height.
+    """
+    elev_ft = np.asarray(elev_ft, dtype=float)
+    mask = _low_ground() if mask is None else mask
+    if mask is None or limit_ft != 1000.0:
+        return elev_ft
+    mlon, mlat, low = mask
+    lon = np.asarray(lon, dtype=float)
+    lat = np.asarray(lat, dtype=float)
+    hx = 0.5 * float(np.abs(np.diff(lon)).min()) if lon.size > 1 else 0.0
+    hy = 0.5 * float(np.abs(np.diff(lat)).min()) if lat.size > 1 else 0.0
+    # Summed-area table: any low pixel in a box is one lookup.
+    sat = np.zeros((low.shape[0] + 1, low.shape[1] + 1), dtype=np.int64)
+    sat[1:, 1:] = low.cumsum(0).cumsum(1)
+    x0 = np.searchsorted(mlon, lon - hx, "left")
+    x1 = np.searchsorted(mlon, lon + hx, "right")
+    y0 = np.searchsorted(mlat, lat - hy, "left")
+    y1 = np.searchsorted(mlat, lat + hy, "right")
+    inside_x = (lon - hx >= mlon[0] - 0.02) & (lon + hx <= mlon[-1] + 0.02)
+    inside_y = (lat - hy >= mlat[0] - 0.02) & (lat + hy <= mlat[-1] + 0.02)
+    count = (
+        sat[y1[:, None], x1[None, :]]
+        - sat[y0[:, None], x1[None, :]]
+        - sat[y1[:, None], x0[None, :]]
+        + sat[y0[:, None], x0[None, :]]
+    )
+    known = inside_y[:, None] & inside_x[None, :] & (x1 > x0)[None, :] & (y1 > y0)[:, None]
+    out = elev_ft.copy()
+    has_low = known & (count > 0)
+    out[has_low] = np.minimum(elev_ft[has_low], limit_ft - 1.0)
+    none_low = known & (count == 0)
+    out[none_low] = np.maximum(elev_ft[none_low], limit_ft)
+    return out
+
+
 def read_grib_fields(path, bbox):
     """``{(shortName, step_h): (lon, lat, values[lat, lon])}`` inside ``bbox``.
 
@@ -237,7 +301,7 @@ def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
     # Terrain is a model constant: average the estimate over the steps.
     elev_m = terrain_from_pressures(sp, msl, t2).mean(axis=0)
     qnh = qnh_from_station_pressure(interp(sp), np.clip(elev_m, -100, None)[None])
-    return Field(lon, lat, hours, qnh, elev_m * FT_PER_M)
+    return Field(lon, lat, hours, qnh, low_level_heights(lon, lat, elev_m * FT_PER_M))
 
 
 def ecmwf_run_and_steps(start, end, now=None, lag_hours: int = 8):
@@ -556,6 +620,7 @@ def fetch_open_meteo_field(
         batches.append(fetch(OPEN_METEO_URL + "?" + urllib.parse.urlencode(query)))
         calls_this_minute += n
     fld = parse_open_meteo(batches, lon, lat)
+    fld.elev_ft = low_level_heights(fld.lon, fld.lat, fld.elev_ft)
     if cache_dir is not None:
         Path(cache_dir).mkdir(parents=True, exist_ok=True)
         fld.save(cache)

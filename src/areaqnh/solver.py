@@ -238,7 +238,14 @@ class _AreaGrid:
         self.xx, self.yy = np.meshgrid(self.x, self.y)
         self.low = refine(fld.elev_ft[self.ys, self.xs], factor) < low_level_ft
         grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
-        self.cells = self.low & shapely.contains_xy(grown, self.xx, self.yy)
+        inside = shapely.contains_xy(grown, self.xx, self.yy)
+        self.cells = self.low & inside
+        self.no_low_ground = not self.cells.any()
+        if self.no_low_ground:
+            # No ground below the limit: the accuracy rule has no points to
+            # hold at, but the area still needs a value. Use every point.
+            self.low = np.ones_like(self.low)
+            self.cells = inside
         self.factor = factor
         self._periods: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
 
@@ -316,9 +323,7 @@ def _band_area(
     """
     area = grid.area
     if not grid.cells.any():
-        return [
-            Piece(area.id, start, end, [], [], ["no low-level grid points in this area"])
-        ]
+        return [Piece(area.id, start, end, [], [], ["no grid points in this area"])]
 
     solved: dict[tuple, _PeriodResult | None] = {}
 
@@ -361,7 +366,13 @@ def _band_area(
         ]
         polys = band_polygons(grid.x, grid.y, r.mid, thresholds, area.polygon)
         issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
-        pieces.append(Piece(area.id, r.start, r.end, issued, []))
+        warnings = []
+        if grid.no_low_ground:
+            warnings.append(
+                "no ground below 1,000 ft: the value suits the whole area, "
+                "though the accuracy rule has no low-level points here"
+            )
+        pieces.append(Piece(area.id, r.start, r.end, issued, [], warnings))
     return pieces
 
 
