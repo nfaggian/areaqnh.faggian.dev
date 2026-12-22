@@ -19,10 +19,13 @@ from .bands import (
     TOLERANCE_HPA,
     Band,
     feasible_interval,
+    banding_options,
+    best_value,
     preferred_value,
     solve_bands,
 )
 from .geometry import band_polygons, boundary_lines, refine, refine_axis
+from .scoring import Complexity, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
@@ -239,6 +242,7 @@ class _AreaGrid:
         self.low = refine(fld.elev_ft[self.ys, self.xs], factor) < low_level_ft
         grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
         inside = shapely.contains_xy(grown, self.xx, self.yy)
+        self.inside = inside
         self.cells = self.low & inside
         self.no_low_ground = not self.cells.any()
         if self.no_low_ground:
@@ -257,6 +261,16 @@ class _AreaGrid:
             self._periods[key] = (
                 refine(q.max(axis=0), self.factor),
                 refine(q.min(axis=0), self.factor),
+            )
+        return self._periods[key]
+
+    def samples(self, start, end) -> np.ndarray:
+        """Refined QNH at each low-level sample point, ``(points, time steps)``."""
+        key = ("samples", start, end)
+        if key not in self._periods:
+            q = self.fld.qnh[self.fld.period_slice(start, end)][:, self.ys, self.xs]
+            self._periods[key] = np.stack(
+                [refine(q[t], self.factor)[self.cells] for t in range(q.shape[0])], axis=1
             )
         return self._periods[key]
 
@@ -290,17 +304,47 @@ def _window(axis: np.ndarray, span) -> slice:
     return slice(i0, i1 + 1)
 
 
-def _solve_period(grid: _AreaGrid, start, end, tol, max_diff, bin_width, tighten=0):
+def _period_options(grid: _AreaGrid, start, end, tol, max_diff, bin_width, tighten, w: SplitWeights):
+    """Bandings of one period (fewest bands, and up to ``w.max_extra_bands`` more).
+
+    Each comes with its :class:`~areaqnh.scoring.Score` (bands and the
+    errors of the preferred values), cheapest first; ``None`` when no
+    banding meets the tolerance.
+    """
     hi, lo = grid.hi_lo(start, end)
+    cells_hi, cells_lo = hi[grid.cells], lo[grid.cells]
+    samples = grid.samples(start, end)
     # ``tighten`` > 0 bands to a stricter tolerance, which gives narrower
     # bands that each accept more values under the real tolerance. The
     # neighbour step uses that slack when areas would otherwise clash.
-    bands = solve_bands(hi[grid.cells], lo[grid.cells], tol - tighten, max_diff, bin_width)
-    if bands is None:
+    opts = banding_options(
+        cells_hi, cells_lo, samples, tol - tighten, max_diff, bin_width,
+        extra=w.max_extra_bands, worst_weight=w.value_worst,
+    )
+    if not opts:
         return None
-    if tighten:
-        bands = [_widen(b, tol) for b in bands]
-    return _PeriodResult(start, end, bands, (hi + lo) / 2)
+    mid = (hi + lo) / 2
+    cell_mid = mid[grid.cells]
+    out = []
+    for banding in opts.values():
+        bands = banding.bands
+        if tighten:
+            bands = [_prefer(_widen(b, tol), samples, cell_mid, w) for b in bands]
+        thresholds = [(a.m_max + b.m_min) / 2 for a, b in zip(bands[:-1], bands[1:])]
+        cell_band = np.searchsorted(np.asarray(thresholds), cell_mid)
+        errors = piece_errors([b.preferred for b in bands], cell_band, samples)
+        out.append((Score([Complexity(len(bands))], errors), _PeriodResult(start, end, bands, mid)))
+    out.sort(key=lambda t: t[0].total(w))
+    return out
+
+
+def _prefer(band: Band, samples: np.ndarray, cell_mid: np.ndarray, w: SplitWeights) -> Band:
+    """``band`` with its preferred value re-picked by mean error."""
+    sel = (cell_mid >= band.m_min - 1e-9) & (cell_mid <= band.m_max + 1e-9)
+    if not sel.any():
+        return band
+    pref = best_value(samples[sel], band.hi, band.lo, band.lower, band.upper, w.value_worst)
+    return dataclasses.replace(band, preferred=pref)
 
 
 def _band_area(
@@ -311,40 +355,49 @@ def _band_area(
     max_diff: int,
     bin_width: float,
     tighten: float = 0,
+    weights: SplitWeights | None = None,
 ) -> list[Piece]:
     """Banding for one area, before the values are final.
 
-    Every hourly split of the window is tried. The preference is: fewest
-    message pieces (the sum of bands over the periods), then fewest
-    periods, then smallest worst-case error. The polygons returned here are
-    provisional (cut where the banding cut the sorted cells); they only say
-    which bands touch, so that neighbours can be reconciled. The issued
-    geometry comes from :func:`_finalise`.
+    Every hourly split of the window is tried, and in each period the
+    fewest bands (and up to ``max_extra_bands`` more). Each period keeps its
+    lowest-scoring banding, and the time split with the lowest total score
+    wins (see :mod:`areaqnh.scoring`: periods, bands, then mean error, bias
+    and worst error). When one value meets the tolerance for the whole
+    window, nothing is split. The polygons returned here are provisional
+    (cut where the banding cut the sorted cells); they only say which bands
+    touch, so that neighbours can be reconciled. The issued geometry comes
+    from :func:`_finalise`.
     """
+    w = SplitWeights.parse(weights)
     area = grid.area
     if not grid.cells.any():
         return [Piece(area.id, start, end, [], [], ["no grid points in this area"])]
 
-    solved: dict[tuple, _PeriodResult | None] = {}
+    solved: dict[tuple, list | None] = {}
 
     def period(s, e):
         if (s, e) not in solved:
-            solved[(s, e)] = _solve_period(grid, s, e, tol, max_diff, bin_width, tighten)
+            solved[(s, e)] = _period_options(grid, s, e, tol, max_diff, bin_width, tighten, w)
         return solved[(s, e)]
+
+    whole = period(start, end)
+    one_value = whole is not None and any(len(r.bands) == 1 for _, r in whole)
 
     best = None
     best_key = None
     for partition in time_partitions(start, end):
-        n = len(partition)
-        # n periods need at least n pieces, so this split cannot win.
-        if best_key is not None and (n, n) > best_key[:2]:
+        if one_value and len(partition) > 1:
+            break
+        options = [period(s, e) for s, e in partition]
+        if any(o is None for o in options):
             continue
-        results = [period(s, e) for s, e in partition]
-        if any(r is None for r in results):
-            continue
-        key = _plan_key(results)
+        score = Score()
+        for o in options:
+            score = score + o[0][0]
+        key = (score.total(w), len(partition))
         if best_key is None or key < best_key:
-            best, best_key = results, key
+            best, best_key = [o[0][1] for o in options], key
 
     if best is None:
         return [
@@ -376,13 +429,6 @@ def _band_area(
     return pieces
 
 
-def _plan_key(results: list[_PeriodResult]) -> tuple[int, int, float]:
-    """Sort key of a time split: (message pieces, periods, worst error)."""
-    n_pieces = sum(len(r.bands) for r in results)
-    err = max(b.error() for r in results for b in r.bands)
-    return n_pieces, len(results), err
-
-
 def _band_stats(value: int, hi: np.ndarray, lo: np.ndarray, tol: float) -> Band:
     """Band record for the grid cells that take ``value``."""
     if hi.size == 0:
@@ -404,7 +450,13 @@ def _band_stats(value: int, hi: np.ndarray, lo: np.ndarray, tol: float) -> Band:
 
 
 def _finalise(
-    grid: _AreaGrid, piece: Piece, tol: float, max_diff: int = MAX_NEIGHBOUR_DIFF_HPA, points=None
+    grid: _AreaGrid,
+    piece: Piece,
+    tol: float,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    points=None,
+    weights: SplitWeights | None = None,
+    fold: str = "edges",
 ) -> Piece:
     """Redraw one piece from its final values.
 
@@ -421,14 +473,31 @@ def _finalise(
     """
     if not piece.bands:
         return piece
-    area = grid.area
     values = sorted({int(b.value) for b in piece.bands})
     hi, lo = grid.hi_lo(piece.start, piece.end)
     mid = (hi + lo) / 2
+    if fold != "none" and SplitWeights.parse(weights).part > 0 and len(values) > 1:
+        # Fold stray pieces, including pieces at the area's edge, unless the
+        # message could then not describe every part of a band.
+        from .message import plan
+
+        for edges in (True, False) if fold == "edges" else (False,):
+            tidy = _tidy_regions(grid, mid, values, hi, lo, tol, max_diff, edges=edges)
+            if np.array_equal(tidy, mid):
+                break
+            drawn = _draw_final(grid, piece, values, tidy, hi, lo, tol, max_diff, points, weights)
+            if not plan(drawn)[1]:
+                return drawn
+    return _draw_final(grid, piece, values, mid, hi, lo, tol, max_diff, points, weights)
+
+
+def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_diff, points, weights):
+    """Bands, lines and snapped labels for ``values`` drawn on the field ``mid``."""
+    area = grid.area
     thresholds = [(a + b) / 2 for a, b in zip(values[:-1], values[1:])]
     polys = band_polygons(grid.x, grid.y, mid, thresholds, area.polygon)
     cell_hi, cell_lo = hi[grid.cells], lo[grid.cells]
-    which = np.searchsorted(np.asarray(thresholds), (cell_hi + cell_lo) / 2, side="left")
+    which = np.searchsorted(np.asarray(thresholds), mid[grid.cells], side="left")
 
     bands = []
     for j, (value, poly) in enumerate(zip(values, polys)):
@@ -447,7 +516,7 @@ def _finalise(
     warnings = list(piece.warnings)
     labels = None
     if len(bands) > 1:
-        snapped = _snap(grid, piece, bands, lines, points, tol, max_diff)
+        snapped = _snap(grid, piece, bands, lines, points, tol, max_diff, weights)
         if snapped is not None:
             bands, lines, labels = snapped
         else:
@@ -455,36 +524,154 @@ def _finalise(
     return Piece(piece.area_id, piece.start, piece.end, bands, lines, warnings, labels)
 
 
-def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff):
+def _components(lab: np.ndarray) -> np.ndarray:
+    """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere."""
+    ny, nx = lab.shape
+    idx = np.arange(lab.size).reshape(ny, nx)
+    comp = np.where(lab >= 0, idx, -1)
+    big = lab.size + 1
+    down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
+    right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
+    while True:
+        cur = np.where(comp >= 0, comp, big)
+        new = cur.copy()
+        new[1:, :] = np.where(down, np.minimum(new[1:, :], cur[:-1, :]), new[1:, :])
+        new[:-1, :] = np.where(down, np.minimum(new[:-1, :], cur[1:, :]), new[:-1, :])
+        new[:, 1:] = np.where(right, np.minimum(new[:, 1:], cur[:, :-1]), new[:, 1:])
+        new[:, :-1] = np.where(right, np.minimum(new[:, :-1], cur[:, 1:]), new[:, :-1])
+        new = np.where(comp >= 0, new, -1)
+        # Pointer jumping: follow each id to its own id until it settles.
+        flat = new.ravel()
+        while True:
+            jumped = np.where(flat >= 0, flat[np.maximum(flat, 0)], -1)
+            if np.array_equal(jumped, flat):
+                break
+            flat = jumped
+        new = flat.reshape(ny, nx)
+        if np.array_equal(new, comp):
+            return comp
+        comp = new
+
+
+def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: int = 4, edges: bool = True):
+    """``mid`` with stray pieces of a value folded into the value around them.
+
+    Drawing each value where it is the best one can leave small separate
+    pieces (islands, or a second piece of a band). Each piece of a value
+    other than its largest is given the value of the band it borders most
+    inside the area, when that value is still within the
+    tolerance at every low-level sample point of the piece and within
+    ``max_diff`` of every other value the piece touches. With ``edges``
+    False, only pieces wholly inside the area are folded. The forecast stays
+    valid; the regions become simpler. The returned field is ``mid`` with
+    those points set to their new value, so contours of it give the new
+    boundaries.
+    """
+    if len(values) < 2:
+        return mid
+    vals = np.asarray(values, dtype=float)
+    thresholds = (vals[:-1] + vals[1:]) / 2
+    lab = np.where(grid.inside, np.searchsorted(thresholds, mid, side="left"), -1)
+    out = mid.copy()
+    ny, nx = lab.shape
+    for _ in range(rounds):
+        comp = _components(lab)
+        ids, sizes = np.unique(comp[comp >= 0], return_counts=True)
+        if ids.size == 0:
+            break
+        label_of = lab.ravel()[ids]
+        keep = {}
+        for cid, size, lb in zip(ids, sizes, label_of):
+            if lb not in keep or size > keep[lb][1]:
+                keep[lb] = (cid, size)
+        changed = False
+        for cid, size, lb in sorted(zip(ids, sizes, label_of), key=lambda t: t[1]):
+            if keep[lb][0] == cid:
+                continue
+            sel = comp == cid
+            ring = np.zeros_like(sel)
+            ring[1:, :] |= sel[:-1, :]
+            ring[:-1, :] |= sel[1:, :]
+            ring[:, 1:] |= sel[:, :-1]
+            ring[:, :-1] |= sel[:, 1:]
+            ring &= ~sel
+            if not edges and (
+                (lab[ring] < 0).any()
+                or sel[0, :].any() or sel[-1, :].any() or sel[:, 0].any() or sel[:, -1].any()
+            ):
+                continue
+            nbs, counts = np.unique(lab[ring][lab[ring] >= 0], return_counts=True)
+            if nbs.size == 0:
+                continue
+            low = sel & grid.low
+            for nb in nbs[np.argsort(-counts)]:
+                v = vals[nb]
+                if low.any() and (
+                    (hi[low] - v).max() > tol + 1e-9 or (v - lo[low]).max() > tol + 1e-9
+                ):
+                    continue
+                if any(abs(vals[t] - v) > max_diff for t in nbs if t != nb):
+                    continue
+                lab[sel] = nb
+                out[sel] = v
+                changed = True
+                break
+        if not changed:
+            break
+    return out
+
+
+def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, weights=None):
     """Split lines through named points (or plain coordinates), if they hold.
 
     Runs on the final values: a snapped line is used only if every band
     still accepts its final value at all its low-level sample points.
-    Lines with several separate parts are left as isobars.
+    Every snap radius and line shape that holds is scored (corners, corners
+    written as coordinates, split-up bands, and the mean error, bias and
+    worst error of the final values; see :mod:`areaqnh.scoring`) and the
+    lowest score is used. Lines with several separate parts are left as
+    isobars.
     """
-    from .snapping import SNAP_RADII_KM, snap_piece
+    from .snapping import SNAP_RADII_KM, SNAP_SHAPES, snap_piece
 
+    w = SplitWeights.parse(weights)
     if any(line is None or line.geom_type != "LineString" for line in lines):
         return None
     hi, lo = grid.hi_lo(piece.start, piece.end)
     cells = grid.cells
+    samples = grid.samples(piece.start, piece.end)
     step = float(max(np.abs(np.diff(grid.fld.lon)).min(), np.abs(np.diff(grid.fld.lat)).min()))
+    min_part = 0.25 * step * step
+    values = [b.value for b in bands]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
-    for radius in radii:
-        out = snap_piece(
-            grid.area.polygon, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
-            [b.polygon for b in bands], lines, points, radius, tol, max_diff,
-        )
-        if out is None:
-            continue
-        if not all(sb.lower <= b.value <= sb.upper for sb, b in zip(out.bands, bands)):
-            continue
-        issued = [
-            IssuedBand(b.value, dataclasses.replace(sb, value=b.value), poly)
-            for b, sb, poly in zip(bands, out.bands, out.polygons)
-        ]
-        return issued, list(out.lines), out.labels
-    return None
+    best, best_score, seen, cache = None, None, set(), {}
+    for simplify_deg, max_points in SNAP_SHAPES:
+        for radius in radii:
+            out = snap_piece(
+                grid.area.polygon, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
+                [b.polygon for b in bands], lines, points, radius, tol, max_diff,
+                samples, simplify_deg, max_points, w.value_worst, cache,
+            )
+            if out is None:
+                continue
+            if not all(sb.lower <= b.value <= sb.upper for sb, b in zip(out.bands, bands)):
+                continue
+            key = tuple(tuple(names) for names in out.labels)
+            if key in seen:
+                continue
+            seen.add(key)
+            corners, unnamed = line_complexity(out.labels)
+            cx = Complexity(len(bands), corners, unnamed, extra_parts(out.polygons, min_part))
+            score = Score([cx], piece_errors(values, out.cell_band, samples)).total(w)
+            if best_score is None or score < best_score - 1e-9:
+                best, best_score = out, score
+    if best is None:
+        return None
+    issued = [
+        IssuedBand(b.value, dataclasses.replace(sb, value=b.value), poly)
+        for b, sb, poly in zip(bands, best.bands, best.polygons)
+    ]
+    return issued, list(best.lines), best.labels
 
 
 def solve_area(
@@ -498,6 +685,7 @@ def solve_area(
     bin_width: float = 0.1,
     tighten: float = 0,
     points=None,
+    weights: SplitWeights | str | dict | None = None,
 ) -> list[Piece]:
     """Best pieces for one area on its own (no neighbours considered).
 
@@ -505,8 +693,9 @@ def solve_area(
     are re-drawn through named points where the tolerance still holds.
     """
     grid = _AreaGrid(fld, area, low_level_ft)
-    pieces = _band_area(grid, start, end, tol, max_diff, bin_width, tighten)
-    return [_finalise(grid, p, tol, max_diff, points) for p in pieces]
+    weights = SplitWeights.parse(weights)
+    pieces = _band_area(grid, start, end, tol, max_diff, bin_width, tighten, weights)
+    return [_finalise(grid, p, tol, max_diff, points, weights) for p in pieces]
 
 
 def _overlaps(a: Piece, b: Piece) -> bool:
@@ -618,6 +807,25 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
     return conflicts
 
 
+def _finalise_all(grids, pieces, tol, max_diff, points, weights) -> list[Piece]:
+    """Final geometry for every piece, folding stray band pieces where it is safe.
+
+    Folding a piece at an area's edge into another value can make bands
+    touch across the edge that break the neighbour rule. Pieces in such a
+    clash are redrawn folding only pieces inside the area, then not folding
+    at all, before the clash is left to the neighbour step.
+    """
+    final = [_finalise(grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces]
+    for fold in ("interior", "none"):
+        breaks = _neighbour_breaks(final, max_diff)
+        if not breaks:
+            break
+        for i in {i for pa, _, pb, _ in breaks for i in (pa, pb)}:
+            p = pieces[i]
+            final[i] = _finalise(grids[p.area_id], p, tol, max_diff, points, weights, fold)
+    return final
+
+
 def solve(
     fld: Field,
     areas: list[Area],
@@ -629,6 +837,7 @@ def solve(
     bin_width: float = 0.1,
     refine_factor: int = REFINE,
     points=None,
+    weights: SplitWeights | str | dict | None = None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -645,6 +854,7 @@ def solve(
     Last, every issued band is checked at the sample points it covers.
     """
     start, end = window_for(window_start, hours)
+    weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
     grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
     cache: dict[tuple[str, float], list[Piece]] = {}
@@ -652,7 +862,7 @@ def solve(
     def banded(aid: str, level: float) -> list[Piece]:
         key = (aid, level)
         if key not in cache:
-            cache[key] = _band_area(grids[aid], start, end, tol, max_diff, bin_width, level)
+            cache[key] = _band_area(grids[aid], start, end, tol, max_diff, bin_width, level, weights)
         return cache[key]
 
     def area_pieces(aid: str) -> list[Piece]:
@@ -713,11 +923,12 @@ def solve(
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
-                final = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
+                final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
                 break
             continue
 
-        final = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
+
+        final = _finalise_all(grids, pieces, tol, max_diff, points, weights)
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
@@ -759,7 +970,7 @@ def solve(
                 tighten[aid] = level
                 pieces, conflict = reconcile_all()
                 if conflict is None:
-                    trial = [_finalise(grids[p.area_id], p, tol, max_diff, points) for p in pieces]
+                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
                         break

@@ -51,7 +51,10 @@ def cmd_solve(args) -> int:
         gaz = Gazetteer.from_csv(args.gazetteer)
     else:
         gaz = None if args.no_points else load_points()
-    sol = solve(fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin, points=gaz)
+    sol = solve(
+        fld, areas, np.datetime64(args.window.rstrip("Z"), "m"), tol=5 - args.margin, points=gaz,
+        weights=_weights(args),
+    )
     print(sol.messages(gazetteer=gaz, amendment=args.amd))
     if args.geojson:
         Path(args.geojson).write_text(json.dumps(add_label_points(sol.to_geojson())))
@@ -61,6 +64,15 @@ def cmd_solve(args) -> int:
         for w in p.warnings:
             print(f"note: area {p.area_id} {p.period}: {w}", file=sys.stderr)
     return 0 if sol.ok else 2
+
+
+def _weights(args):
+    from .scoring import SplitWeights
+
+    try:
+        return SplitWeights.parse(getattr(args, "weights", None))
+    except ValueError as exc:
+        raise SystemExit(f"--weights: {exc}") from exc
 
 
 def cmd_verify(args) -> int:
@@ -81,7 +93,7 @@ def cmd_demo(args) -> int:
     for scenario in args.scenarios or synthetic.SCENARIOS:
         fld = synthetic.field(scenario)
         fld.save(out / f"{scenario}.npz")
-        sol = solve(fld, areas, window, tol=5 - args.margin, points=gaz)
+        sol = solve(fld, areas, window, tol=5 - args.margin, points=gaz, weights=_weights(args))
         text = sol.messages(gazetteer=gaz)
         (out / f"{scenario}.txt").write_text(text + "\n")
         geo = add_label_points(sol.to_geojson())
@@ -249,6 +261,12 @@ def main(argv=None) -> int:
         default=0.0,
         help="hPa of the ±5 budget to hold back for forecast error (solves to ±(5 - margin))",
     )
+    s.add_argument(
+        "--weights",
+        help="how to choose among valid splits, e.g. 'mae=2,unnamed=0.5' "
+        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands, slack; "
+        "see areaqnh.scoring)",
+    )
     s.set_defaults(func=cmd_solve)
 
     v = sub.add_parser("verify", help="score a solution against observed QNH")
@@ -260,6 +278,12 @@ def main(argv=None) -> int:
     d.add_argument("--out", default="examples/output")
     d.add_argument("--margin", type=float, default=0.0, help="as for solve")
     d.add_argument("scenarios", nargs="*", help=f"any of {', '.join(synthetic.SCENARIOS)} (default: all)")
+    d.add_argument(
+        "--weights",
+        help="how to choose among valid splits, e.g. 'mae=2,unnamed=0.5' "
+        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands, slack; "
+        "see areaqnh.scoring)",
+    )
     d.set_defaults(func=cmd_demo)
 
     e = sub.add_parser("example", help="run the real past-event examples (cyclones, east coast low, troughs)")

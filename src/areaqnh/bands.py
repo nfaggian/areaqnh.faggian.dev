@@ -178,3 +178,217 @@ def solve_bands(
         e, j = s, int(parent_j[e, j])
     bands.reverse()
     return bands
+
+
+# ---------------------------------------------------------------------------
+# Banding options scored by mean absolute error
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Banding:
+    """The lowest-error banding found for one band count."""
+
+    bands: list[Band]
+    abs_err: float
+    """Sum over cells of the cell's mean absolute error over the period."""
+    n_cells: int
+
+    @property
+    def mae(self) -> float:
+        return self.abs_err / self.n_cells if self.n_cells else 0.0
+
+
+def value_errors(samples: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """``(n_cells, n_values)``: each cell's mean ``|q - v|`` over its samples."""
+    samples = np.asarray(samples, dtype=float)
+    if samples.ndim == 1:
+        samples = samples[:, None]
+    out = np.zeros((samples.shape[0], values.size))
+    for t in range(samples.shape[1]):
+        out += np.abs(samples[:, t, None] - values[None, :])
+    return out / samples.shape[1]
+
+
+def best_value(
+    samples: np.ndarray,
+    hi: float,
+    lo: float,
+    lower: int,
+    upper: int,
+    worst_weight: float = 0.0,
+) -> int:
+    """Value in ``[lower, upper]`` with the least mean absolute error.
+
+    ``worst_weight`` adds that many hPa of cost per hPa of worst-case
+    error, which pulls the value towards the middle of the band's range
+    (more room for forecast error). Ties go to the smaller worst case.
+    """
+    if lower > upper:
+        raise ValueError("empty interval")
+    vals = np.arange(lower, upper + 1)
+    mae = value_errors(samples, vals).mean(axis=0)
+    worst = np.maximum(hi - vals, vals - lo)
+    key = mae + worst_weight * worst
+    best = np.flatnonzero(key <= key.min() + 1e-9)
+    return int(vals[best[np.argmin(worst[best])]])
+
+
+def banding_options(
+    hi: np.ndarray,
+    lo: np.ndarray,
+    samples: np.ndarray | None = None,
+    tol: float = TOLERANCE_HPA,
+    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
+    bin_width: float = 0.1,
+    extra: int = 1,
+    worst_weight: float = 0.0,
+) -> dict[int, Banding] | None:
+    """Lowest-error banding for the fewest bands and up to ``extra`` more.
+
+    Bands are contiguous runs of cells sorted by mid-period value, exactly
+    as in :func:`solve_bands`, and must meet the same tolerance and
+    neighbour rules. Among the bandings with a given number of bands, the
+    one returned has the least total mean absolute error, where a cell's
+    error at value ``v`` is the mean of ``|q - v|`` over ``samples`` (the
+    cell's QNH at each time step; ``[hi, lo]`` when omitted).
+
+    Returns ``{k: Banding}`` keyed by band count, or ``None`` when no
+    banding is feasible.
+    """
+    hi = np.asarray(hi, dtype=float).ravel()
+    lo = np.asarray(lo, dtype=float).ravel()
+    if hi.shape != lo.shape:
+        raise ValueError("hi and lo must have the same shape")
+    if hi.size == 0:
+        return {}
+    if np.any(lo > hi):
+        raise ValueError("lo must not exceed hi")
+    if samples is None:
+        samples = np.stack([hi, lo], axis=1)
+    samples = np.asarray(samples, dtype=float).reshape(hi.size, -1)
+
+    mid = (hi + lo) / 2
+    keys = np.floor(mid / bin_width).astype(np.int64)
+    uniq, inv = np.unique(keys, return_inverse=True)
+    inv = inv.ravel()
+    nb = uniq.size
+    bin_hi = np.full(nb, -np.inf)
+    bin_lo = np.full(nb, np.inf)
+    bin_mmin = np.full(nb, np.inf)
+    bin_mmax = np.full(nb, -np.inf)
+    bin_n = np.bincount(inv, minlength=nb)
+    np.maximum.at(bin_hi, inv, hi)
+    np.minimum.at(bin_lo, inv, lo)
+    np.minimum.at(bin_mmin, inv, mid)
+    np.maximum.at(bin_mmax, inv, mid)
+
+    vmin = math.floor(lo.min() - tol) - 1
+    vmax = math.ceil(hi.max() + tol) + 1
+    values = np.arange(vmin, vmax + 1)
+    nv = values.size
+    cols = np.arange(nv)
+
+    order = np.argsort(inv, kind="stable")
+    starts = np.searchsorted(inv[order], np.arange(nb))
+    bin_cost = np.add.reduceat(value_errors(samples[order], values), starts, axis=0)
+    prefix = np.vstack([np.zeros((1, nv)), np.cumsum(bin_cost, axis=0)])
+
+    shifts = np.arange(-max_diff, max_diff + 1)
+    sh_idx = cols[None, :] + shifts[:, None]
+    sh_valid = (sh_idx >= 0) & (sh_idx < nv)
+    sh_idx = np.clip(sh_idx, 0, nv - 1)
+
+    # Feasible band ends for each start: feasibility only shrinks as a band grows.
+    runs = []
+    for s in range(nb):
+        bh = np.maximum.accumulate(bin_hi[s:])
+        bl = np.minimum.accumulate(bin_lo[s:])
+        lower = np.ceil(bh - tol - 1e-9).astype(np.int64)
+        upper = np.floor(bl + tol + 1e-9).astype(np.int64)
+        ok = lower <= upper
+        n = int(ok.size if ok.all() else np.argmin(ok))
+        if n:
+            mask = (cols[None, :] >= (lower[:n] - vmin)[:, None]) & (
+                cols[None, :] <= (upper[:n] - vmin)[:, None]
+            )
+            runs.append((n, mask, prefix[s + 1 : s + n + 1] - prefix[s]))
+        else:
+            runs.append((0, None, None))
+
+    layers: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    prev = None
+    found: dict[int, int] = {}
+    kmin = None
+    for k in range(1, nb + 1):
+        cur = np.full((nb + 1, nv), np.inf)
+        par_s = np.full((nb + 1, nv), -1, dtype=np.int64)
+        par_j = np.full((nb + 1, nv), -1, dtype=np.int64)
+        for s in range(nb):
+            if k == 1:
+                if s > 0:
+                    break
+                pv = np.zeros(nv)
+                pj = np.full(nv, -1, dtype=np.int64)
+            else:
+                row = prev[s]
+                if not np.isfinite(row).any():
+                    continue
+                cand = np.where(sh_valid, row[sh_idx], np.inf)
+                pick = np.argmin(cand, axis=0)
+                pv = cand[pick, cols]
+                pj = sh_idx[pick, cols]
+            n, mask, band_cost = runs[s]
+            if not n:
+                continue
+            tot = np.where(mask, pv[None, :] + band_cost, np.inf)
+            seg = cur[s + 1 : s + n + 1]
+            better = tot < seg - 1e-9
+            if better.any():
+                seg[better] = tot[better]
+                par_s[s + 1 : s + n + 1][better] = s
+                par_j[s + 1 : s + n + 1][better] = np.broadcast_to(pj, tot.shape)[better]
+        layers.append((cur, par_s, par_j))
+        prev = cur
+        if np.isfinite(cur[nb]).any():
+            found[k] = int(np.argmin(cur[nb]))
+            if kmin is None:
+                kmin = k
+        if kmin is not None and k >= kmin + extra:
+            break
+        if not np.isfinite(cur).any():
+            break
+    if kmin is None:
+        return None
+
+    out: dict[int, Banding] = {}
+    for k, j in found.items():
+        bands: list[Band] = []
+        e = nb
+        total = float(layers[k - 1][0][nb, j])
+        for layer in range(k - 1, -1, -1):
+            _, par_s, par_j = layers[layer]
+            s = int(par_s[e, j])
+            sl = slice(s, e)
+            band_hi = float(bin_hi[sl].max())
+            band_lo = float(bin_lo[sl].min())
+            lower, upper = feasible_interval(band_hi, band_lo, tol)
+            in_band = (inv >= s) & (inv < e)
+            pref = best_value(samples[in_band], band_hi, band_lo, lower, upper, worst_weight)
+            bands.append(
+                Band(
+                    value=int(values[j]),
+                    lower=lower,
+                    upper=upper,
+                    preferred=pref,
+                    hi=band_hi,
+                    lo=band_lo,
+                    m_min=float(bin_mmin[sl].min()),
+                    m_max=float(bin_mmax[sl].max()),
+                    n_cells=int(bin_n[sl].sum()),
+                )
+            )
+            e, j = s, int(par_j[e, j])
+        bands.reverse()
+        out[k] = Banding(bands, total, int(hi.size))
+    return out

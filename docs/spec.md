@@ -99,25 +99,72 @@ Choose bands `B_1..B_k` and values `v_1..v_k` such that
 2. neighbouring bands differ by at most 5 hPa, `|v_{j+1} - v_j| <= 5`
    (we apply the neighbour rule inside an area too, as the BoM examples do),
 
-and minimise, lexicographically,
+and, among the bandings with the fewest bands (the BoM rule: split only
+when one value can't meet the tolerance), pick the one with the least
+total mean absolute error, where a cell's error at value `v` is the mean
+of `|q_t - v|` over the period's hourly samples. This is solved exactly by
+dynamic programming over (number of bands, sorted position, issued value),
+with prefix sums of each bin's error at each value. Cells are pre-binned on
+`m` at 0.1 hPa so the cost stays small for large grids.
 
-1. `k`, the number of subdivisions, then
-2. the worst-case error `max_j max_{i in B_j} max(hi_i - v_j, v_j - lo_i)`.
-
-This is solved exactly by dynamic programming over (sorted position,
-issued value). Cells are pre-binned on `m` at 0.1 hPa so the cost stays
-small for large grids.
+Each band's preferred value (the one the neighbour step aims for) is the
+value in its accepted range with the least mean absolute error plus
+`value_worst` (default 0.25) times its worst-case error: near the median
+of its points, with some room kept for forecast error. Setting
+`value_worst` high gives the old rule, the smallest worst-case error.
 
 ## Time subdivision
 
 The window can be split on whole hours (`01/04` -> `01/02 + 02/04`,
 `01/03 + 03/04`, `01/02 + 02/03 + 03/04`), each part solved on its own.
-All four splits of a 3-hour window are compared. Preference order: fewest
-message pieces (the number of bands summed over the periods), then fewest
-periods, then smallest worst-case error. A split into `n` periods has at
-least `n` pieces, so a split is skipped only when that bound already rules
-it out. Three single-value hours therefore beat one hour plus a two-hour
-period that needs three bands.
+When one value meets the tolerance for the whole window nothing is split.
+Otherwise all four splits of a 3-hour window are compared by the split
+score below: an extra band costs 1 and an extra period 1.5, so with equal
+error the fewest message pieces win, then the fewest periods. Three
+single-value hours therefore beat one hour plus a two-hour period that
+needs three bands.
+
+## Choosing among valid splits
+
+Every candidate the solver compares (time split, banding of each period,
+shape of each split line) meets the ±5 hPa rule at every low-level point
+and keeps neighbouring bands within 5 hPa. The score (`areaqnh.scoring`)
+only decides which of them to issue; lower is better:
+
+    score = period  x (time periods - 1)
+          + band    x (bands - 1, summed over periods)
+          + corner  x (corners in the split lines)
+          + unnamed x (corners written as coordinates, not named points)
+          + part    x (extra separate pieces of a band)
+          + mae     x (mean absolute error, hPa)
+          + bias    x |mean error| (hPa)
+          + worst   x (worst error, hPa)
+
+| Weight | Default | Meaning |
+| --- | --- | --- |
+| `period` | 1.5 | an extra time period repeats every band in another message block |
+| `band` | 1.0 | an extra band (message piece) |
+| `corner` | 0.1 | a corner of a split line |
+| `unnamed` | 0.25 | extra for a corner written as a coordinate |
+| `part` | 0.5 | a band in separate pieces; 0 also turns off folding stray pieces |
+| `mae` | 1.0 | per hPa of mean absolute error over the area's low points and hours |
+| `bias` | 0.5 | per hPa of mean error |
+| `worst` | 0.05 | per hPa of worst error |
+| `value_worst` | 0.25 | when picking each band's preferred value (above) |
+| `max_extra_bands` | 0 | bands beyond the fewest to consider per period |
+
+Complexity is counted in bands and error in hPa. Each period keeps the
+fewest bands unless `max_extra_bands` is raised, in which case an extra
+band is taken when it cuts the area's mean error by more than its cost.
+Each split line is re-drawn through named points (aerodromes, navaids)
+with up to five, four or three corners, at snap radii from 75 km down to
+none; every version that keeps the final values valid is scored and the
+lowest is used, so a named point beats a coordinate unless it costs more
+than about 0.25 hPa of the area's mean error.
+
+Weights are set with `--weights 'mae=2,unnamed=0.5'` on `areaqnh solve`
+and `areaqnh demo`, `split_weights` in a web request, or
+`solve(..., weights=SplitWeights(...))`.
 
 ## Neighbouring areas
 
@@ -159,7 +206,14 @@ neighbour step has fixed the values, each piece is redrawn from them:
 * the boundary between consecutive values `a < b` is where
   `err(a) = err(b)`, which is the contour of `m` at `(a + b) / 2`, drawn on
   the refined grid;
-* a value with no region inside the area is dropped.
+* a value with no region inside the area is dropped;
+* a stray piece of a value (any piece but its largest) is folded into the
+  band it borders most when that band's value is within the tolerance at
+  every low-level sample point of the piece and within 5 hPa of every other
+  value the piece touches. Pieces at the area's edge are folded too unless
+  the message could then not describe every part of a band, in which case
+  only pieces wholly inside the area are folded. Folding changes no value,
+  only which points take it, so the accuracy check below still applies.
 
 Every point then carries the issued value with the smallest error at that
 point. The banding guaranteed each cell a value it accepts, and the redraw

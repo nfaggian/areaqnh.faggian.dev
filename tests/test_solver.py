@@ -318,20 +318,23 @@ def test_time_split_prefers_fewest_pieces_over_fewest_periods():
     assert [len(p.bands) for p in sol.pieces] == [1, 1, 1]
 
 
-def test_plan_key_orders_pieces_then_periods_then_error():
-    from areaqnh.bands import Band
-    from areaqnh.solver import _PeriodResult, _plan_key
+def test_split_score_orders_pieces_then_periods_then_error():
+    from areaqnh.scoring import Complexity, ErrorStats, Score, SplitWeights
 
-    def result(n_bands, err):
-        b = Band(1010, 1005, 1015, 1010, 1010 + err, 1010 - err, 1010.0, 1010.0, 1)
-        return _PeriodResult(WINDOW, WINDOW, [b] * n_bands, None)
+    w = SplitWeights()
 
-    three_periods = [result(1, 4.0)] * 3
-    two_periods_four_pieces = [result(1, 1.0), result(3, 1.0)]
-    two_periods_three_pieces = [result(1, 4.5), result(2, 4.5)]
-    assert _plan_key(three_periods) < _plan_key(two_periods_four_pieces)
-    assert _plan_key(two_periods_three_pieces) < _plan_key(three_periods)
-    assert _plan_key([result(2, 1.0)]) < _plan_key([result(2, 2.0)])
+    def plan(bands_per_period, err):
+        return Score([Complexity(n) for n in bands_per_period], ErrorStats(err, 0.0, err, 1)).total(w)
+
+    # With equal error, fewer message pieces win, then fewer periods.
+    three_periods = plan([1, 1, 1], 1.0)
+    two_periods_four_pieces = plan([1, 3], 1.0)
+    two_periods_three_pieces = plan([1, 2], 1.0)
+    assert three_periods < two_periods_four_pieces
+    assert two_periods_three_pieces < three_periods
+    assert plan([2], 1.0) < plan([2], 2.0)
+
+
 def test_split_lines_are_named_by_points_and_match_the_map():
     from areaqnh import synthetic, zones
     from areaqnh.solver import solve
@@ -339,7 +342,8 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     gaz = zones.load_points()
     fld = synthetic.field("front")
     window = np.datetime64("2026-12-22T01:00")
-    sol = solve(fld, synthetic.areas(), window, points=gaz)
+    # Weigh only line complexity, so named points win wherever they fit.
+    sol = solve(fld, synthetic.areas(), window, points=gaz, weights="mae=0,bias=0,worst=0")
     assert sol.ok
     text = sol.messages(gazetteer=gaz)
     snapped = [p for p in sol.pieces if p.line_labels]
@@ -348,7 +352,8 @@ def test_split_lines_are_named_by_points_and_match_the_map():
     for p in snapped:
         for labels in p.line_labels:
             # A corner is a named point, or a coordinate where none fitted.
-            assert all(lbl in names or re.fullmatch(r"\d{4}S\d{5}E", lbl) for lbl in labels)
+            # (whole degrees drop the minutes, e.g. 27S131E).
+            assert all(lbl in names or re.fullmatch(r"\d{2}(\d{2})?S\d{3}(\d{2})?E", lbl) for lbl in labels)
             assert all(lbl in text for lbl in labels)
     used = [lbl for p in snapped for labels in p.line_labels for lbl in labels]
     assert sum(lbl in names for lbl in used) > len(used) / 2
@@ -377,9 +382,9 @@ def test_neighbour_retry_relaxes_steps_it_no_longer_needs(monkeypatch):
     seen = []
     real_band = solver._band_area
 
-    def spy(grid, start, end, tol, max_diff, bin_width, tighten=0):
+    def spy(grid, start, end, tol, max_diff, bin_width, tighten=0, *rest):
         seen.append(tighten)
-        return real_band(grid, start, end, tol, max_diff, bin_width, tighten)
+        return real_band(grid, start, end, tol, max_diff, bin_width, tighten, *rest)
 
     fld = synthetic.field("front")
     base = solve(fld, synthetic.areas(), WINDOW)
