@@ -565,8 +565,9 @@
   map.on('mouseout', () => { if (map.hasLayer(errTip)) map.removeLayer(errTip); });
 
   // ---- forecast QNH: the model field, coloured --------------------------------
-  // One-hue violet ramp, light to dark on a light map and dark to light on a
-  // dark one, so higher pressure always stands out more. It keeps clear of the
+  // Yellow ramp, pale yellow to deep amber on a light map and dark amber to
+  // bright yellow on a dark one, so higher pressure always stands out more.
+  // It stays within one hue family (under 40° of hue) and keeps clear of the
   // error layer's blue and red and the page's green. Colours step every whole
   // hPa (every 2 hPa on a day with a wide spread), so the 2 hPa isobars sit on
   // step edges. One scale per window: a colour means the same pressure at
@@ -574,8 +575,8 @@
   // deep low over the sea doesn't flatten the colours over the areas; values
   // past either end take the end colour.
   const QNH_RAMP = {
-    light: ['#f1efff', '#c1bcf6', '#8f86e7', '#6152ca', '#3b2998'],
-    dark: ['#26224a', '#483e90', '#715ed1', '#a191f2', '#d7ccfe'],
+    light: ['#fcf3ac', '#f4d74d', '#e8a700', '#c17500', '#844b00'],
+    dark: ['#422707', '#784900', '#b27a00', '#dfb60b', '#fdf062'],
   };
   const qnhRamp = () => QNH_RAMP[current()].map(hex);
   const qnhRgb = (t, ramp) => {
@@ -588,6 +589,20 @@
     const lo = Math.floor(a / step) * step;
     return [lo, Math.max(Math.ceil(b / step) * step, lo + step), step];
   };
+  // Opacity of the whole layer, kept between visits.
+  let qnhOpacity = 0.85;
+  try { const o = Number(localStorage.getItem('qnhOpacity')); if (o >= 0.2 && o <= 1) qnhOpacity = o; } catch (e) {}
+  const setQnhOpacity = (o) => {
+    qnhOpacity = o; map.getPane('qnh').style.opacity = String(o);
+    $('#qnh-opacity').value = String(Math.round(o * 100)); $('#qnh-opacity-out').textContent = `${Math.round(o * 100)}%`;
+  };
+  setQnhOpacity(qnhOpacity);
+  $('#qnh-opacity').addEventListener('input', (e) => {
+    setQnhOpacity(Number(e.target.value) / 100);
+    try { localStorage.setItem('qnhOpacity', String(qnhOpacity)); } catch (err) {}
+  });
+  const qnhOpts = () => { $('#qnh-opts').hidden = !shown.qnh; };
+  $('input[data-layer=qnh]').addEventListener('change', qnhOpts);
   const qnhDecoded = {};
   function qnhValues(h) {
     const g = data.qnh_grid; if (!g || !g.hours[h]) return null;
@@ -616,23 +631,32 @@
     const west = Math.min(g.lon[0], g.lon[1]) - Math.abs(dx) / 2, east = Math.max(g.lon[0], g.lon[1]) + Math.abs(dx) / 2;
     // Smooth the field between grid points (bilinear), then step it to whole
     // hPa. Rows are laid out in Mercator so the picture lines up with the map.
-    const S = Math.max(1, Math.min(4, Math.floor(1600 / g.nx)));
+    const S = Math.max(1, Math.min(8, Math.floor(2400 / g.nx)));
     const W = g.nx * S, H = g.ny * S, yN = merc(north), yS = merc(south), ramp = qnhRamp();
     const [lo, hi, step] = qnhRange(g), n = (hi - lo) / step, lut = [];
     for (let k = 0; k < n; k++) lut.push(qnhRgb((k + 0.5) / n, ramp));
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
     const at = (i, j) => a[j * g.nx + i];
+    // First the step of every pixel (-1 where there is no value), then the
+    // colours, with a thin darker edge where the step changes, so each 1 hPa
+    // step reads as its own band.
+    const idx = new Int16Array(W * H).fill(-1);
     for (let r = 0; r < H; r++) {
       const lat = imerc(yN + ((r + 0.5) / H) * (yS - yN));
       const fj = Math.min(Math.max((lat - g.lat[0]) / dy, 0), g.ny - 1), j0 = Math.min(Math.floor(fj), g.ny - 2), tj = fj - j0;
       for (let x = 0; x < W; x++) {
         const fi = Math.min(Math.max((x + 0.5) / S - 0.5, 0), g.nx - 1), i0 = Math.min(Math.floor(fi), g.nx - 2), ti = fi - i0;
         const v = (at(i0, j0) * (1 - ti) + at(i0 + 1, j0) * ti) * (1 - tj) + (at(i0, j0 + 1) * (1 - ti) + at(i0 + 1, j0 + 1) * ti) * tj;
-        if (Number.isNaN(v)) continue;
-        const c = lut[Math.min(Math.max(Math.floor((v - lo) / step), 0), n - 1)], o = (r * W + x) * 4;
-        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 235;
+        if (!Number.isNaN(v)) idx[r * W + x] = Math.min(Math.max(Math.floor((v - lo) / step), 0), n - 1);
       }
+    }
+    const edge = current() === 'dark' ? 0.72 : 0.84;
+    for (let p = 0; p < W * H; p++) {
+      const k = idx[p]; if (k < 0) continue;
+      const x = p % W, right = x < W - 1 ? idx[p + 1] : k, down = p + W < W * H ? idx[p + W] : k;
+      const c = lut[k], f = (right >= 0 && right !== k) || (down >= 0 && down !== k) ? edge : 1, o = p * 4;
+      img.data[o] = c[0] * f; img.data[o + 1] = c[1] * f; img.data[o + 2] = c[2] * f; img.data[o + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
     L.imageOverlay(cv.toDataURL(), [[south, west], [north, east]], { pane: 'qnh', className: 'qnh-img', interactive: false }).addTo(layers.qnh);
