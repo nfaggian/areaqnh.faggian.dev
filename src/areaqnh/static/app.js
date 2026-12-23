@@ -63,6 +63,7 @@
   $$('.tabs button').forEach((b) => b.addEventListener('click', () => {
     $$('.tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     $$('.tab').forEach((t) => { t.hidden = t.id !== 'tab-' + b.dataset.tab; });
+    svShow(b.dataset.tab === 'solver');
   }));
 
   // ---- map --------------------------------------------------------------------
@@ -78,14 +79,16 @@
   // Labels sit above the station markers but let the mouse through to the bands.
   map.createPane('leaders'); map.getPane('leaders').style.zIndex = 630; map.getPane('leaders').style.pointerEvents = 'none';
   map.createPane('labels'); map.getPane('labels').style.zIndex = 640; map.getPane('labels').style.pointerEvents = 'none';
+  // The solver view's marks: above the bands and stations, below the labels.
+  map.createPane('solver'); map.getPane('solver').style.zIndex = 620; map.getPane('solver').style.pointerEvents = 'none';
   const leaderRenderer = L.svg({ pane: 'leaders', padding: 0.3 });
   map.attributionControl.addAttribution('Coastline and borders: <a href="https://www.naturalearthdata.com">Natural Earth</a>');
   const layers = {
     bands: L.layerGroup(), labels: L.layerGroup(), isobars: L.layerGroup(),
     zones: L.layerGroup(), obs: L.layerGroup(), points: L.layerGroup(), error: L.layerGroup(), qnh: L.layerGroup(),
-    land: L.layerGroup(), borders: L.layerGroup(), states: L.layerGroup(), tiles: null,
+    land: L.layerGroup(), borders: L.layerGroup(), states: L.layerGroup(), tiles: null, solver: L.layerGroup(),
   };
-  const shown = { error: false, qnh: false, bands: true, isobars: true, zones: true, obs: true, points: false, land: true, borders: true, states: true, tiles: true };
+  const shown = { error: false, qnh: false, bands: true, isobars: true, zones: true, obs: true, points: false, land: true, borders: true, states: true, tiles: true, solver: false };
   const applyLayers = () => {
     for (const [k, l] of Object.entries(layers)) {
       if (!l) continue;
@@ -690,7 +693,11 @@
       const key = `${p.area_id}/${p.band}`;
       layer.on('mouseover', (e) => { tipAt(e); e.target.setStyle({ weight: 2.5, color: text }); highlight(p.area_id, key); });
       layer.on('mouseout', (e) => { e.target.setStyle({ weight: 1.5, color: bg }); highlight(null); });
-      layer.on('click', (e) => { layer.closeTooltip(); L.popup().setLatLng(e.latlng).setContent(zonePopup(p.area_id, e.latlng)).openOn(map); });
+      layer.on('click', (e) => {
+        layer.closeTooltip();
+        if (svOn()) { svPick(String(p.area_id), false); return; }
+        L.popup().setLatLng(e.latlng).setContent(zonePopup(p.area_id, e.latlng)).openOn(map);
+      });
       layer.addTo(layers.bands);
       bandLayers.push({ area: p.area_id, layer });
       const rings = partsOf(f.geometry);
@@ -738,6 +745,7 @@
     }
     layoutLabels();
     renderLegend(lo, hi);
+    if (svOn() && data.solver) { const a = svData(); if (a) { sv.piece = svPieceFor(a); renderSolver(); } }
   }
 
   // Keep the settings panel clear of the legend under it (the phone sheet sits on its own).
@@ -844,6 +852,250 @@
       ? `<div class="misses"><h3>Outside ±5 hPa</h3><div class="tablewrap"><table><thead><tr><th>Station</th><th>Time</th><th>Zone</th><th>Issued</th><th>Obs</th><th>Error</th></tr></thead><tbody>${v.misses.map((m) => `<tr><td>${esc(m.station)}</td><td class="num">${esc(m.time.slice(11, 16))}Z</td><td>${esc(m.area)}</td><td class="num">${m.issued}</td><td class="num">${m.observed}</td><td class="num"><span class="tag-miss">✕ ${m.error_hpa}</span></td></tr>`).join('')}</tbody></table></div></div>`
       : '';
   }
+
+  // ---- solver view: how the solver reached one zone's forecast ---------------
+  // Reads data.solver (areaqnh/explain.py), a record written while solving:
+  // it shows what the solver did and changes nothing it issued.
+  const sv = { area: null, step: 0, piece: 0 };
+  const svOn = () => !$('#tab-solver').hidden;
+  const svData = () => (data && data.solver && sv.area != null ? data.solver[sv.area] : null);
+  const fmt = (x, d = 1) => (x == null ? '—' : Number(x).toFixed(d));
+  const OUTCOME = {
+    held: 'held every rule, scored higher',
+    'scored no better': 'scored no better, not checked further',
+    'accuracy or neighbour rule': 'broke ±5 or the neighbour rule',
+    'accuracy rule between grid points': 'broke ±5 between grid points',
+    'message could not describe it': "message couldn't describe it",
+  };
+  const DROPPED = (o) => o !== 'held' && o !== 'scored no better';
+  const ll = (line) => line.map(([x, y]) => [y, x]);
+  const svTip = (layer, text, cls = '') => layer.bindTooltip(text, { permanent: true, direction: 'top', className: 'sv-tip ' + cls, offset: [0, -6] });
+  // The piece (period) the later steps show: the one covering the hour on the timeline.
+  const svPieceFor = (a) => {
+    const t = new Date(data.window).getTime() + hour * 3600e3;
+    const i = a.pieces.findIndex((p) => new Date(p.start).getTime() <= t && t < new Date(p.end).getTime());
+    return i < 0 ? 0 : i;
+  };
+  const svSummary = (a) => {
+    const n = Math.max(...a.pieces.map((p) => p.bands.length), 0);
+    if (a.checks.flagged) return 'flagged';
+    if (a.pieces.some((p) => p.strips)) return 'strips';
+    if (a.split_high) return 'high ground split';
+    if (a.pieces.length > 1) return `${a.pieces.length} periods`;
+    return n > 1 ? `${n} bands` : 'one value';
+  };
+  function svOptions() {
+    const ids = Object.keys(data.solver || {}).sort((x, y) => Number(x) - Number(y) || x.localeCompare(y));
+    if (!ids.length) { $('#sv-area').innerHTML = ''; return; }
+    if (!ids.includes(sv.area)) {
+      // Open on the first zone the solver had to work at: a split or a clash.
+      sv.area = ids.find((id) => svSummary(data.solver[id]) !== 'one value') || ids[0];
+      sv.step = 0;
+    }
+    $('#sv-area').innerHTML = ids.map((id) => `<option value="${esc(id)}"${id === sv.area ? ' selected' : ''}>Area ${esc(id)} · ${esc(svSummary(data.solver[id]))}</option>`).join('');
+  }
+
+  const STEPS = [
+    { key: 'points', short: 'Points', title: 'Points below 1,000 ft' },
+    { key: 'one', short: 'One?', title: 'Can one value do?' },
+    { key: 'time', short: 'Time', title: 'Splitting the window in time' },
+    { key: 'bands', short: 'Bands', title: 'Bands and their values' },
+    { key: 'lines', short: 'Lines', title: 'Drawing the split lines' },
+    { key: 'nbrs', short: 'Nbrs', title: 'Neighbouring areas' },
+    { key: 'issued', short: 'Issued', title: 'What was issued' },
+  ];
+
+  // A number line: values the highest point allows (at or above `lower`) and
+  // the lowest point allows (at or below `upper`). Where they overlap, one value does.
+  function svScale(one) {
+    const a = Math.min(one.lower, one.upper) - 4, b = Math.max(one.lower, one.upper) + 4, W = 320, x = (v) => 10 + ((v - a) / (b - a)) * (W - 20);
+    const good = css('--accent'), bad = css('--bad'), muted = css('--muted'), line = css('--line2');
+    const mid = one.fits
+      ? `<rect x="${x(one.lower)}" y="20" width="${Math.max(x(one.upper) - x(one.lower), 3)}" height="18" fill="${good}" opacity=".35"/>`
+      : `<rect x="${x(one.upper)}" y="20" width="${x(one.lower) - x(one.upper)}" height="18" fill="${bad}" opacity=".3"/>`;
+    return `<svg class="sv-scale" viewBox="0 0 ${W} 62" role="img" aria-label="Values the highest and lowest points accept">
+      <line x1="10" y1="29" x2="${W - 10}" y2="29" stroke="${line}"/>
+      ${mid}
+      <rect x="${x(one.lower)}" y="16" width="${W - 10 - x(one.lower)}" height="5" rx="2" fill="${muted}"/>
+      <rect x="10" y="37" width="${x(one.upper) - 10}" height="5" rx="2" fill="${muted}"/>
+      <text x="${x(one.lower)}" y="11" text-anchor="middle">≥${one.lower}</text>
+      <text x="${x(one.upper)}" y="56" text-anchor="middle">≤${one.upper}</text>
+    </svg>`;
+  }
+
+  const svPeriodTabs = (a) => a.pieces.length < 2 ? '' : `<div class="seg sv-periods" role="group" aria-label="Period">${a.pieces.map((p, i) => `<button type="button" data-piece="${i}" aria-pressed="${i === sv.piece}">${esc(p.period)}Z</button>`).join('')}</div>`;
+
+  function svBody(a) {
+    const st = STEPS[sv.step].key, tol = a.tolerance, P = a.points, one = a.one_value, pc = a.pieces[sv.piece] || a.pieces[0];
+    let h = `<h3>${sv.step + 1}. ${esc(STEPS[sv.step].title)}</h3>`;
+    if (st === 'points') {
+      if (!P.n) return h + '<p>This area has no grid points.</p>';
+      if (P.no_low_ground) return h + `<p>No ground below 1,000 ft, so the ±5 hPa rule has no points to hold at. The solver uses all ${P.n.toLocaleString()} points to set a value that suits the neighbours.</p>`;
+      h += `<p>The rule holds at every point below 1,000 ft. The solver samples the forecast at <b>${P.n.toLocaleString()}</b> points in Area ${esc(a.area)}, ${data.window.slice(11, 13)}Z to ${hh24(new Date(new Date(data.window).getTime() + 3 * 3600e3))}Z.</p>`;
+      h += `<p>Over the window the forecast runs from <b>${fmt(P.qnh_min)}</b> to <b>${fmt(P.qnh_max)} hPa</b>. The most any one point moves is ${fmt(P.swing_max)} hPa.</p>`;
+      h += '<p class="hint">On the map: points coloured by their mid-window QNH (yellow low, green high), with the highest and lowest forecast marked.</p>';
+      return h;
+    }
+    if (st === 'one') {
+      if (!P.n || P.no_low_ground) return h + '<p>With no points for the rule to hold at, any value within reach of the neighbours will do.</p>';
+      h += `<p>A value is good at a point if it is within ±${tol} of that point's highest and lowest forecast. The highest forecast, <b>${fmt(P.highest[2])}</b>, needs <b>${one.lower}</b> or more. The lowest, <b>${fmt(P.lowest[2])}</b>, needs <b>${one.upper}</b> or less.</p>`;
+      h += svScale(one);
+      h += one.fits
+        ? `<p class="sv-verdict good">Every point accepts ${one.lower === one.upper ? one.lower : `${one.lower} to ${one.upper}`}, so one value would do for the whole area.</p>`
+        : `<p class="sv-verdict bad">No single value fits: the area spans ${fmt(one.spread)} hPa, ${one.gap} hPa more than one value can cover. The solver has to split it.</p>`;
+      return h;
+    }
+    if (st === 'time') {
+      const rows = a.time_splits;
+      if (!rows) return h + `<p>${a.split_high ? 'The high ground was split off as a band of its own, so the banding of the low ground decided the value.' : 'Nothing to split: there was one way to issue this area.'}</p>`;
+      if (rows.length === 1) return h + `<p>One value meets the rule for the whole window, so the solver keeps the window whole (${esc(rows[0].periods[0])}Z) and doesn't try time splits.</p>`;
+      h += '<p>The solver tries every way of splitting the window on the hour. Each period gets its fewest bands, and the split with the lowest score wins: fewer periods and bands first, then mean error, bias and worst error.</p>';
+      h += `<div class="tablewrap"><table><thead><tr><th>Periods</th><th>Bands</th><th class="r">Score</th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.chosen ? 'won' : ''}"><td class="num">${r.periods.map(esc).join(' + ')}${r.chosen ? ' ✓' : ''}</td><td class="num">${r.detail.map((d) => d.bands == null ? '✕' : d.bands).join(' + ')}</td><td class="num r">${r.score == null ? 'no fit' : fmt(r.score, 2)}</td></tr>`).join('')}</tbody></table></div>`;
+      if (a.tighten > 0) h += `<p class="hint">Banded ${a.tighten} hPa stricter than ±${tol} to meet the neighbour rule (step 6).</p>`;
+      return h;
+    }
+    if (st === 'bands') {
+      h += svPeriodTabs(a);
+      if (!pc.bands.length) return h + `<p class="sv-verdict bad">No forecast for ${esc(pc.period)}Z: ${esc(pc.warnings.join('; '))}</p>`;
+      h += pc.bands.length === 1
+        ? `<p>One band for ${esc(pc.period)}Z. Its points accept ${pc.bands[0].accepts[0]} to ${pc.bands[0].accepts[1]}; the solver picks the value with the least error.</p>`
+        : `<p>${pc.bands.length} bands for ${esc(pc.period)}Z. Each takes the points whose forecast is closest to its value, so every point gets the value with the smallest error there.</p>`;
+      h += `<div class="tablewrap"><table><thead><tr><th>Value</th><th>Accepts</th><th>Forecast</th><th class="r">Worst</th></tr></thead><tbody>${pc.bands.map((b) => `<tr><td class="num"><b>${b.value}</b></td><td class="num">${b.accepts[0]}–${b.accepts[1]}</td><td class="num">${fmt(b.range[0])}–${fmt(b.range[1])}</td><td class="num r">${fmt(b.worst, 2)}</td></tr>`).join('')}</tbody></table></div>`;
+      h += '<p class="hint">Accepts: whole-hPa values within the rule at every point of the band. Worst: the issued value against the forecast, at the points the rule holds at.</p>';
+      return h;
+    }
+    if (st === 'lines') {
+      h += svPeriodTabs(a);
+      if (pc.bands.length < 2) return h + '<p>One band, so no split line is needed.</p>';
+      if (pc.high_ground_split) return h + '<p>The split is round the high ground: it has no points below 1,000 ft, so its value follows the neighbouring areas.</p>';
+      if (pc.strips) return h + `<p>No straight split line held every rule, so the area is drawn as strips: ${pc.bands.length} bands between parallel straight lines or circles round the low (green on the map), as many as the ±${tol} rule needs. Each strip is held within ${a.max_diff} hPa of the bands it touches.</p>`;
+      const s = pc.split;
+      if (!s || s.won == null) return h + '<p>No record of how this split was drawn.</p>';
+      const at = s.attempts[s.won], c = at.counts, n = (k) => c[k] || 0;
+      h += `<p>The solver starts from the ${at.guide === 'middle' ? 'line half way between the points that need each value' : 'isobars between the values'} (dashed on the map) and redraws each as a straight line of at most three named points, or a circle round a point, then checks every rule again.</p>`;
+      if (s.won > 0) h += `<p class="hint">Along the isobars nothing held, so it tried again from the middle of the room the rule leaves.</p>`;
+      const broke = n('accuracy or neighbour rule') + n('accuracy rule between grid points'), unwritten = n('message could not describe it'), worse = n('scored no better');
+      const parts = [`${n('held')} held every rule`];
+      if (worse) parts.push(`${worse} scored no better than one already found, so ${worse === 1 ? 'it was' : 'they were'} not checked to the end`);
+      if (broke) parts.push(`${broke} broke ±${tol} or the neighbour rule`);
+      if (unwritten) parts.push(`${unwritten} couldn't be written in the message`);
+      h += `<p>It tried <b>${at.tried}</b> drawing${at.tried === 1 ? '' : 's'}: ${parts.join('; ')}. The lowest score won: fewer bands and corners, named points over coordinates, then mean error, bias and worst error.</p>`;
+      const item = (t, cls, i) => `<li class="${cls}" data-cand="${i}"><i></i><span class="t">${t.text.map(esc).join('<br>')}</span><span class="s">${t.score != null ? fmt(t.score, 2) : ''}</span>${cls === 'won' ? '' : `<span></span><span class="hint">${esc(OUTCOME[t.outcome] || t.outcome)}${t.offered > t.text.length ? `, ${t.offered - t.text.length} line${t.offered - t.text.length > 1 ? 's' : ''} cut off nothing` : ''}</span>`}</li>`;
+      const list = [[at.chosen, 'won'], ...at.runners_up.map((t) => [t, '']), ...at.dropped.map((t) => [t, 'drop'])];
+      h += `<ul class="sv-cands">${list.map(([t, cls], i) => item(t, cls, i)).join('')}</ul>`;
+      h += '<p class="hint">Green: the line issued. Grey: held but scored higher. Red: dropped. Score: lower is better.</p>';
+      return h;
+    }
+    if (st === 'nbrs') {
+      const mine = a.neighbours.filter((n) => n.period === pc.period);
+      h += svPeriodTabs(a);
+      h += `<p>Bands that touch across an area boundary may differ by at most ${a.max_diff} hPa.</p>`;
+      h += mine.length
+        ? `<div class="tablewrap"><table><thead><tr><th>This band</th><th>Touches</th><th class="r">Apart</th></tr></thead><tbody>${mine.map((n) => `<tr><td class="num">${n.value}</td><td class="num">Area ${esc(n.other_area)}${n.other_period !== n.period ? ` (${esc(n.other_period)}Z)` : ''}: ${n.other_value}</td><td class="num r ${n.ok ? 'ok' : 'no'}">${n.diff} ${n.ok ? '✓' : '✕'}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="hint">No touching bands in other areas.</p>';
+      if (a.events.length) h += `<p class="k">What the neighbour rule changed:</p><ul class="sv-events">${a.events.map((e) => `<li>${esc(e.text)}</li>`).join('')}</ul>`;
+      else h += '<p class="hint">The neighbour rule held as banded: nothing had to change.</p>';
+      return h;
+    }
+    // issued
+    const line = (data.messages.split('\n').find((l) => l.startsWith(`AREA ${a.area}:`)) || '').trim();
+    h += line ? `<div class="msg"><span class="ln"><span class="ln-k">AREA ${esc(a.area)}:</span>${esc(line.slice(`AREA ${a.area}:`.length))}</span></div>` : '';
+    const ck = a.checks;
+    h += `<ul class="sv-checks">
+      <li class="${ck.accuracy ? '' : 'no'}">${P.no_low_ground ? 'No points below 1,000 ft: the ±5 rule has nothing to hold at' : `Within ±${tol} at every point below 1,000 ft (worst ${fmt(ck.worst, 2)} hPa)`}</li>
+      <li class="${ck.neighbours ? '' : 'no'}">Within ${a.max_diff} hPa of every touching band in other areas</li>
+      <li class="${ck.issued ? '' : 'no'}">${ck.issued ? 'A value for every hour of the window' : 'Not issued for some of the window'}</li>
+      <li class="${ck.flagged ? 'no' : ''}">${ck.flagged ? 'Flagged for a forecaster (see the Message tab)' : 'Nothing flagged for a forecaster'}</li>
+    </ul>`;
+    return h;
+  }
+
+  function svDraw(a) {
+    const g = layers.solver; g.clearLayers();
+    const st = STEPS[sv.step].key, pc = a.pieces[sv.piece] || a.pieces[0], P = a.points;
+    const good = css('--accent'), bad = css('--bad'), muted = css('--muted'), text = css('--text'), bg = css('--bg');
+    const zone = data.areas.features.find((f) => String(f.properties.id) === a.area);
+    if (zone) L.geoJSON(zone, { pane: 'solver', interactive: false, style: { color: good, weight: 2.4, fill: false, opacity: 0.95 } }).addTo(g);
+    const ramp = qnhRamp(), end = (k) => `rgb(${ramp[k].join(',')})`;
+    const mark = (pt, label, cls) => svTip(L.circleMarker([pt[1], pt[0]], { pane: 'solver', radius: 5.5, color: text, weight: 2, fillColor: cls === 'lo' ? end(0) : end(ramp.length - 1), fillOpacity: 1, interactive: false }).addTo(g), label);
+    if (st === 'points' && P.n) {
+      const vals = P.dots.map((d) => d[2]), lo = Math.min(...vals), hi = Math.max(...vals);
+      for (const [x, y, q] of P.dots) {
+        const c = qnhRgb(hi > lo ? (q - lo) / (hi - lo) : 0.5, ramp);
+        L.circleMarker([y, x], { pane: 'solver', renderer: canvas, radius: 2.6, weight: 0, fillColor: `rgb(${c.join(',')})`, fillOpacity: 0.95, interactive: false }).addTo(g);
+      }
+    }
+    if ((st === 'points' || st === 'one') && P.n && !P.no_low_ground) {
+      mark(P.highest, st === 'one' ? `${fmt(P.highest[2])} · needs ≥${a.one_value.lower}` : `highest ${fmt(P.highest[2])}`, 'hi');
+      mark(P.lowest, st === 'one' ? `${fmt(P.lowest[2])} · needs ≤${a.one_value.upper}` : `lowest ${fmt(P.lowest[2])}`, 'lo');
+    }
+    const bandsOf = (aid, period) => data.solution.features.filter((f) => f.properties.area_id === aid && f.properties.period === period);
+    if (st === 'bands' || st === 'issued') {
+      for (const f of bandsOf(a.area, pc.period)) {
+        const lyr = L.geoJSON(f, { pane: 'solver', interactive: false, style: { color: text, weight: 1.6, fill: false, opacity: 0.9 } }).addTo(g);
+        if (st === 'bands') { const c = lyr.getBounds().getCenter(); svTip(L.circleMarker(c, { pane: 'solver', radius: 0, opacity: 0, interactive: false }).addTo(g), String(f.properties.value)); }
+      }
+    }
+    if (st === 'lines' && pc.split && pc.split.won != null) {
+      const at = pc.split.attempts[pc.split.won];
+      for (const ln of at.guide_lines) L.polyline(ll(ln), { pane: 'solver', color: text, weight: 1.6, dashArray: '5 5', opacity: 0.8, interactive: false }).addTo(g);
+      const list = [[at.chosen, 'won'], ...at.runners_up.map((t) => [t, '']), ...at.dropped.map((t) => [t, 'drop'])];
+      sv.lines = list.map(([t, cls]) => t.lines.filter((l) => l.length).map((l) => L.polyline(ll(l), {
+        pane: 'solver', interactive: false,
+        color: cls === 'won' ? good : cls === 'drop' ? bad : muted, weight: cls === 'won' ? 4 : 2, opacity: cls === 'won' ? 1 : 0.75, dashArray: cls === 'drop' ? '2 5' : null,
+      })));
+      // Winner on top.
+      sv.lines.slice(1).reverse().forEach((ls) => ls.forEach((l) => l.addTo(g)));
+      sv.lines[0].forEach((l) => l.addTo(g));
+    } else {
+      sv.lines = [];
+      // Strips or a high-ground split: the lines as issued.
+      if (st === 'lines') for (const ln of pc.issued_lines || []) L.polyline(ll(ln), { pane: 'solver', color: good, weight: 3, opacity: 0.95, interactive: false }).addTo(g);
+    }
+    if (st === 'nbrs') {
+      for (const n of a.neighbours.filter((x) => x.period === pc.period)) {
+        for (const f of bandsOf(n.other_area, n.other_period).filter((f) => f.properties.value === n.other_value)) {
+          const lyr = L.geoJSON(f, { pane: 'solver', interactive: false, style: { color: n.ok ? muted : bad, weight: n.ok ? 1.6 : 2.6, fill: false, dashArray: n.ok ? '4 3' : null } }).addTo(g);
+          const c = lyr.getBounds().getCenter();
+          svTip(L.circleMarker(c, { pane: 'solver', radius: 0, opacity: 0, interactive: false }).addTo(g), `${n.other_value} · ${n.diff} apart`, n.ok ? '' : 'bad');
+        }
+      }
+    }
+  }
+
+  function renderSolver(fit = false) {
+    if (!data || !data.solver) return;
+    svOptions();
+    const a = svData();
+    if (!a) { $('#sv-body').innerHTML = '<p class="hint">No zones in this solve.</p>'; return; }
+    if (sv.piece >= a.pieces.length) sv.piece = 0;
+    $('#sv-steps').innerHTML = STEPS.map((s, i) => `<button type="button" data-step="${i}" aria-pressed="${i === sv.step}" class="${i < sv.step ? 'done' : ''}" title="${esc(s.title)}"><b>${i + 1}</b><span>${esc(s.short)}</span></button>`).join('');
+    $('#sv-body').innerHTML = svBody(a);
+    $('#sv-count').textContent = `Step ${sv.step + 1} of ${STEPS.length}`;
+    $('#sv-prev').disabled = sv.step === 0;
+    $('#sv-next').disabled = sv.step === STEPS.length - 1;
+    $$('#sv-steps button').forEach((b) => b.addEventListener('click', () => { sv.step = Number(b.dataset.step); renderSolver(); }));
+    $$('#sv-body [data-piece]').forEach((b) => b.addEventListener('click', () => { sv.piece = Number(b.dataset.piece); renderSolver(); }));
+    $$('#sv-body [data-cand]').forEach((li) => {
+      const ls = () => (sv.lines || [])[Number(li.dataset.cand)] || [];
+      li.addEventListener('mouseenter', () => ls().forEach((l) => { l._w = l.options.weight; l.setStyle({ weight: l._w + 3, opacity: 1 }).bringToFront(); }));
+      li.addEventListener('mouseleave', () => ls().forEach((l) => l.setStyle({ weight: l._w, opacity: l.options.color === css('--accent') ? 1 : 0.75 })));
+    });
+    svDraw(a);
+    if (fit && zoneLayers[a.area]) map.fitBounds(zoneLayers[a.area].getBounds(), { ...pads(), maxZoom: 7 });
+  }
+  const svPick = (id, fit = true) => {
+    if (id !== sv.area) { sv.area = id; sv.step = 0; }
+    const a = svData(); if (a) sv.piece = svPieceFor(a);
+    renderSolver(fit);
+  };
+  $('#sv-area').addEventListener('change', (e) => svPick(e.target.value));
+  $('#sv-prev').addEventListener('click', () => { if (sv.step > 0) { sv.step -= 1; renderSolver(); } });
+  $('#sv-next').addEventListener('click', () => { if (sv.step < STEPS.length - 1) { sv.step += 1; renderSolver(); } });
+  const svShow = (on) => {
+    shown.solver = on; applyLayers();
+    if (on) { const a = svData(); if (a) sv.piece = svPieceFor(a); renderSolver(true); } else layers.solver.clearLayers();
+  };
 
   function renderAll() { renderTimeline(); redraw(); renderResults(); }
 

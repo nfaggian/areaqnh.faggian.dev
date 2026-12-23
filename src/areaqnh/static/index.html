@@ -97,6 +97,7 @@
       <button type="button" role="tab" aria-selected="true" data-tab="message">Message</button>
       <button type="button" role="tab" aria-selected="false" data-tab="zones">Zones</button>
       <button type="button" role="tab" aria-selected="false" data-tab="verify">Verification</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="solver">Solver</button>
     </div>
     <section class="tab" id="tab-message">
       <div class="msghead"><h2 class="sec-h">Area QNH message</h2><button class="btn btn-sm" type="button" id="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span id="copy-text">Copy</span></button></div>
@@ -112,6 +113,17 @@
       <div class="bigs" id="bigs"></div>
       <div class="tablewrap"><table id="byarea"><thead><tr><th>Zone</th><th class="r">Obs</th><th class="r">±5</th><th class="r">Bias</th><th class="r">MAE</th><th class="r">Worst</th></tr></thead><tbody></tbody></table></div>
       <div id="misses"></div>
+    </section>
+    <section class="tab" id="tab-solver" hidden>
+      <p class="hint">How the solver reached one zone's forecast for this window, step by step. Pick a zone, or click one on the map while this tab is open.</p>
+      <div class="sv-pick"><label for="sv-area">Zone</label><select id="sv-area"></select></div>
+      <div class="sv-steps" id="sv-steps" role="group" aria-label="Solver steps"></div>
+      <div class="sv-body" id="sv-body" aria-live="polite"></div>
+      <div class="sv-nav">
+        <button class="btn btn-sm" type="button" id="sv-prev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</button>
+        <span class="sv-count" id="sv-count"></span>
+        <button class="btn btn-sm btn-primary" type="button" id="sv-next">Next<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
     </section>
   </div>
 </aside>
