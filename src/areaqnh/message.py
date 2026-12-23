@@ -36,7 +36,9 @@ def _line_parts(geom) -> list[LineString]:
     return list(geom.geoms) if hasattr(geom, "geoms") else [geom]
 
 
-def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, int]]]:
+def plan(
+    piece: "Piece", cache: dict | None = None
+) -> tuple[list[Clause], list[tuple[BaseGeometry, int, int]]]:
     """Clauses for a piece, and the parts of bands that cannot be written.
 
     A band can be several separate regions (either side of a trough, or
@@ -46,6 +48,11 @@ def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, in
     value. A region with no boundary line at all (a detached part of the
     area that lies wholly in one band) cannot be written: it is returned
     as ``(region, band value, REST value)`` for the solver to check.
+
+    ``cache`` is a dict a caller may keep while it plans many pieces that
+    share band polygons and cutters (the same objects): the separate
+    regions of a polygon, and whether a cutter bounds a region, are then
+    worked out once. The answer is the same with or without it.
     """
     bands = list(piece.bands)
     if len(bands) < 2:
@@ -65,12 +72,29 @@ def plan(piece: "Piece") -> tuple[list[Clause], list[tuple[BaseGeometry, int, in
         # A straight split line is matched by where it cuts the area (it may
         # run on past its end corners); an isobar by the line itself.
         cut = cutters.get(ln.wkb, ln)
-        return cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
+        if cache is None or cut is ln:
+            return cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
+        key = (id(near), id(cut))
+        hit = cache.get(key)
+        if hit is None:
+            # The entry holds both objects, so their ids stay theirs.
+            hit = cache[key] = (
+                near, cut, cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
+            )
+        return hit[2]
+
+    def regions(polygon):
+        """Each separate region of a band, with the region grown a little."""
+        if cache is None:
+            return [(face, face.buffer(1e-6)) for face in faces(polygon)]
+        hit = cache.get(id(polygon))
+        if hit is None:
+            hit = cache[id(polygon)] = (polygon, [(face, face.buffer(1e-6)) for face in faces(polygon)])
+        return hit[1]
 
     for j, band in enumerate(bands[:-1]):
         candidates = (_line_parts(lines[j - 1]) if j else []) + _line_parts(lines[j])
-        for face in faces(band.polygon):
-            near = face.buffer(1e-6)
+        for face, near in regions(band.polygon):
             mine = [ln for ln in candidates if bounds(near, ln)]
             if not mine:
                 unwritten.append((face, band.value, rest))

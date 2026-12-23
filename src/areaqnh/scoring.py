@@ -104,7 +104,8 @@ class ErrorStats:
         err = np.asarray(err, dtype=float).ravel()
         if err.size == 0:
             return cls()
-        return cls(float(np.abs(err).sum()), float(err.sum()), float(np.abs(err).max()), int(err.size))
+        size = np.abs(err)
+        return cls(float(size.sum()), float(err.sum()), float(size.max()), int(err.size))
 
     def __add__(self, other: "ErrorStats") -> "ErrorStats":
         return ErrorStats(
@@ -187,6 +188,9 @@ def piece_errors(values: list[int], cell_band: np.ndarray, samples: np.ndarray) 
     out = ErrorStats()
     for j, v in enumerate(values):
         sel = cell_band == j
-        if sel.any():
+        if sel.all():
+            # Every cell: the same numbers in the same order, without a copy.
+            out = out + ErrorStats.of(v - samples)
+        elif sel.any():
             out = out + ErrorStats.of(v - samples[sel])
     return out
