@@ -91,8 +91,16 @@ Australia with floating panels.
 - **Right panel:** the BoM-style message, every zone's values and worst
   error, and verification against observations.
 
-The server listens on 127.0.0.1 only. Map tiles come from CARTO and
-OpenStreetMap and need internet; the bundled base map doesn't.
+The server listens on 127.0.0.1 only. Map tiles are
+[OpenFreeMap](https://openfreemap.org)'s vector tiles (OpenStreetMap data,
+free, no API key or sign-up), with its Dark and Positron styles to match
+the page's dark and light modes and the place-name labels taken out. They
+are drawn by [MapLibre GL JS](https://maplibre.org) (BSD-3-Clause) through
+[maplibre-gl-leaflet](https://github.com/maplibre/maplibre-gl-leaflet)
+(ISC), both bundled in `static/` and loaded only while tiles are on. Tiles
+need internet and WebGL; when they can't load, the Map tiles switch says
+so and the bundled base map stays. (CARTO's raster tiles, used before,
+began asking for an API key in 2026.)
 
 ## Zones and named points
 

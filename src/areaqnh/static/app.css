@@ -107,6 +107,8 @@ input[type=range]{width:100%;margin:0;accent-color:var(--accent);height:22px}
 .switch{display:flex;gap:10px;align-items:center;justify-content:space-between;color:var(--text);cursor:pointer;font-size:.84rem;min-height:30px;padding:2px 0}
 .switch span{flex:1;min-width:0}
 .switch em{font-style:normal;color:var(--faint);font-size:.76rem;margin-left:4px}
+.switch em.err{color:var(--warn)}
+.tiles-msg{margin-top:8px;color:var(--warn)}
 .switch input{order:2;appearance:none;-webkit-appearance:none;flex:none;width:30px;height:18px;margin:0;border-radius:999px;background:var(--line2);position:relative;cursor:pointer;transition:background .15s}
 .switch input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
 .switch input:checked{background:var(--accent)}

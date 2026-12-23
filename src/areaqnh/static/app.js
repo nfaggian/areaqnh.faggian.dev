@@ -90,18 +90,61 @@
       const on = k === 'labels' ? shown.bands : shown[k];
       if (on && !map.hasLayer(l)) l.addTo(map); else if (!on && map.hasLayer(l)) map.removeLayer(l);
     }
-    if (layers.tiles && map.hasLayer(layers.tiles)) layers.tiles.bringToBack();
   };
-  function setTiles() {
-    const style = current() === 'dark' ? 'dark_nolabels' : 'light_nolabels';
-    if (layers.tiles && map.hasLayer(layers.tiles)) map.removeLayer(layers.tiles);
-    layers.tiles = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}{r}.png`, {
-      subdomains: 'abcd', maxZoom: 12,
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',
+  // Map tiles: OpenFreeMap's vector tiles (free, no API key or sign-up),
+  // drawn by MapLibre inside Leaflet. CARTO's raster tiles began asking for
+  // an API key in 2026 and showed "API key required" in place of the map.
+  // MapLibre is bundled but only loaded once tiles are switched on, and the
+  // place-name layers are dropped so they don't clash with the QNH labels.
+  const TILE_STYLES = { dark: 'https://tiles.openfreemap.org/styles/dark', light: 'https://tiles.openfreemap.org/styles/positron' };
+  const TILE_CREDIT = '<a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  const tileNote = $('#tiles-note'), tileMsg = $('#tiles-msg');
+  const tilesFailed = (why) => {
+    if (tileNote) { tileNote.textContent = "didn't load"; tileNote.classList.add('err'); }
+    if (tileMsg) { tileMsg.textContent = `${why} The map shows the bundled coastline and borders instead.`; tileMsg.hidden = false; }
+  };
+  const tilesOk = () => {
+    if (tileNote) { tileNote.textContent = 'needs internet'; tileNote.classList.remove('err'); }
+    if (tileMsg) tileMsg.hidden = true;
+  };
+  const script = (src) => new Promise((ok, fail) => {
+    const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => fail(new Error(src)); document.head.appendChild(s);
+  });
+  let glReady = null;
+  const loadGL = () => glReady || (glReady = (async () => {
+    const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = '/maplibre-gl.css'; document.head.appendChild(link);
+    await script('/maplibre-gl.js');
+    await script('/leaflet-maplibre-gl.js');
+  })());
+  const webgl = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; } };
+  const styles = {};
+  const tileStyle = (theme) => styles[theme] || (styles[theme] = fetch(TILE_STYLES[theme]).then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }).then((st) => ({ ...st, layers: st.layers.filter((l) => l.type !== 'symbol') })).catch((e) => { delete styles[theme]; throw e; }));
+  let tileTurn = 0;
+  async function setTiles() {
+    if (!shown.tiles) return;
+    const turn = ++tileTurn, theme = current();
+    if (!webgl()) { tilesFailed("This browser can't draw map tiles (no WebGL)."); return; }
+    let st;
+    try { await loadGL(); st = await tileStyle(theme); } catch (e) {
+      if (turn === tileTurn) tilesFailed("The map tile server couldn't be reached.");
+      return;
+    }
+    if (turn !== tileTurn) return;
+    const gl = layers.tiles && layers.tiles.getMaplibreMap && layers.tiles.getMaplibreMap();
+    if (gl) { gl.setStyle(st); return; }
+    const layer = L.maplibreGL({ style: st, interactive: false, attributionControl: { customAttribution: TILE_CREDIT } });
+    layer.on('add', () => {
+      const m = layer.getMaplibreMap(); if (!m) return;
+      m.on('error', () => tilesFailed('Some map tiles failed to load.'));
+      m.on('idle', () => { if (m.areTilesLoaded()) tilesOk(); });
     });
+    layers.tiles = layer;
     applyLayers();
   }
-  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'error' && data) redraw(); else if (data) layoutLabels(); }));
+  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'tiles') { if (cb.checked) setTiles(); else tilesOk(); } if (cb.dataset.layer === 'error' && data) redraw(); else if (data) layoutLabels(); }));
   setTiles();
 
   // Bundled base map (Natural Earth), drawn locally so it shows without tiles.
