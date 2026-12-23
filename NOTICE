@@ -1,0 +1,7 @@
+Area QNH solver
+Copyright 2026 Nathan Faggian
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The bundled data and third-party files keep their own terms: see the
+"Data" section of README.md and the licence files in src/areaqnh/static/.
