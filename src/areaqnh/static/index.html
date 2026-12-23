@@ -85,8 +85,9 @@
         <label class="switch"><input type="checkbox" role="switch" data-layer="land" checked><span>Land and coastline</span></label>
         <label class="switch"><input type="checkbox" role="switch" data-layer="borders" checked><span>Country borders</span></label>
         <label class="switch"><input type="checkbox" role="switch" data-layer="states" checked><span>State borders</span></label>
-        <label class="switch"><input type="checkbox" role="switch" data-layer="tiles" checked><span>Map tiles <em>needs internet</em></span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="tiles" checked><span>Map tiles <em id="tiles-note">needs internet</em></span></label>
       </div>
+      <p class="hint tiles-msg" id="tiles-msg" role="status" hidden></p>
     </section>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </div>
