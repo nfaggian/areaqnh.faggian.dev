@@ -195,3 +195,15 @@ def test_page_serves_the_base_map(server):
     isos = {f["properties"].get("iso") for f in base["countries"]["features"]}
     assert "AUS" in isos and "PNG" in isos
     assert base["states"]["features"]
+
+
+def test_map_tiles_need_no_api_key(server):
+    """The base map tiles come from a keyless source, with MapLibre bundled."""
+    app = urllib.request.urlopen(server + "/app.js").read().decode()
+    assert "cartocdn" not in app and "apikey" not in app.lower()
+    assert "tiles.openfreemap.org/styles/dark" in app and "tiles.openfreemap.org/styles/positron" in app
+    for name in ("maplibre-gl.js", "leaflet-maplibre-gl.js", "maplibre-gl.css"):
+        r = urllib.request.urlopen(server + "/" + name)
+        assert r.status == 200 and len(r.read()) > 1000
+    html = urllib.request.urlopen(server + "/").read().decode()
+    assert 'id="tiles-msg"' in html
