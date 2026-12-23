@@ -40,15 +40,14 @@ Rules come from the BoM note
    up to 4 hPa stricter; once it works, each area is stepped back to the
    least strict level that still works. Only if nothing works is the
    conflict reported instead of issuing a bad forecast.
-5. **Straight splits:** every split is drawn as a straight line or
-   polyline between named points (aerodromes, navaids) or coordinates,
-   never along the curved isobars: the map and the message show the same
-   lines. A closed isobar (round a high or low) is first cut off by a
-   straight line; only where no all-line split meets the rules is it
-   written as a circle (`WITHIN 30NM OF YPPD`, fitted round a cyclone) or
-   a polygon (`WITHIN A/B/C`). If no straight split holds, the area is
-   banded more strictly and drawn again; a split still left on the
-   isobars carries a warning.
+5. **Straight splits:** every split is a straight line of at most three
+   points (`N OF A/B/C`) between named points (aerodromes, navaids) or
+   coordinates, or a circle round a point where a line can't do it, such
+   as round a cyclone (`WITHIN 30NM OF YPPD`). A split never bends to
+   follow the isobars and is never a polygon; the map and the message
+   show the same lines. If no straight split holds, the area is banded
+   more strictly and drawn again; a split still left on the isobars
+   carries a warning.
 
 ## Quick start
 

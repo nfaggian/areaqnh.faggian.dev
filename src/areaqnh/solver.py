@@ -830,33 +830,112 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
 def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, weights=None):
     """Straight split lines through named points (or plain coordinates), if they hold.
 
-    Every boundary piece (an isobar between two final values) is redrawn as
-    a polyline with a few corners, a polygon ring, or for a closed isobar a
-    circle round a point. The area is then cut along those lines and each
-    part takes a final value (see :func:`~areaqnh.snapping.straight_piece`).
-    A drawing is used only if every low-level sample point keeps a value
-    within the tolerance, touching bands stay within ``max_diff`` and the
-    message can describe every part of every band. Every snap radius and
-    line shape that holds is scored (bands, corners, corners written as
-    coordinates, split-up bands, and the mean error, bias and worst error;
-    see :mod:`areaqnh.scoring`) and the lowest score is used. Lines with
-    more corners are tried only when no ordinary shape holds.
+    The isobars between the final values are tried first as the guide for
+    each line (see :func:`_snap_parts`). An isobar can wander about inside
+    the room the tolerance leaves it, and a line of a few corners drawn
+    along it then misses; so next the guide is the middle of that room:
+    the line half way between the points that need the lower value and the
+    points that need the higher one (see :func:`_margin_lines`).
 
     Returns ``(bands, lines, labels, texts, cutters)`` or ``None``.
     """
-    from .message import plan
-    from .snapping import (
-        FALLBACK_SHAPES, RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, fit_circles, line_vertices, make_parts,
-        straight_piece,
-    )
-
-    w = SplitWeights.parse(weights)
     contour_parts = []
     for line in lines:
         if line is not None:
             contour_parts += [g for g in getattr(line, "geoms", [line]) if g.geom_type == "LineString"]
     if not contour_parts:
         return None
+    got = _snap_parts(grid, piece, bands, contour_parts, points, tol, max_diff, weights)
+    if got is not None:
+        return got
+    margin = _margin_lines(grid, piece, [b.value for b in bands], tol)
+    if margin and margin != contour_parts:
+        return _snap_parts(grid, piece, bands, margin, points, tol, max_diff, weights)
+    return None
+
+
+def _distance_to(mask: np.ndarray, sx: float, sy: float) -> np.ndarray:
+    """Distance (in degrees, scaled by ``sx``, ``sy`` per step) to the nearest ``True`` cell.
+
+    An 8-neighbour chamfer distance, relaxed until it settles.
+    """
+    inf = np.inf
+    d = np.where(mask, 0.0, inf)
+    if not mask.any():
+        return d
+    diag = float(np.hypot(sx, sy))
+    steps = ((0, 1, sx), (0, -1, sx), (1, 0, sy), (-1, 0, sy),
+             (1, 1, diag), (1, -1, diag), (-1, 1, diag), (-1, -1, diag))
+    while True:
+        new = d.copy()
+        for dy, dx, w in steps:
+            shifted = np.full_like(d, inf)
+            ys = slice(max(dy, 0), d.shape[0] + min(dy, 0))
+            yt = slice(max(-dy, 0), d.shape[0] + min(-dy, 0))
+            xs = slice(max(dx, 0), d.shape[1] + min(dx, 0))
+            xt = slice(max(-dx, 0), d.shape[1] + min(-dx, 0))
+            shifted[ys, xs] = d[yt, xt] + w
+            np.minimum(new, shifted, out=new)
+        if np.array_equal(new, d):
+            return d
+        d = new
+
+
+def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
+    """For each pair of consecutive values, the line half way between the
+    low-level points that need the lower value and those that need the
+    higher one (where the tolerance rules the other out), inside the area.
+    """
+    from contourpy import LineType, contour_generator
+
+    hi, lo = grid.hi_lo(piece.start, piece.end)
+    mid = (hi + lo) / 2
+    sx = float(abs(grid.x[1] - grid.x[0])) * float(np.cos(np.radians(np.mean(grid.y))))
+    sy = float(abs(grid.y[1] - grid.y[0]))
+    low = grid.cells if not grid.no_low_ground else np.zeros_like(grid.cells)
+    area = grid.area.polygon.buffer(1e-9)
+    out = []
+    for a, b in zip(values[:-1], values[1:]):
+        thr = (a + b) / 2
+        need_low = low & (mid < thr) & (b - lo > tol + 1e-9)
+        need_high = low & (mid >= thr) & (hi - a > tol + 1e-9)
+        if not need_low.any() or not need_high.any():
+            continue
+        g = _distance_to(need_low, sx, sy) - _distance_to(need_high, sx, sy)
+        if not np.isfinite(g).all():
+            continue
+        gen = contour_generator(x=grid.x, y=grid.y, z=g, line_type=LineType.Separate)
+        for arr in gen.lines(0.0):
+            if len(arr) < 2:
+                continue
+            clipped = shapely.LineString(arr).intersection(area)
+            for part in getattr(clipped, "geoms", [clipped]):
+                if part.geom_type == "LineString" and part.length > 0:
+                    out.append(part)
+    return out
+
+
+def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol, max_diff, weights=None):
+    """Straight split lines drawn from guide lines ``contour_parts``, if they hold.
+
+    Every guide piece is redrawn as a polyline with a few corners or, for a
+    closed one, a straight line that cuts it off or a circle round a point.
+    The area is then cut along those lines and each part takes a final
+    value (see :func:`~areaqnh.snapping.straight_piece`). A drawing is used
+    only if every low-level sample point keeps a value within the
+    tolerance, touching bands stay within ``max_diff`` and the message can
+    describe every part of every band. Every snap radius and line shape
+    that holds is scored (bands, corners, corners written as coordinates,
+    split-up bands, and the mean error, bias and worst error; see
+    :mod:`areaqnh.scoring`) and the lowest score is used.
+    """
+    from .message import plan
+    from .snapping import (
+        RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, fit_circles, line_vertices, make_parts,
+        straight_piece,
+    )
+
+    w = SplitWeights.parse(weights)
     hi, lo = grid.hi_lo(piece.start, piece.end)
     cells = grid.cells
     samples = grid.samples(piece.start, piece.end)
@@ -869,16 +948,13 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
     polys = [b.polygon for b in bands]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
     has_rings = any(is_closed(p) for p in contour_parts)
-    # Lines first. A closed isobar is cut off by a straight line; only when
-    # no all-line split holds is it written as a polygon (WITHIN) or circle.
-    tiers = [(SNAP_SHAPES, [("line", None)]), (FALLBACK_SHAPES, [("line", None)])]
+    # Lines first: polylines of a few corners (``A/B/C``), a closed isobar
+    # cut off by a straight line. Only when no all-line split holds is a
+    # closed isobar drawn as a circle. Splits never bend to follow the
+    # isobars and are never polygons.
+    tiers = [(SNAP_SHAPES, [("line", a) for a in (RING_LINE_ANGLES if has_rings else (None,))])]
     if has_rings:
-        tiers[0] = (SNAP_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
-        tiers[1] = (FALLBACK_SHAPES, [("line", a) for a in RING_LINE_ANGLES])
-        tiers += [
-            (SNAP_SHAPES, [("polygon", None), ("circle", None), ("fitted", 5), ("fitted", 1)]),
-            (FALLBACK_SHAPES, [("polygon", None)]),
-        ]
+        tiers.append((SNAP_SHAPES, [("circle", None), ("fitted", 5), ("fitted", 1)]))
     seen = set()
 
     def evaluate(parts, use_values=values):
