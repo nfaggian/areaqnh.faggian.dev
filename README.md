@@ -46,8 +46,8 @@ Rules come from the BoM note
    as round a cyclone (`WITHIN 30NM OF YPPD`). A split never bends to
    follow the isobars and is never a polygon; the map and the message
    show the same lines. If no straight split holds, the area is banded
-   more strictly and drawn again; a split still left on the isobars
-   carries a warning.
+   more strictly and drawn again; if it still only fits a curved split,
+   it gets no forecast (`NIL`) and is flagged for a forecaster.
 
 ## Quick start
 
