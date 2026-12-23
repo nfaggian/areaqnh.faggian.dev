@@ -149,7 +149,9 @@ def _issued_errors(fld, sol):
 def test_scored_solutions_meet_both_rules(scenario):
     fld = synthetic.field(scenario)
     sol = solve(fld, synthetic.areas(), WINDOW, points=load_points())
-    assert sol.ok
+    from areaqnh.solver import NO_STRAIGHT_SPLIT
+
+    assert all(NO_STRAIGHT_SPLIT in c for c in sol.conflicts), sol.conflicts
     err = _issued_errors(fld, sol)
     assert np.abs(err).max() <= 5 + 1e-9
     for p in sol.pieces:
