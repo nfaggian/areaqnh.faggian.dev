@@ -178,16 +178,16 @@
   }
  },
  "ecl-july-2025|0.25|2025-07-01T13:00": {
-  "bands": 23,
+  "bands": 30,
   "pieces": 7,
-  "chars": 1016,
+  "chars": 1346,
   "worst_error": 4.873,
-  "conflicts": 1,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 6,
   "watch": {
    "20": 6,
-   "21": 0,
+   "21": 7,
    "24": 4
   }
  },
@@ -218,27 +218,27 @@
   }
  },
  "synthetic-deepening-low|0.25|1": {
-  "bands": 7,
+  "bands": 17,
   "pieces": 7,
-  "chars": 257,
-  "worst_error": 4.349,
-  "conflicts": 2,
+  "chars": 656,
+  "worst_error": 4.945,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 8,
   "watch": {
-   "24": 0
+   "24": 10
   }
  },
  "synthetic-deepening-low|0.25|4": {
-  "bands": 7,
-  "pieces": 8,
-  "chars": 282,
-  "worst_error": 4.572,
-  "conflicts": 3,
+  "bands": 32,
+  "pieces": 9,
+  "chars": 1372,
+  "worst_error": 4.874,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 21,
   "watch": {
-   "24": 0
+   "24": 22
   }
  },
  "synthetic-front|0.25|1": {
@@ -268,53 +268,53 @@
   }
  },
  "tc-alfred|0.25|2025-03-07T04:00": {
-  "bands": 14,
+  "bands": 17,
   "pieces": 8,
-  "chars": 447,
+  "chars": 544,
   "worst_error": 4.998,
-  "conflicts": 1,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 2,
   "watch": {
-   "40": 0,
+   "40": 3,
    "24": 3
   }
  },
  "tc-alfred|0.25|2025-03-07T07:00": {
-  "bands": 14,
+  "bands": 17,
   "pieces": 8,
-  "chars": 478,
-  "worst_error": 4.561,
-  "conflicts": 1,
+  "chars": 574,
+  "worst_error": 4.835,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 2,
   "watch": {
-   "40": 0,
+   "40": 3,
    "24": 3
   }
  },
  "tc-zelia|0.25|2025-02-14T04:00": {
-  "bands": 22,
+  "bands": 41,
   "pieces": 16,
-  "chars": 618,
+  "chars": 1551,
   "worst_error": 4.95,
-  "conflicts": 2,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 16,
   "watch": {
-   "68": 0
+   "68": 19
   }
  },
  "tc-zelia|0.25|2025-02-14T07:00": {
-  "bands": 18,
-  "pieces": 15,
-  "chars": 392,
-  "worst_error": 4.501,
-  "conflicts": 1,
+  "bands": 37,
+  "pieces": 16,
+  "chars": 1348,
+  "worst_error": 4.811,
+  "conflicts": 0,
   "curved_splits": 0,
-  "rings": 0,
+  "rings": 15,
   "watch": {
-   "68": 0
+   "68": 19
   }
  },
  "today-22dec|0.1|2026-12-22T07:00": {
@@ -354,11 +354,11 @@
   }
  },
  "today-22dec|0.25|2026-12-22T10:00": {
-  "bands": 60,
-  "pieces": 31,
-  "chars": 1800,
+  "bands": 66,
+  "pieces": 32,
+  "chars": 1957,
   "worst_error": 4.974,
-  "conflicts": 1,
+  "conflicts": 0,
   "curved_splits": 0,
   "rings": 0,
   "watch": {

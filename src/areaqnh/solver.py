@@ -148,6 +148,10 @@ class Piece:
     """Where each straight split line cuts the area (keyed like ``part_texts``):
     an open line carried straight on past its end corners to the area's edge."""
 
+    clauses: list | None = None
+    """For a piece drawn as strips (see :mod:`areaqnh.strips`): the parts of
+    its message, each strip written by the lines either side of it."""
+
     @property
     def period(self) -> str:
         end = _hour(self.end) or 24
@@ -777,6 +781,98 @@ NO_STRAIGHT_SPLIT = (
     "no split of straight lines (at most three points) or circles meets the "
     "rules here; no forecast issued, for a forecaster to set"
 )
+
+
+STRIP_SPLIT = (
+    "split drawn as parallel straight lines or circles round one centre: no "
+    "line or circle along the isobars kept every low-level point within the tolerance"
+)
+
+
+def _strip_curved(grids, final: list[Piece], start, end, tol: float, max_diff: int, points) -> list[Piece]:
+    """Redraw every area that has a split along the isobars as strips.
+
+    The other areas keep their bands and values: each strip is held within
+    ``max_diff`` of every band it touches. First each such piece is redrawn
+    over its own period; if that fails for one, the area's window is split
+    in time again (fewest periods first) and every period without a
+    straight forecast of its own is drawn as strips. The strips of one area
+    bind those of the next, so several such areas are taken in every order
+    (first to last and last to first when there are more than three) until
+    one order leaves none out. An area that still has no drawing keeps its
+    pieces as they were. Returns ``final`` itself when it has no such area.
+    """
+    from .strips import strip_piece
+
+    def curved(p: Piece) -> bool:
+        return CURVED_SPLIT in p.warnings
+
+    todo = list(dict.fromkeys(p.area_id for p in final if curved(p)))
+    if not todo:
+        return final
+    drawn: dict = {}  # strips drawn before, by area, period and the bands round them
+
+    def strips(out: list[Piece], aid: str, s, e, warnings) -> Piece | None:
+        fixed = [
+            (b.polygon, int(b.value))
+            for q in out
+            if q.area_id != aid and q.bands and not curved(q) and q.start < e and s < q.end
+            for b in q.bands
+            if not b.polygon.is_empty
+        ]
+        kept = [w for w in warnings if w != CURVED_SPLIT] + [STRIP_SPLIT]
+        key = (aid, s, e, tuple(kept), tuple((id(g), v) for g, v in fixed))
+        if key not in drawn:
+
+            def make(bands, lines, labels, texts, cutters, clauses):
+                return Piece(
+                    aid, s, e, bands, lines, list(kept), labels,
+                    part_texts=texts, part_cutters=cutters, clauses=clauses,
+                )
+
+            drawn[key] = (fixed, strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make))
+        return drawn[key][1]
+
+    def redraw(out: list[Piece], aid: str) -> list[Piece] | None:
+        """``out`` with the area's curved pieces drawn as strips, or ``None``."""
+        mine = [i for i, p in enumerate(out) if p.area_id == aid]
+        redrawn = {
+            i: strips(out, aid, out[i].start, out[i].end, out[i].warnings) for i in mine if curved(out[i])
+        }
+        if all(p is not None for p in redrawn.values()):
+            return [redrawn.get(i, p) for i, p in enumerate(out)]
+        have = {(out[i].start, out[i].end): out[i] for i in mine if not curved(out[i]) and out[i].bands}
+        have.update({(p.start, p.end): p for p in redrawn.values() if p is not None})
+        for partition in time_partitions(start, end):
+            pieces = []
+            for s, e in partition:
+                piece = have.get((s, e))
+                if piece is None:
+                    piece = have[(s, e)] = strips(out, aid, s, e, []) or False
+                if not piece:
+                    break
+                pieces.append(piece)
+            else:
+                return out[: mine[0]] + pieces + [p for i, p in enumerate(out) if i > mine[0] and i not in mine]
+        return None
+
+    # The strips of one area bind those of the next: when the areas taken
+    # in order leave one without a drawing, try them in other orders.
+    best, best_left = list(final), len(todo) + 1
+    orders = itertools.permutations(todo) if len(todo) <= 3 else [todo, todo[::-1]]
+    for order in orders:
+        out, left = list(final), 0
+        for aid in order:
+            got = redraw(out, aid)
+            if got is None:
+                left += 1
+            else:
+                out = got
+        if left < best_left:
+            best, best_left = out, left
+        if not left:
+            break
+    return best
 
 
 def _components(lab: np.ndarray) -> np.ndarray:
@@ -1825,10 +1921,25 @@ def _solve(
             for pa, ja, pb, jb in _neighbour_breaks(final, max_diff)
         ]
         conflicts = list(dict.fromkeys(conflicts))
+    # A split that could only be drawn along the isobars is not a valid
+    # forecast shape. Draw the area again as strips between parallel lines,
+    # or between circles round the low (see :mod:`areaqnh.strips`).
+    redrawn = _strip_curved(grids, final, start, end, tol, max_diff, points)
+    if redrawn is not final:
+        final = redrawn
+        # The strips were held to the neighbour rule as they were drawn;
+        # check the whole solution once more all the same.
+        conflicts += [
+            f"area {final[pa].area_id} {final[pa].period} ({final[pa].bands[ja].value}) touches "
+            f"area {final[pb].area_id} {final[pb].period} ({final[pb].bands[jb].value}): "
+            f"more than {max_diff} hPa apart"
+            for pa, ja, pb, jb in _neighbour_breaks(final, max_diff)
+            if STRIP_SPLIT in final[pa].warnings or STRIP_SPLIT in final[pb].warnings
+        ]
+        conflicts = list(dict.fromkeys(conflicts))
     conflicts += _final_checks(grids, final, tol)
-    # A split drawn along the isobars is not a valid forecast shape: such a
-    # piece gets no forecast and is reported, like a neighbour clash, for a
-    # forecaster to set by hand.
+    # A piece still drawn along the isobars gets no forecast and is
+    # reported, like a neighbour clash, for a forecaster to set by hand.
     final = [
         dataclasses.replace(
             p, bands=[], lines=[], line_labels=None, part_texts={}, part_cutters={},

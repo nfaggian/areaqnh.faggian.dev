@@ -57,6 +57,11 @@ def plan(
     bands = list(piece.bands)
     if len(bands) < 2:
         return [Clause("REST", b.value, []) for b in bands], []
+    if getattr(piece, "clauses", None) is not None:
+        # Strips between parallel lines or circles round one centre: each
+        # strip lies between its two lines wherever the area's outline cuts
+        # it, so the clauses were set when the strips were drawn.
+        return list(piece.clauses), []
     lines = list(piece.lines) + [None] * (len(bands) - 1 - len(piece.lines))
     # "REST" goes to whichever end band covers more of the area.
     if bands[0].polygon.area > bands[-1].polygon.area:
