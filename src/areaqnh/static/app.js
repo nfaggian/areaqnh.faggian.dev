@@ -27,7 +27,7 @@
   };
   const current = () => root.dataset.theme || (mq.matches ? 'light' : 'dark');
   const meta = document.querySelector('meta[name=theme-color]');
-  const sync = () => { $('#theme').setAttribute('aria-pressed', String(current() === 'dark')); if (meta) meta.content = current() === 'dark' ? '#0b0d0e' : '#f7f8f7'; };
+  const sync = () => { $('#theme').setAttribute('aria-pressed', String(current() === 'dark')); if (meta) meta.content = current() === 'dark' ? '#0b0d0e' : '#f4f6f5'; };
   $('#theme').addEventListener('click', () => {
     const t = current() === 'dark' ? 'light' : 'dark'; root.dataset.theme = t;
     try { localStorage.setItem('theme', t); } catch (e) {}
@@ -44,6 +44,22 @@
     b.setAttribute('aria-expanded', String(!collapsed));
     if (p.id === 'results') document.body.classList.toggle('results-collapsed', collapsed);
   }));
+  // Phone: one bottom sheet at a time, picked with the bar above the timeline.
+  const sheet = (name) => {
+    document.body.classList.toggle('sheet-results', name === 'results');
+    document.body.classList.toggle('sheet-settings', name === 'settings');
+    $$('#sheets button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.sheet === name)));
+  };
+  $$('#sheets button').forEach((b) => b.addEventListener('click', () => { sheet(b.dataset.sheet); fitPanel(); }));
+  sheet('results');
+  const phone = () => matchMedia('(max-width:760px)').matches;
+  // Room the panels take up, so fitting the map keeps Australia in the clear.
+  const pads = () => {
+    if (!phone()) return { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90] };
+    const top = $('.topbar').getBoundingClientRect().bottom + 8;
+    const under = $$('.panel, #sheets').map((el) => el.getBoundingClientRect()).filter((r) => r.height).map((r) => r.top);
+    return { paddingTopLeft: [8, top], paddingBottomRight: [8, innerHeight - Math.min(innerHeight - 140, ...under) + 8] };
+  };
   $$('.tabs button').forEach((b) => b.addEventListener('click', () => {
     $$('.tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     $$('.tab').forEach((t) => { t.hidden = t.id !== 'tab-' + b.dataset.tab; });
@@ -121,6 +137,10 @@
   const zoneLayers = {};
 
   const status = (msg, err = false) => { const el = $('#status'); el.textContent = msg; el.classList.toggle('err', err); };
+  // The pill in the top bar sums up the last solve: solving, all areas issued, or areas flagged.
+  const pill = (kind, text) => {
+    const el = $('#pill'); el.hidden = false; el.className = 'pill ' + kind; $('#pill-text').textContent = text;
+  };
   const notes = {
     live: 'ECMWF IFS 0.25° open-data forecast for Australia (CC BY 4.0), 3-hourly steps filled in hourly. Stations: BoM station QNH via anonymous FTP, kept on this machine for personal, non-commercial use.',
     front: 'Example: a made-up pressure field with a cold front, a high and a heat low.',
@@ -153,21 +173,24 @@
     else body.scenario = source;
     if (!opts.keepStatus) status(source === 'live' ? 'Fetching the ECMWF forecast and solving…' : 'Solving…');
     document.body.classList.add('busy');
+    pill('busy', 'Solving');
     try {
       const res = await fetch('/api/solve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const json = await res.json();
       if (!res.ok) {
         status(json.error || 'Something went wrong.', true);
+        pill('bad', 'Not solved');
         return;
       }
       data = json;
       if (opts.hour != null) hour = opts.hour; else if (opts.newSource) hour = 0;
       renderAll();
       const fails = json.conflicts.length;
+      pill(fails ? 'warn' : 'ok', fails ? `${fails} area${fails > 1 ? 's' : ''} flagged` : 'All areas issued');
       if (!opts.keepStatus) {
         status((json.obs_note ? json.obs_note + ' ' : '') + (fails ? `${fails} issue${fails > 1 ? 's' : ''}: see the Message tab.` : `Solved the ${json.window.slice(11, 13)}Z window.`), fails > 0);
       }
-    } catch (e) { status('Could not reach the solver: ' + e.message, true); }
+    } catch (e) { status('Could not reach the solver: ' + e.message, true); pill('bad', 'Offline'); }
     finally { document.body.classList.remove('busy'); }
   }
 
@@ -205,7 +228,8 @@
   $('#margin').addEventListener('change', () => solve());
   $('#amd').addEventListener('change', () => solve());
   $('#copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#messages').textContent); $('#copy').textContent = 'Copied'; setTimeout(() => { $('#copy').textContent = 'Copy'; }, 1500); } catch (e) {}
+    if (!data) return;
+    try { await navigator.clipboard.writeText(data.messages); $('#copy-text').textContent = 'Copied'; setTimeout(() => { $('#copy-text').textContent = 'Copy'; }, 1500); } catch (e) {}
   });
 
   // ---- timeline ---------------------------------------------------------------
@@ -217,7 +241,7 @@
       const box = document.createElement('div');
       box.className = 'win' + (on ? ' on' : '');
       const day = s.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
-      box.innerHTML = `<span class="lbl">${esc(day)} · ${hh(s)}/${hh24(e)}Z</span><div class="hours"></div>`;
+      box.innerHTML = `<span class="win-lbl">${esc(day)} · ${hh(s)}/${hh24(e)}Z</span><div class="hours"></div>`;
       for (let i = 0; i < 3; i++) {
         const a = new Date(s.getTime() + i * 3600e3);
         const b = document.createElement('button');
@@ -563,17 +587,20 @@
     applyLayers();
     if (!fitted) {
       const b = data.example ? data.example.focus : data.bbox;
-      map.fitBounds([[b[1], b[0]], [b[3], b[2]]], { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90] });
+      map.fitBounds([[b[1], b[0]], [b[3], b[2]]], pads());
       fitted = true;
     }
     layoutLabels();
     renderLegend(lo, hi);
   }
 
+  // Keep the settings panel clear of the legend under it (the phone sheet sits on its own).
   function fitPanel() {
-    const h = $('#legend').offsetHeight;
-    $('#settings').style.bottom = (h ? Math.max(96, h + 32) : 96) + 'px';
+    const lg = $('#legend'), set = $('#settings');
+    if (phone() || !lg.offsetHeight) { set.style.bottom = ''; return; }
+    set.style.bottom = Math.max(innerHeight - lg.getBoundingClientRect().top + 12, 92) + 'px';
   }
+  addEventListener('resize', () => fitPanel());
 
   function renderLegend(lo, hi) {
     const cell = css('--cell'), bg = css('--bg'), good = css('--accent'), bad = css('--bad');
@@ -600,11 +627,13 @@
   }
 
   function renderResults() {
-    // One span per AREA line, so hovering it lights up that area on the map.
-    $('#messages').innerHTML = data.messages.split('\n').map((ln) => {
-      const m = /^AREA (\S+):/.exec(ln);
-      return m ? `<span class="ln" data-area="${esc(m[1])}">${esc(ln)}</span>` : esc(ln);
-    }).join('\n');
+    // One block per line, so long lines wrap with a hanging indent and
+    // hovering an AREA line lights up that area on the map. Copy uses
+    // data.messages, so the copied text is exactly what the solver wrote.
+    $('#messages').innerHTML = data.messages.split('\n').filter((ln) => ln.trim()).map((ln) => {
+      const m = /^(AREA (\S+):)(.*)$/.exec(ln);
+      return m ? `<span class="ln" data-area="${esc(m[2])}"><span class="ln-k">${esc(m[1])}</span>${esc(m[3])}</span>` : `<span class="ln ln-head">${esc(ln)}</span>`;
+    }).join('');
     $$('#messages .ln').forEach((el) => {
       el.addEventListener('mouseenter', () => highlight(el.dataset.area));
       el.addEventListener('mouseleave', () => highlight(null));
@@ -617,12 +646,12 @@
     $('#flags').innerHTML = flags.join('');
 
     const body = $('#pieces tbody');
-    body.innerHTML = data.pieces.map((p, i) => `<tr data-i="${i}" data-area="${esc(p.area_id)}" tabindex="0"><td>${esc(p.area_id)}</td><td class="num">${esc(p.period)}</td><td class="num">${p.values.join(', ') || '—'}</td><td class="num">${p.max_error_hpa.toFixed(1)}</td></tr>`).join('');
+    body.innerHTML = data.pieces.map((p, i) => `<tr data-i="${i}" data-area="${esc(p.area_id)}" tabindex="0"><td>${esc(p.area_id)}</td><td class="num">${esc(p.period)}</td><td class="num">${p.values.join(', ') || '—'}</td><td class="num r">${p.max_error_hpa.toFixed(1)}</td></tr>`).join('');
     body.querySelectorAll('tr').forEach((tr) => {
       const go = () => {
         const p = data.pieces[Number(tr.dataset.i)], layer = zoneLayers[p.area_id];
         if (!layer) return;
-        map.fitBounds(layer.getBounds(), { paddingTopLeft: [330, 80], paddingBottomRight: [410, 90], maxZoom: 7 });
+        map.fitBounds(layer.getBounds(), { ...pads(), maxZoom: 7 });
         L.popup().setLatLng(layer.getBounds().getCenter()).setContent(zonePopup(p.area_id)).openOn(map);
       };
       tr.addEventListener('click', go);
@@ -651,7 +680,7 @@
       <div class="big"><small>Bias</small><b>${o.bias_hpa > 0 ? '+' : ''}${o.bias_hpa}</b></div>
       <div class="big"><small>MAE</small><b>${o.mae_hpa}</b></div>
       <div class="big ${Math.abs(o.worst_hpa) > 5 ? 'bad' : ''}"><small>Worst</small><b>${o.worst_hpa > 0 ? '+' : ''}${o.worst_hpa}</b></div>`;
-    $('#byarea tbody').innerHTML = Object.entries(v.by_area).map(([a, s]) => `<tr><td>${esc(a)}</td><td class="num">${s.n}</td><td class="num">${pct(s.hit_rate)}</td><td class="num">${s.bias_hpa}</td><td class="num">${s.mae_hpa}</td><td class="num">${s.worst_hpa}</td></tr>`).join('');
+    $('#byarea tbody').innerHTML = Object.entries(v.by_area).map(([a, s]) => `<tr><td>${esc(a)}</td><td class="num r">${s.n}</td><td class="num r">${pct(s.hit_rate)}</td><td class="num r">${s.bias_hpa}</td><td class="num r">${s.mae_hpa}</td><td class="num r">${s.worst_hpa}</td></tr>`).join('');
     $('#misses').innerHTML = v.misses.length
       ? `<div class="misses"><h3>Outside ±5 hPa</h3><div class="tablewrap"><table><thead><tr><th>Station</th><th>Time</th><th>Zone</th><th>Issued</th><th>Obs</th><th>Error</th></tr></thead><tbody>${v.misses.map((m) => `<tr><td>${esc(m.station)}</td><td class="num">${esc(m.time.slice(11, 16))}Z</td><td>${esc(m.area)}</td><td class="num">${m.issued}</td><td class="num">${m.observed}</td><td class="num"><span class="tag-miss">✕ ${m.error_hpa}</span></td></tr>`).join('')}</tbody></table></div></div>`
       : '';

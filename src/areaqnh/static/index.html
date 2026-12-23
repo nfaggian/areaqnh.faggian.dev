@@ -6,6 +6,7 @@
 <title>Area QNH · Nathan Faggian</title>
 <meta name="description" content="Whole-hPa Area QNH forecasts for Australia that meet the Bureau of Meteorology ±5 hPa rules, on a full-screen map.">
 <meta name="theme-color" content="#0b0d0e">
+<meta name="color-scheme" content="dark light">
 <link rel="preload" href="/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="/favicon-48.png" sizes="48x48" type="image/png">
 <link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
@@ -19,91 +20,109 @@
 <header class="topbar float">
   <a class="brand" href="https://faggian.dev/" aria-label="faggian.dev home"><img src="/favicon-192.png" alt="" width="28" height="28"></a>
   <div class="title"><b>Area QNH</b><span id="title-window">Australia</span></div>
-  <div class="chips" id="sources" role="group" aria-label="Data source">
+  <span class="vr" aria-hidden="true"></span>
+  <div class="seg" id="sources" role="group" aria-label="Data source">
     <button type="button" data-src="live" aria-pressed="true">ECMWF forecast</button>
     <button type="button" data-src="example" aria-pressed="false">Past events</button>
     <button type="button" data-src="upload" aria-pressed="false">Your files</button>
   </div>
+  <span class="pill" id="pill" role="status" aria-live="polite" hidden><i aria-hidden="true"></i><span id="pill-text"></span></span>
   <nav class="links" aria-label="Site">
     <a href="https://faggian.dev/blog/">Blog</a>
     <a href="https://github.com/nfaggian/areaqnh.faggian.dev">Source</a>
-    <button class="theme" id="theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Toggle light/dark"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+    <button class="icon-btn theme" id="theme" type="button" aria-pressed="false" aria-label="Dark mode" title="Toggle light/dark"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
   </nav>
+  <div class="busybar" aria-hidden="true"></div>
 </header>
 
 <aside class="panel left float" id="settings" aria-label="Settings">
-  <button class="collapse" type="button" data-target="settings" aria-expanded="true" title="Hide settings"><span aria-hidden="true">‹</span></button>
+  <button class="collapse" type="button" data-target="settings" aria-expanded="true" title="Hide settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="panel-body">
-    <small class="k">Data</small>
-    <p class="hint" id="src-note"></p>
-    <div class="examples" id="examples" hidden>
-      <label for="example-pick">Example <span>not the live forecast</span></label>
-      <select id="example-pick"></select>
-      <p class="hint" id="example-card"></p>
-    </div>
-    <div class="uploads" id="uploads" hidden>
-      <label data-for="upload">Forecast field <span>.npz: lon, lat, times, qnh, elev_ft</span><input type="file" id="f-field" accept=".npz"></label>
-      <label>Areas <span>optional .geojson with an id per area</span><input type="file" id="f-areas" accept=".geojson,.json"></label>
-      <label data-for="upload">Observations <span>optional .csv: time, lon, lat, elev_ft, qnh</span><input type="file" id="f-obs" accept=".csv"></label>
-      <label data-for="upload">Place names <span>optional .csv: name, lat, lon</span><input type="file" id="f-gaz" accept=".csv"></label>
-      <button class="btn btn-sm" type="button" id="run-upload">Solve</button>
-    </div>
-    <div id="live-actions" hidden>
-      <button class="btn btn-sm" type="button" id="refresh-obs">Fetch latest BoM obs</button>
-      <p class="hint">BoM updates station QNH every 10 minutes. Each fetch adds to a cache on this machine.</p>
-    </div>
+    <section class="sec">
+      <h2 class="sec-h">Data source</h2>
+      <p class="hint" id="src-note"></p>
+      <div class="examples box" id="examples" hidden>
+        <label for="example-pick">Event <span class="tag tag-warn">Not the live forecast</span></label>
+        <select id="example-pick"></select>
+        <p class="hint" id="example-card"></p>
+      </div>
+      <div class="uploads box" id="uploads" hidden>
+        <label data-for="upload">Forecast field <span>.npz with lon, lat, times, qnh, elev_ft</span><input type="file" id="f-field" accept=".npz"></label>
+        <label>Areas <span>Optional .geojson with an id per area</span><input type="file" id="f-areas" accept=".geojson,.json"></label>
+        <label data-for="upload">Observations <span>Optional .csv with time, lon, lat, elev_ft, qnh</span><input type="file" id="f-obs" accept=".csv"></label>
+        <label data-for="upload">Place names <span>Optional .csv with name, lat, lon</span><input type="file" id="f-gaz" accept=".csv"></label>
+        <button class="btn btn-primary" type="button" id="run-upload">Solve</button>
+      </div>
+      <div class="live-actions" id="live-actions" hidden>
+        <button class="btn" type="button" id="refresh-obs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Fetch latest BoM obs</button>
+        <p class="hint">BoM updates station QNH every 10 minutes. Each fetch adds to a cache on this machine.</p>
+      </div>
+    </section>
 
-    <div class="row"><small class="k">Margin held back</small><output id="margin-out">0 hPa</output></div>
-    <input type="range" id="margin" min="0" max="2" step="0.5" value="0" aria-describedby="margin-note">
-    <p class="hint" id="margin-note">Solves to ±(5 − margin) so forecast error has room.</p>
-    <label class="check"><input type="checkbox" id="amd"> Issue as amendment (AMD)</label>
+    <section class="sec">
+      <h2 class="sec-h">Issue</h2>
+      <div class="row"><label for="margin">Margin held back</label><output id="margin-out" for="margin">0 hPa</output></div>
+      <input type="range" id="margin" min="0" max="2" step="0.5" value="0" aria-describedby="margin-note">
+      <p class="hint" id="margin-note">Solves to ±(5 − margin) so forecast error has room.</p>
+      <label class="switch"><input type="checkbox" role="switch" id="amd"><span>Issue as amendment (AMD)</span></label>
+    </section>
 
-    <small class="k">Layers</small>
-    <div class="layers" id="layers">
-      <label class="check"><input type="checkbox" data-layer="bands" checked> Issued values</label>
-      <label class="check"><input type="checkbox" data-layer="error"> Forecast error (issued − forecast)</label>
-      <label class="check"><input type="checkbox" data-layer="isobars" checked> Forecast isobars</label>
-      <label class="check"><input type="checkbox" data-layer="zones" checked> Zone outlines</label>
-      <label class="check"><input type="checkbox" data-layer="obs" checked> Stations</label>
-      <label class="check"><input type="checkbox" data-layer="points"> Aerodromes and navaids</label>
-    </div>
-    <small class="k">Base map</small>
-    <div class="layers" id="baselayers">
-      <label class="check"><input type="checkbox" data-layer="land" checked> Land and coastline</label>
-      <label class="check"><input type="checkbox" data-layer="borders" checked> Country borders</label>
-      <label class="check"><input type="checkbox" data-layer="states" checked> State borders</label>
-      <label class="check"><input type="checkbox" data-layer="tiles" checked> Map tiles (needs internet)</label>
-    </div>
+    <section class="sec">
+      <h2 class="sec-h">Layers</h2>
+      <div class="layers" id="layers">
+        <label class="switch"><input type="checkbox" role="switch" data-layer="bands" checked><span>Issued values</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="error"><span>Forecast error <em>issued − forecast</em></span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="isobars" checked><span>Forecast isobars</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="zones" checked><span>Zone outlines</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="obs" checked><span>Stations</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="points"><span>Aerodromes and navaids</span></label>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h2 class="sec-h">Base map</h2>
+      <div class="layers" id="baselayers">
+        <label class="switch"><input type="checkbox" role="switch" data-layer="land" checked><span>Land and coastline</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="borders" checked><span>Country borders</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="states" checked><span>State borders</span></label>
+        <label class="switch"><input type="checkbox" role="switch" data-layer="tiles" checked><span>Map tiles <em>needs internet</em></span></label>
+      </div>
+    </section>
     <p class="status" id="status" role="status" aria-live="polite"></p>
   </div>
 </aside>
 
 <aside class="panel right float" id="results" aria-label="Results">
-  <button class="collapse" type="button" data-target="results" aria-expanded="true" title="Hide results"><span aria-hidden="true">›</span></button>
+  <button class="collapse" type="button" data-target="results" aria-expanded="true" title="Hide results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="panel-body">
-    <div class="tabs" role="tablist">
+    <div class="seg tabs" role="tablist" aria-label="Results">
       <button type="button" role="tab" aria-selected="true" data-tab="message">Message</button>
       <button type="button" role="tab" aria-selected="false" data-tab="zones">Zones</button>
       <button type="button" role="tab" aria-selected="false" data-tab="verify">Verification</button>
     </div>
     <section class="tab" id="tab-message">
-      <div class="msgbar"><button class="btn btn-sm" type="button" id="copy">Copy</button></div>
-      <pre class="msg" id="messages">…</pre>
-      <div id="flags"></div>
+      <div class="msghead"><h2 class="sec-h">Area QNH message</h2><button class="btn btn-sm" type="button" id="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span id="copy-text">Copy</span></button></div>
+      <div class="msg" id="messages">…</div>
+      <div class="flags" id="flags"></div>
     </section>
     <section class="tab" id="tab-zones" hidden>
       <p class="hint">Values issued for each zone and period, and the worst error against the forecast. Select a row to show it on the map.</p>
-      <div class="tablewrap"><table id="pieces"><thead><tr><th>Zone</th><th>Period</th><th>Values</th><th>Worst</th></tr></thead><tbody></tbody></table></div>
+      <div class="tablewrap"><table id="pieces"><thead><tr><th>Zone</th><th>Period</th><th>Values</th><th class="r">Worst</th></tr></thead><tbody></tbody></table></div>
     </section>
     <section class="tab" id="tab-verify" hidden>
       <p class="hint" id="verify-note">Issued values against observed QNH at stations below 1,000 ft.</p>
       <div class="bigs" id="bigs"></div>
-      <div class="tablewrap"><table id="byarea"><thead><tr><th>Zone</th><th>Obs</th><th>±5</th><th>Bias</th><th>MAE</th><th>Worst</th></tr></thead><tbody></tbody></table></div>
+      <div class="tablewrap"><table id="byarea"><thead><tr><th>Zone</th><th class="r">Obs</th><th class="r">±5</th><th class="r">Bias</th><th class="r">MAE</th><th class="r">Worst</th></tr></thead><tbody></tbody></table></div>
       <div id="misses"></div>
     </section>
   </div>
 </aside>
 
+<div class="seg sheetbar float" id="sheets" role="group" aria-label="Show on screen">
+  <button type="button" data-sheet="none" aria-pressed="false">Map</button>
+  <button type="button" data-sheet="results" aria-pressed="true">Message</button>
+  <button type="button" data-sheet="settings" aria-pressed="false">Settings</button>
+</div>
 <div class="legend float" id="legend" aria-hidden="true"></div>
 <div class="timeline float" role="group" aria-label="Time">
   <button class="play" type="button" id="play" aria-label="Play through the hours" aria-pressed="false">
