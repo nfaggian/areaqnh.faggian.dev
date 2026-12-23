@@ -178,7 +178,6 @@
   let hour = 0; // 0..2 within the window
   let fitted = false;
   let playing = null;
-  const files = {};
   const zoneLayers = {};
 
   const status = (msg, err = false) => { const el = $('#status'); el.textContent = msg; el.classList.toggle('err', err); };
@@ -192,27 +191,14 @@
     'deepening-low': 'Example: a made-up east coast low deepening fast, so Area 24 splits in time.',
     calm: 'Example: a made-up slack pressure pattern.',
     example: 'Past events, not the live forecast: the ECMWF forecast a forecaster had at the time (CC BY 4.0, © ECMWF), saved with the page.',
-    upload: 'Your own forecast field and areas, solved on this machine.',
   };
-
-  const readFile = (input, asB64) => new Promise((resolve, reject) => {
-    const f = input.files && input.files[0]; if (!f) return resolve(null);
-    const r = new FileReader();
-    r.onload = () => resolve(asB64 ? String(r.result).split(',')[1] : r.result);
-    r.onerror = () => reject(r.error);
-    asB64 ? r.readAsDataURL(f) : r.readAsText(f);
-  });
 
   async function solve(opts = {}) {
     const body = { margin: Number($('#margin').value), amendment: $('#amd').checked };
     if (opts.window) body.window = opts.window;
     else if (data && !opts.newSource) body.window = data.window;
-    if (source === 'upload') {
-      Object.assign(body, files);
-      if (!body.field_npz_b64) { status('Add a forecast field (.npz), then press Solve.'); return; }
-    } else if (source === 'live') {
+    if (source === 'live') {
       body.source = 'live';
-      if (files.areas_geojson) body.areas_geojson = files.areas_geojson;
       if (opts.refreshObs) body.refresh_obs = true;
     } else if (source === 'example') body.example = exampleName;
     else body.scenario = source;
@@ -243,13 +229,10 @@
     source = src;
     $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.src === src)));
     $('#src-note').textContent = notes[src];
-    $('#uploads').hidden = !(src === 'upload' || src === 'live');
-    $$('[data-for=upload]').forEach((el) => { el.hidden = src !== 'upload'; });
     $('#live-actions').hidden = src !== 'live';
     $('#examples').hidden = src !== 'example';
     if (src === 'example') { if (!exampleName && catalogue.length) exampleName = catalogue[0].name; showExample(); fitted = false; }
-    $('#run-upload').hidden = src !== 'upload';
-    if (run && src !== 'upload') solve({ newSource: true, refreshObs: src === 'live' });
+    if (run) solve({ newSource: true, refreshObs: src === 'live' });
   }
   $$('#sources button').forEach((b) => b.addEventListener('click', () => { stop(); pick(b.dataset.src); }));
   function showExample() {
@@ -263,11 +246,6 @@
     stop(); exampleName = e.target.value; showExample(); fitted = false; solve({ newSource: true });
     try { const u = new URL(location.href); u.searchParams.set('example', exampleName); history.replaceState(null, '', u); } catch (err) {}
   });
-  $('#f-field').addEventListener('change', async (e) => { files.field_npz_b64 = await readFile(e.target, true); });
-  $('#f-areas').addEventListener('change', async (e) => { files.areas_geojson = await readFile(e.target, false); fitted = false; if (source === 'live') solve(); });
-  $('#f-obs').addEventListener('change', async (e) => { files.obs_csv = await readFile(e.target, false); });
-  $('#f-gaz').addEventListener('change', async (e) => { files.gazetteer_csv = await readFile(e.target, false); });
-  $('#run-upload').addEventListener('click', () => { fitted = false; solve({ newSource: true }); });
   $('#refresh-obs').addEventListener('click', () => solve({ refreshObs: true }));
   $('#margin').addEventListener('input', () => { $('#margin-out').textContent = `${$('#margin').value} hPa`; });
   $('#margin').addEventListener('change', () => solve());

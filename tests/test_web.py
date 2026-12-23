@@ -1,5 +1,4 @@
 import base64
-import io
 import json
 import threading
 import urllib.error
@@ -10,7 +9,6 @@ import numpy as np
 import pytest
 
 from areaqnh import synthetic, web
-from areaqnh.cli import _areas_geojson
 from areaqnh.verify import Observation
 
 
@@ -39,24 +37,6 @@ def test_bad_requests():
         web.run({})
     with pytest.raises(web.BadRequest):
         web.run({"scenario": "calm", "margin": 6})
-
-
-def test_upload_request():
-    fld = synthetic.field("calm")
-    buf = io.BytesIO()
-    np.savez_compressed(
-        buf, lon=fld.lon, lat=fld.lat, times=fld.times, qnh=fld.qnh, elev_ft=fld.elev_ft
-    )
-    out = web.run(
-        {
-            "field_npz_b64": base64.b64encode(buf.getvalue()).decode(),
-            "areas_geojson": json.dumps(_areas_geojson(synthetic.areas())),
-            "obs_csv": "time,lon,lat,elev_ft,qnh\n2026-12-22T02:00Z,145.0,-36.0,100,1015.0\n",
-            "gazetteer_csv": "name,lat,lon\nYAAA,-35,145\n",
-        }
-    )
-    assert out["ok"] and out["source"] == "upload"
-    assert out["verification"]["overall"]["n"] == 1
 
 
 def test_live_windows_follow_the_01_utc_cycle():
