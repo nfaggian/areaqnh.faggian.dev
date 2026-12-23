@@ -13,11 +13,20 @@ from areaqnh.verify import verify
 WINDOW = synthetic.DAY + np.timedelta64(1, "h")
 
 
+def _ok_or_flagged(sol):
+    """No conflicts but pieces flagged for a forecaster (no straight split fits)."""
+    from areaqnh.solver import NO_STRAIGHT_SPLIT
+
+    return all(NO_STRAIGHT_SPLIT in c for c in sol.conflicts)
+
+
 def _assert_compliant(fld, areas, sol, tol=5):
     """Every low-level grid point meets ±tol for the band that covers it."""
     by_area = {a.id: a for a in areas}
     xx, yy = np.meshgrid(fld.lon, fld.lat)
     for p in sol.pieces:
+        if not p.bands:
+            continue  # flagged for a forecaster: no forecast issued
         area = by_area[p.area_id]
         mask = cell_mask(area.polygon, fld.lon, fld.lat) & (fld.elev_ft < 1000)
         idx = fld.period_slice(p.start, p.end)
@@ -46,7 +55,7 @@ def test_synthetic_scenarios_are_compliant(scenario):
     fld = synthetic.field(scenario)
     areas = synthetic.areas()
     sol = solve(fld, areas, WINDOW)
-    assert sol.ok, sol.conflicts
+    assert _ok_or_flagged(sol), sol.conflicts
     _assert_compliant(fld, areas, sol)
     report = verify(sol.to_geojson(), [])
     assert report.neighbour_violations == []
@@ -172,7 +181,7 @@ def test_bands_hold_between_grid_points(hour):
     area = next(a for a in synthetic.areas() if a.id == "24")
     fld = _crop(synthetic.field("deepening-low"), area.polygon)
     sol = solve(fld, [area], synthetic.DAY + np.timedelta64(hour, "h"))
-    assert sol.ok, sol.conflicts
+    assert _ok_or_flagged(sol), sol.conflicts
     for factor in (3, 5, 8):  # not the solver's own sampling (4)
         assert _worst_between_grid_points(fld, sol, factor) <= 5.0 + 1e-9
     for p in sol.pieces:
@@ -263,9 +272,13 @@ def test_tightening_never_drops_an_area(monkeypatch):
 
     monkeypatch.setattr(constraints, "assign", always_clash)
     sol = solve(fld, [area], WINDOW)
-    # The neighbour clash is what gets reported, and the area keeps a forecast.
-    assert all(p.bands for p in sol.pieces)
-    assert len(sol.conflicts) == 1 and "neighbour rule cannot be met" in sol.conflicts[0]
+    # The neighbour clash is what gets reported, and the area keeps a forecast
+    # (but for a period no straight split fits, which is flagged as such).
+    from areaqnh.solver import NO_STRAIGHT_SPLIT
+
+    assert all(p.bands or NO_STRAIGHT_SPLIT in p.warnings for p in sol.pieces)
+    other = [c for c in sol.conflicts if NO_STRAIGHT_SPLIT not in c]
+    assert len(other) == 1 and "neighbour rule cannot be met" in other[0]
     assert not any("no feasible forecast" in c for c in sol.conflicts)
 
 
@@ -486,9 +499,10 @@ def test_a_deepening_low_is_split_by_lines_of_three_points_or_circles():
 
     gaz = zones.load_points()
     sol = solve(synthetic.field("deepening-low"), synthetic.areas(), np.datetime64("2026-12-22T01:00"), points=gaz)
-    assert sol.ok, sol.conflicts
+    assert _ok_or_flagged(sol), sol.conflicts
     for p in sol.pieces:
-        if CURVED_SPLIT in p.warnings or p.high_ground_split:
+        assert CURVED_SPLIT not in p.warnings  # flagged pieces carry no curved split
+        if not p.bands or p.high_ground_split:
             continue
         for text in p.part_texts.values():
             # A circle round one point, or a line of at most three points.
@@ -565,3 +579,16 @@ def test_components_match_label_propagation():
             lab = (wave * k).astype(int) % k
             lab[rng.random((ny, nx)) < 0.05] = -1
         assert np.array_equal(_components(lab), _components_reference(lab)), trial
+
+
+def test_a_split_that_only_follows_the_isobars_is_flagged_not_issued():
+    from areaqnh.solver import NO_STRAIGHT_SPLIT
+
+    sol = solve(synthetic.field("deepening-low"), synthetic.areas(), np.datetime64("2026-12-22T01:00"))
+    flagged = [p for p in sol.pieces if NO_STRAIGHT_SPLIT in p.warnings]
+    assert flagged, "expected the fast-deepening low to need a forecaster somewhere"
+    for p in flagged:
+        assert not p.bands and not p.lines
+        assert any(c.startswith(f"area {p.area_id} {p.period}:") for c in sol.conflicts)
+    assert all(p.bands for p in sol.pieces if p not in flagged)
+    assert "NIL" in sol.messages()

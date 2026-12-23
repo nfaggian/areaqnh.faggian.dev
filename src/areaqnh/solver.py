@@ -773,6 +773,11 @@ CURVED_SPLIT = (
     "low-level point within the tolerance"
 )
 
+NO_STRAIGHT_SPLIT = (
+    "no split of straight lines (at most three points) or circles meets the "
+    "rules here; no forecast issued, for a forecaster to set"
+)
+
 
 def _components(lab: np.ndarray) -> np.ndarray:
     """Connected-component ids (4-neighbour) of equal non-negative labels; -1 elsewhere.
@@ -1821,6 +1826,17 @@ def _solve(
         ]
         conflicts = list(dict.fromkeys(conflicts))
     conflicts += _final_checks(grids, final, tol)
+    # A split drawn along the isobars is not a valid forecast shape: such a
+    # piece gets no forecast and is reported, like a neighbour clash, for a
+    # forecaster to set by hand.
+    final = [
+        dataclasses.replace(
+            p, bands=[], lines=[], line_labels=None, part_texts={}, part_cutters={},
+            warnings=[w for w in p.warnings if w != CURVED_SPLIT] + [NO_STRAIGHT_SPLIT],
+        )
+        if CURVED_SPLIT in p.warnings else p
+        for p in final
+    ]
     for p in final:
         if not p.bands:
             conflicts.append(f"area {p.area_id} {p.period}: {'; '.join(p.warnings)}")

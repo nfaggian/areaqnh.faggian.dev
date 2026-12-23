@@ -363,9 +363,10 @@ another split line.
 **When none holds.** The area is banded 1 hPa more strictly (narrower
 bands give the values room to spare, as in the neighbour retry) and drawn
 again, up to 4 hPa, keeping the stricter level only when it leaves fewer
-splits on the isobars and the neighbour rule still holds. A split still
-drawn along the isobars after that is not a valid forecast shape: it
-carries the warning "split lines kept as isobars" so that it is seen.
+splits on the isobars and the neighbour rule still holds. A split that
+could still only follow the isobars is not a valid forecast: that piece of
+the area gets no forecast (`AREA 68: NIL` in the message) and is reported
+as a conflict, like a neighbour clash, for a forecaster to set by hand.
 
 ## Verification
 
