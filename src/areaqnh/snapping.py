@@ -730,7 +730,7 @@ def _ring_as_line(ring: LineString, area: BaseGeometry, angle: float | None):
     return [(float(x0), float(y0)), (float(x1), float(y1))]
 
 
-RING_LINE_ANGLES = (None, *[k * math.pi / 4 for k in range(8)])
+RING_LINE_ANGLES = (None, *[k * math.pi / 2 for k in range(4)])
 """Directions tried when a closed isobar is cut off by a straight line."""
 
 
