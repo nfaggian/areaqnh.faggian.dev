@@ -302,4 +302,6 @@ on every pull request and push to `main`.
 
 ## Licence
 
-Not chosen yet. The bundled data keeps its own terms (see [Data](#data)).
+The code is licensed under the [Apache License 2.0](LICENSE); see also
+[NOTICE](NOTICE). The bundled data and third-party files keep their own
+terms (see [Data](#data) and the licence files in `src/areaqnh/static/`).
