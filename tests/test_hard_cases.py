@@ -48,6 +48,42 @@ def test_rule(name, grid, window, rule):
 
 
 @pytest.mark.parametrize(("name", "grid", "window"), _params(per_rule=False))
+def test_every_area_gets_a_forecast(name, grid, window):
+    """No area is left unforecast: every zone, every hour of the window, has
+    bands, none flagged for a forecaster and no split along the isobars."""
+    from areaqnh.solver import CURVED_SPLIT, NO_STRAIGHT_SPLIT
+
+    sol = run.result(name, grid, window).solution
+    for p in sol.pieces:
+        assert p.bands, f"area {p.area_id} {p.period}: no forecast ({'; '.join(p.warnings)})"
+        assert NO_STRAIGHT_SPLIT not in p.warnings, f"area {p.area_id} {p.period}: flagged, no forecast"
+        assert CURVED_SPLIT not in p.warnings, f"area {p.area_id} {p.period}: split along the isobars"
+        assert all(not b.polygon.is_empty for b in p.bands), f"area {p.area_id} {p.period}: empty band"
+    hours = int((sol.window_end - sol.window_start) / np.timedelta64(1, "h"))
+    for aid in CASES[name].area_ids():
+        mine = sorted((p for p in sol.pieces if p.area_id == aid), key=lambda p: p.start)
+        assert mine, f"area {aid}: no forecast"
+        covered = sum(int((p.end - p.start) / np.timedelta64(1, "h")) for p in mine)
+        assert mine[0].start == sol.window_start and mine[-1].end == sol.window_end and covered == hours, (
+            f"area {aid}: forecast does not cover the window"
+        )
+    assert "NIL" not in sol.messages(run.gazetteer())
+
+
+def test_the_forecast_test_covers_every_case():
+    """Every case, on each of its grids and windows, is in the test above."""
+    covered = {(p.values[0], p.values[1], p.values[2]) for p in _params(per_rule=False)}
+    for case in CASES.values():
+        for grid in case.grids:
+            for window in case.windows:
+                assert (case.name, grid, window) in covered
+    for case in CASES.values():
+        assert not any(rule == "coverage" for _, _, rule in case.known), (
+            f"{case.name}: no case may be known to leave an area unforecast"
+        )
+
+
+@pytest.mark.parametrize(("name", "grid", "window"), _params(per_rule=False))
 def test_split_shapes(name, grid, window):
     """Splits are straight lines or polylines; closed splits only where needed.
 

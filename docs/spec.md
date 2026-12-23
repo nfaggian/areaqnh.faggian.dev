@@ -363,10 +363,53 @@ another split line.
 **When none holds.** The area is banded 1 hPa more strictly (narrower
 bands give the values room to spare, as in the neighbour retry) and drawn
 again, up to 4 hPa, keeping the stricter level only when it leaves fewer
-splits on the isobars and the neighbour rule still holds. A split that
-could still only follow the isobars is not a valid forecast: that piece of
-the area gets no forecast (`AREA 68: NIL` in the message) and is reported
-as a conflict, like a neighbour clash, for a forecaster to set by hand.
+splits on the isobars and the neighbour rule still holds.
+
+**Strips, so that every area gets a forecast.** A split that could still
+only follow the isobars is not a valid forecast, and it is not issued.
+The area is drawn again the other way round (`strips.py`): the shape of
+the split is fixed first and the area is banded along it.
+
+* *Parallel lines*: twelve directions, lines of two points half a grid
+  step apart at their closest. Each line is written by two coordinates (to
+  the minute, and drawn as written) or, where it still holds, by two named
+  points near it.
+* *Circles round the low*: the centre is the low the isobars curve round
+  (a minimum of the period's mean QNH on or within 8° of the area), moved
+  by up to half a degree to where the QNH is most nearly the same along
+  each circle; radii are multiples of 5 NM.
+* *Circles inside lines*: circles out to 30-400 NM, and parallel lines
+  beyond them that leave the circles whole inside one strip. Far from a
+  cyclone the QNH no longer follows circles round it.
+
+Lines alone are tried first; circles only when no direction of lines
+holds. Each shape makes a row of strips. A dynamic programme over the
+places a line may go picks the fewest strips such that every strip has a
+whole-hPa value within the tolerance of all its low-level points over the
+period, strips next to each other differ by at most the neighbour limit,
+and every strip is within the neighbour limit of each band of the other
+areas it touches (their values are kept). Strips next to each other carry
+consecutive values of the piece, so the message writes each strip by the
+lines either side of it (`BETWEEN 50NM OF X AND 75NM OF X 1003`). The
+points it plans on are finer than the solver's sample points, and each
+strip counts the points within one such step beyond its lines, so the
+split lines hold where they are checked between the sample points. Where
+the QNH changes so fast that a line must sit just so, the lattice of
+places is made finer (a quarter of a grid step; radii of whole nautical
+miles).
+
+A plan is used only once it is drawn and passes every check the other
+pieces pass: all low-level sample points and the points along the split
+lines within the tolerance, touching bands within the neighbour limit,
+lines that do not meet inside the area. If a piece cannot be drawn over
+its own period, the area's window is split in time again (fewest periods
+first) and each period is drawn as strips. Several such areas side by
+side are taken in every order until one order leaves none out.
+
+Only if all of that fails does the piece get no forecast (`AREA 68: NIL`
+in the message); it is then reported as a conflict, like a neighbour
+clash, for a forecaster to set by hand. No hard case in the test set
+needs it.
 
 ## Verification
 
