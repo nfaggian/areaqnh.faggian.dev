@@ -276,6 +276,27 @@ def read_grib_fields(path, bbox):
     return out
 
 
+QNH_STEP_HPA = 1e-3
+ELEV_STEP_FT = 1e-2
+
+
+def steady_field(fld: Field) -> Field:
+    """``fld`` with QNH rounded to 0.001 hPa and heights to 0.01 ft.
+
+    numpy works out powers, exponentials and logarithms with whatever
+    vector instructions the processor has, and different processors give
+    answers that differ in the last few bits (about 1e-12 hPa here). The
+    solver's choices can turn on such differences where two options are
+    equal, so the same forecast could come out differently on different
+    machines. Rounding the field far above that noise, and far below what
+    the forecast resolves (GRIB packs pressure to about 0.01 hPa), gives
+    every machine the same numbers.
+    """
+    fld.qnh = np.round(fld.qnh / QNH_STEP_HPA) * QNH_STEP_HPA
+    fld.elev_ft = np.round(fld.elev_ft / ELEV_STEP_FT) * ELEV_STEP_FT
+    return fld
+
+
 def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
     """Hourly :class:`Field` over ``[start, end]`` from 3-hourly GRIB fields.
 
@@ -320,7 +341,7 @@ def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
         # Terrain is a model constant: average the estimate over the steps.
         elev_m = terrain_from_pressures(sp, msl, t2).mean(axis=0)
     qnh = qnh_from_station_pressure(interp(sp), np.clip(elev_m, -100, None)[None])
-    return Field(lon, lat, hours, qnh, low_level_heights(lon, lat, elev_m * FT_PER_M))
+    return steady_field(Field(lon, lat, hours, qnh, low_level_heights(lon, lat, elev_m * FT_PER_M)))
 
 
 def ecmwf_run_and_steps(start, end, now=None, lag_hours: int = 8):
@@ -630,7 +651,7 @@ def parse_open_meteo(batches: list, lon: np.ndarray, lat: np.ndarray) -> Field:
             if bad.any():
                 ref = qnh[t - 1] if t > 0 else qnh[t + 1]
                 qnh[t][bad] = ref[bad]
-    return Field(lon, lat, times, qnh, (elev * FT_PER_M).reshape(ny, nx))
+    return steady_field(Field(lon, lat, times, qnh, (elev * FT_PER_M).reshape(ny, nx)))
 
 
 def fetch_open_meteo_field(

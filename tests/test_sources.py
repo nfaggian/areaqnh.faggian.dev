@@ -1,3 +1,4 @@
+import os
 import numpy as np
 import pytest
 
@@ -513,3 +514,42 @@ def test_unknown_grid_is_refused(tmp_path):
             (140.0, -40.0, 141.0, -39.0), np.datetime64("2026-12-22T10:00"),
             np.datetime64("2026-12-22T13:00"), cache_dir=tmp_path, grid="0.05",
         )
+
+
+def test_steady_field_rounds_away_last_bit_noise():
+    from areaqnh.solver import Field
+    from areaqnh.sources import steady_field
+
+    lon, lat = np.arange(3.0), np.arange(2.0)
+    times = np.array(["2026-12-22T00:00"], dtype="datetime64[m]")
+    qnh = np.full((1, 2, 3), 1013.2501)
+    elev = np.full((2, 3), 999.994)
+    a = steady_field(Field(lon, lat, times, qnh, elev))
+    b = steady_field(Field(lon, lat, times, qnh + 1e-12, elev - 3e-11))
+    assert np.array_equal(a.qnh, b.qnh) and np.array_equal(a.elev_ft, b.elev_ft)
+    assert np.allclose(a.qnh, 1013.25) and np.allclose(a.elev_ft, 999.99)
+
+
+def test_ecmwf_field_is_the_same_without_avx512():
+    # numpy's powers and exponentials differ in the last bits between
+    # processors with and without AVX-512; the field must not.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        "import sys, hashlib; sys.path[:0] = [%r, %r]\n"
+        "from hardcases import run\n"
+        "f = run.load_field('today-22dec', '0.25')\n"
+        "print(hashlib.sha256(f.qnh.tobytes() + f.elev_ft.tobytes()).hexdigest())\n"
+    ) % (str(root / "src"), str(root / "tests"))
+    off = "AVX512_SPR AVX512_ICL AVX512_SKX AVX512F AVX512CD X86_V4"
+    env = dict(os.environ)
+    plain = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    env["NPY_DISABLE_CPU_FEATURES"] = off
+    narrow = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    if narrow.returncode != 0:
+        pytest.skip(f"numpy would not turn AVX-512 off here: {narrow.stderr.strip()[-200:]}")
+    assert len(plain.stdout.strip()) == 64
+    assert plain.stdout.strip() == narrow.stdout.strip()
