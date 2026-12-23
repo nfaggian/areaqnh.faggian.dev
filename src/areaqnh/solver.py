@@ -1662,10 +1662,18 @@ def solve(
     points=None,
     weights: SplitWeights | str | dict | None = None,
     workers: int | None = None,
+    coarse: int | None = None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
-    See :func:`_solve`. The buffered band outlines kept by :func:`_grown`
+    See :func:`_solve`.
+
+    ``coarse`` (default 0, or the environment variable ``AREAQNH_COARSE``)
+    set to a refine factor below ``refine_factor`` solves on that coarser
+    grid of sample points first, which is faster but can give a different
+    forecast. The answer is then checked at every sample point of the full
+    grid (see :func:`_full_grid_check`); if any band is out there, the
+    window is solved again on the full grid. Off by default. The buffered band outlines kept by :func:`_grown`
     are dropped when the solve ends, whether it succeeds or raises.
 
     ``workers`` above 1 bands the areas and draws the pieces in that many
@@ -1676,7 +1684,21 @@ def solve(
     """
     if workers is None:
         workers = int(os.environ.get("AREAQNH_WORKERS", "1") or 1)
+    if coarse is None:
+        coarse = int(os.environ.get("AREAQNH_COARSE", "0") or 0)
     try:
+        if 0 < coarse < refine_factor:
+            first = _solve(
+                fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
+                coarse, points, weights, max(int(workers), 1),
+            )
+            checked = _full_grid_check(fld, areas, first, tol, low_level_ft, refine_factor)
+            COARSE_LAST["fell_back"] = checked is None
+            if checked is not None:
+                return checked
+            _buffer_cache.clear()
+            _touch_cache.clear()
+            _union_cache.clear()
         return _solve(
             fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
             refine_factor, points, weights, max(int(workers), 1),
@@ -1685,6 +1707,49 @@ def solve(
         _buffer_cache.clear()
         _touch_cache.clear()
         _union_cache.clear()
+
+
+COARSE_LAST: dict = {}  # whether the last coarse solve fell back to the full grid
+
+
+def _full_grid_check(
+    fld: Field, areas: list[Area], sol: Solution, tol: float, low_level_ft: float, refine_factor: int,
+) -> Solution | None:
+    """``sol`` (solved on a coarser grid) checked at every full-grid sample point.
+
+    Each issued band is checked as :func:`_final_checks` checks it, on the
+    grid of ``refine_factor``: every low-level point inside it, and out
+    between the points along its split lines. So is each part of a band
+    the text leaves under the REST value. Returns a copy of ``sol`` with
+    the full-grid errors, or ``None`` when any of them is over ``tol``
+    where the coarse grid found it within: the window must then be solved
+    on the full grid.
+    """
+    from .message import plan
+
+    by_id = {a.id: a for a in areas}
+    grids: dict[str, _AreaGrid] = {}
+    pieces = []
+    for p in sol.pieces:
+        q = _copy_piece(p)
+        pieces.append(q)
+        if not q.bands:
+            continue
+        if q.area_id not in grids:
+            grids[q.area_id] = _AreaGrid(fld, by_id[q.area_id], low_level_ft, refine_factor)
+        grid = grids[q.area_id]
+        along = shapely.unary_union(list(q.part_cutters.values())) if q.part_cutters else None
+        for b in q.bands:
+            was_over = b.checked_error is not None and b.checked_error > tol + 1e-6
+            b.checked_error = grid.worst(b.polygon, b.value, q.start, q.end, along)
+            if not grid.no_low_ground and b.checked_error > tol + 1e-6 and not was_over:
+                return None
+        if grid.no_low_ground:
+            continue
+        for face, _value, rest in plan(q)[1]:
+            if grid.worst(face, rest, q.start, q.end) > tol + 1e-6:
+                return None
+    return Solution(sol.window_start, sol.window_end, pieces, list(sol.conflicts))
 
 
 def _solve(
