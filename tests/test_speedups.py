@@ -8,7 +8,7 @@ from shapely.geometry import LineString, Polygon
 from areaqnh import snapping, synthetic
 from areaqnh.bands import _unique_keys
 from areaqnh.snapping import _CellRows, _near_lines
-from areaqnh.solver import solve
+from areaqnh.solver import _AreaGrid, _distance_to, solve
 
 WINDOW = synthetic.DAY + np.timedelta64(1, "h")
 
@@ -122,3 +122,76 @@ def _snapshot(sol):
 def test_workers_give_the_same_solution(scenario):
     fld, areas = synthetic.field(scenario), synthetic.areas()
     assert _snapshot(solve(fld, areas, WINDOW, workers=3)) == _snapshot(solve(fld, areas, WINDOW))
+
+
+def _distance_by_sweeps(mask, sx, sy):
+    """The margin distance as first written: sweep every cell until nothing changes."""
+    d = np.where(mask, 0.0, np.inf)
+    if not mask.any():
+        return d
+    diag = float(np.hypot(sx, sy))
+    steps = ((0, 1, sx), (0, -1, sx), (1, 0, sy), (-1, 0, sy),
+             (1, 1, diag), (1, -1, diag), (-1, 1, diag), (-1, -1, diag))
+    while True:
+        new = d.copy()
+        for dy, dx, w in steps:
+            shifted = np.full_like(d, np.inf)
+            ys = slice(max(dy, 0), d.shape[0] + min(dy, 0))
+            yt = slice(max(-dy, 0), d.shape[0] + min(-dy, 0))
+            xs = slice(max(dx, 0), d.shape[1] + min(dx, 0))
+            xt = slice(max(-dx, 0), d.shape[1] + min(-dx, 0))
+            shifted[ys, xs] = d[yt, xt] + w
+            np.minimum(new, shifted, out=new)
+        if np.array_equal(new, d):
+            return d
+        d = new
+
+
+def test_margin_distance_matches_full_sweeps():
+    """To the last bit, on masks from one cell to nearly all, and on none."""
+    rng = np.random.default_rng(11)
+    for trial in range(60):
+        shape = (int(rng.integers(1, 40)), int(rng.integers(1, 60)))
+        mask = rng.random(shape) < rng.choice([0.0, 0.002, 0.05, 0.5, 0.98])
+        if trial % 6 == 0:
+            mask[:] = False
+            mask[rng.integers(shape[0]), rng.integers(shape[1])] = True
+        sx, sy = float(rng.uniform(0.01, 0.3)), float(rng.uniform(0.01, 0.3))
+        got = _distance_to(mask, sx, sy)
+        assert got.tobytes() == _distance_by_sweeps(mask, sx, sy).tobytes()
+
+
+def test_check_between_points_matches_worst(monkeypatch):
+    """``beyond`` plus the lines says what ``worst(..., along) > limit`` says,
+    and ``worst`` finds the same points row by row as with the plain test."""
+    fld, area = synthetic.field("deepening-low"), synthetic.areas()[0]
+    start, end = WINDOW, WINDOW + np.timedelta64(3, "h")
+    grid = _AreaGrid(fld, area, 1000.0)
+    plain = _AreaGrid(fld, area, 1000.0)
+    plain._rows = (_CellRows(np.empty(0), np.empty(0)), None)  # not usable: the plain test
+    hi, lo = grid.hi_lo(start, end)
+    mid = float(np.median((hi + lo) / 2))
+    minx, miny, maxx, maxy = area.polygon.bounds
+    rng = np.random.default_rng(3)
+    seen = set()
+    for trial in range(60):
+        x0, x1 = np.sort(rng.uniform(minx, maxx, 2))
+        y0, y1 = np.sort(rng.uniform(miny, maxy, 2))
+        poly = shapely.box(x0, y0, x1, y1).intersection(area.polygon)
+        if trial % 5 == 0:
+            poly = poly.difference(shapely.box(x0, y0, x1, y1).buffer(-0.3 * min(x1 - x0, y1 - y0)))
+        along = LineString([(x0, y0 - 1), (x0, y1 + 1)]) if trial % 3 else LineString([(x0 - 1, y1), (x1 + 1, y1)])
+        value = round(mid + rng.uniform(-6, 6))
+        want = grid.worst(poly, value, start, end, along)
+        assert want == plain.worst(poly, value, start, end, along)
+        # A fixed limit, and one that only points on the edges can pass.
+        for limit in (float(rng.choice([0.5, 2.0, 5.0])) + 1e-9, grid.worst(poly, value, start, end)):
+            got = grid.beyond(poly, value, start, end, limit)
+            assert got is not None
+            over, points = got
+            if not over and points is not None:
+                over = bool(shapely.dwithin(points, along, 1e-4).any())
+                seen.add(("edge", over))
+            assert over == (want > limit)
+            seen.add(over)
+    assert seen == {True, False, ("edge", True), ("edge", False)}
