@@ -110,6 +110,25 @@ def test_no_regression_against_baseline(name, grid, window):
     assert not worse, "worse than baseline: " + "; ".join(worse)
 
 
+@pytest.mark.parametrize(("name", "grid", "window"), _params(per_rule=False))
+def test_solver_view_leaves_the_forecast_unchanged(name, grid, window):
+    """Solved again with the solver view's record on (``areaqnh.trace``), the
+    window gives the same forecast, and the steps the view shows agree with it."""
+    from areaqnh import trace
+    from areaqnh.explain import explain
+    from areaqnh.solver import solve
+    from test_trace import _same, check_steps
+
+    case = CASES[name]
+    plain = run.result(name, grid, window).solution
+    fld = run.load_field(name, grid)
+    areas = [run.all_zones()[a] for a in case.area_ids()]
+    with trace.recording() as record:
+        traced = solve(fld, areas, run.window_start(case, window), points=run.gazetteer())
+    _same(plain, traced)
+    check_steps(traced, explain(traced, fld, areas, record))
+
+
 def test_saved_data_matches_its_checksums():
     sums = run.checksums()
     for case in CASES.values():

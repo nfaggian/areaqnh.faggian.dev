@@ -24,6 +24,8 @@ from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
 from . import examples, sources, synthetic, zones
+from . import trace
+from .explain import explain
 from .labels import add_label_points
 from .scoring import SplitWeights
 from .solver import Area, Field, solve
@@ -335,7 +337,11 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     except (TypeError, ValueError) as exc:
         raise BadRequest(f"split_weights: {exc}") from exc
 
-    sol = solve(fld, areas, window, tol=5 - margin, points=gaz, weights=weights)
+    # The record of what the solver tried feeds the page's solver view; it
+    # does not change the forecast (see areaqnh.trace).
+    with trace.recording() as record:
+        sol = solve(fld, areas, window, tol=5 - margin, points=gaz, weights=weights)
+    steps = explain(sol, fld, areas, record, tol=5 - margin)
     geo = add_label_points(sol.to_geojson())
     end = window + np.timedelta64(3, "h")
     in_window = [o for o in obs if window <= o.time <= end]
@@ -413,6 +419,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         if gaz is not None
         else [],
         "tolerance_hpa": 5 - margin,
+        "solver": steps,
     }
 
 

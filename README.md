@@ -94,6 +94,8 @@ Australia with floating panels.
 - **Left panel:** margin, amendment and layer switches.
 - **Right panel:** the BoM-style message, every zone's values and worst
   error, and verification against observations.
+- **Solver tab:** how the solver reached one zone's forecast for the
+  window, step by step (see [Solver view](#solver-view)).
 
 The server listens on 127.0.0.1 only. Map tiles are
 [OpenFreeMap](https://openfreemap.org)'s vector tiles (OpenStreetMap data,
@@ -105,6 +107,35 @@ are drawn by [MapLibre GL JS](https://maplibre.org) (BSD-3-Clause) through
 need internet and WebGL; when they can't load, the Map tiles switch says
 so and the bundled base map stays. (CARTO's raster tiles, used before,
 began asking for an API key in 2026.)
+
+## Solver view
+
+The **Solver** tab in the right panel shows how the solver reached one
+zone's forecast for the window on screen, in seven steps with Back and
+Next. Pick the zone in the tab, or click it on the map while the tab is
+open; the map draws each step.
+
+1. **Points:** the sample points below 1,000 ft the rule holds at,
+   coloured by forecast QNH, with the highest and lowest marked.
+2. **One value?** The values every point accepts (within ±5 of its
+   highest and lowest forecast over the window) and whether one value
+   covers the whole area, or how many hPa it falls short.
+3. **Time:** every way of splitting the window on the hour, the bands
+   each needs and its score; the winner is ticked.
+4. **Bands:** each issued band's value, the values its points accept, its
+   forecast range and worst error.
+5. **Lines:** the isobar the split started from (dashed), the straight
+   lines and circles tried, which held, which broke a rule and which
+   scored higher, and the one issued.
+6. **Neighbours:** every touching band in another area and how far apart
+   the values are, and what the neighbour rule made the solver change
+   (banding more strictly, splitting off high ground, strips).
+7. **Issued:** the message line and the rule checks.
+
+The view reads a record the solver writes as it goes
+(`src/areaqnh/trace.py`, laid out by `src/areaqnh/explain.py`). Nothing
+the solver computes reads the record, and the hard-case tests solve every
+window with it on and off and check the forecasts are identical.
 
 ## Zones and named points
 

@@ -15,6 +15,7 @@ from shapely.geometry import MultiLineString, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
 from . import constraints
+from . import trace as _trace
 from .bands import (
     MAX_NEIGHBOUR_DIFF_HPA,
     TOLERANCE_HPA,
@@ -151,6 +152,11 @@ class Piece:
     clauses: list | None = None
     """For a piece drawn as strips (see :mod:`areaqnh.strips`): the parts of
     its message, each strip written by the lines either side of it."""
+
+    trace: dict | None = field(default=None, compare=False, repr=False)
+    """What the solver tried for this piece, kept only while
+    :func:`areaqnh.trace.recording` is on (see :mod:`areaqnh.trace`).
+    Never read by the solver."""
 
     @property
     def period(self) -> str:
@@ -523,18 +529,27 @@ def _band_area(
 
     best = None
     best_key = None
+    table = [] if _trace.active() is not None else None
     for partition in time_partitions(start, end):
         if one_value and len(partition) > 1:
             break
         options = [period(s, e) for s, e in partition]
         if any(o is None for o in options):
+            if table is not None:
+                table.append(_time_split_row(partition, options, None, w))
             continue
         score = Score()
         for o in options:
             score = score + o[0][0]
         key = (score.total(w), len(partition))
+        if table is not None:
+            table.append(_time_split_row(partition, options, key[0], w))
         if best_key is None or key < best_key:
             best, best_key = [o[0][1] for o in options], key
+            if table is not None:
+                for row in table:
+                    row["chosen"] = False
+                table[-1]["chosen"] = True
 
     if best is None:
         return [
@@ -556,12 +571,42 @@ def _band_area(
         ]
         polys = band_polygons(grid.x, grid.y, r.mid, thresholds, area.polygon)
         issued = [IssuedBand(b.value, b, poly) for b, poly in zip(r.bands, polys)]
-        pieces.append(Piece(area.id, r.start, r.end, issued, []))
+        pieces.append(Piece(area.id, r.start, r.end, issued, [],
+                            trace=None if table is None else {"time_splits": table, "tighten": tighten}))
     if split_high:
         split = [_split_high_ground(grid, p) for p in pieces]
         if all(sp is not None for sp in split):
             return split
     return pieces
+
+
+def _period_label(s, e) -> str:
+    end = _hour(e) or 24
+    return f"{_hour(s):02d}/{end:02d}"
+
+
+def _time_split_row(partition, options, total, w: SplitWeights) -> dict:
+    """One time split as the solver scored it, for the trace."""
+    periods = []
+    for (s, e), o in zip(partition, options):
+        if o is None:
+            periods.append({"period": _period_label(s, e), "bands": None, "options": 0})
+            continue
+        sc, r = o[0]
+        periods.append({
+            "period": _period_label(s, e),
+            "bands": len(r.bands),
+            "options": len(o),
+            "score": round(float(sc.total(w)), 4),
+            "values": [int(b.preferred) for b in r.bands],
+            "mae": round(float(sc.errors.mae), 3),
+        })
+    return {
+        "periods": [_period_label(s, e) for s, e in partition],
+        "detail": periods,
+        "score": None if total is None else round(float(total), 4),
+        "chosen": False,
+    }
 
 
 HIGH_GROUND_SPLIT = (
@@ -760,15 +805,23 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
             lines.append(parts[0] if len(parts) == 1 else MultiLineString(parts))
     warnings = list(piece.warnings)
     labels, texts, cutters = None, {}, {}
+    logs = [] if _trace.active() is not None else None
+    iso = [_trace.coords(ln, tolerance=0.01) for ln in lines] if logs is not None else None
     if len(bands) > 1:
-        snapped = _snap(grid, piece, bands, lines, points, tol, max_diff, weights)
+        snapped = _snap(grid, piece, bands, lines, points, tol, max_diff, weights, logs)
         if snapped is not None:
             bands, lines, labels, texts, cutters = snapped
         else:
             warnings.append(CURVED_SPLIT)
+    record = None
+    if logs is not None:
+        record = {"tighten": (piece.trace or {}).get("tighten")}
+        record["drawn_from"] = [int(v) for v in values]
+        record["isobar_lines"] = iso
+        record["snaps"] = [lg.to_dict() for lg in logs]
     return Piece(
         piece.area_id, piece.start, piece.end, bands, lines, warnings, labels,
-        part_texts=texts, part_cutters=cutters,
+        part_texts=texts, part_cutters=cutters, trace=record,
     )
 
 
@@ -979,7 +1032,7 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
     return out
 
 
-def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, weights=None):
+def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, weights=None, log=None):
     """Straight split lines through named points (or plain coordinates), if they hold.
 
     The isobars between the final values are tried first as the guide for
@@ -989,7 +1042,9 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
     the line half way between the points that need the lower value and the
     points that need the higher one (see :func:`_margin_lines`).
 
-    Returns ``(bands, lines, labels, texts, cutters)`` or ``None``.
+    Returns ``(bands, lines, labels, texts, cutters)`` or ``None``. With
+    ``log`` (a list) and tracing on, a :class:`~areaqnh.trace.SnapLog` of
+    each guide tried is appended to it.
     """
     contour_parts = []
     for line in lines:
@@ -997,12 +1052,13 @@ def _snap(grid: _AreaGrid, piece: Piece, bands, lines, points, tol, max_diff, we
             contour_parts += [g for g in getattr(line, "geoms", [line]) if g.geom_type == "LineString"]
     if not contour_parts:
         return None
-    got = _snap_parts(grid, piece, bands, contour_parts, points, tol, max_diff, weights)
+    logs = log if log is not None else []
+    got = _snap_parts(grid, piece, bands, contour_parts, points, tol, max_diff, weights, logs, "isobars")
     if got is not None:
         return got
     margin = _margin_lines(grid, piece, [b.value for b in bands], tol)
     if margin and margin != contour_parts:
-        return _snap_parts(grid, piece, bands, margin, points, tol, max_diff, weights)
+        return _snap_parts(grid, piece, bands, margin, points, tol, max_diff, weights, logs, "middle")
     return None
 
 
@@ -1079,7 +1135,10 @@ def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
     return out
 
 
-def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol, max_diff, weights=None):
+def _snap_parts(
+    grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol, max_diff, weights=None,
+    logs: list | None = None, guide: str = "isobars",
+):
     """Straight split lines drawn from guide lines ``contour_parts``, if they hold.
 
     Every guide piece is redrawn as a polyline with a few corners or, for a
@@ -1092,6 +1151,9 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
     that holds is scored (bands, corners, corners written as coordinates,
     split-up bands, and the mean error, bias and worst error; see
     :mod:`areaqnh.scoring`) and the lowest score is used.
+
+    With tracing on (see :mod:`areaqnh.trace`), every drawing tried, its
+    score or the rule it broke, goes in a log appended to ``logs``.
     """
     from .message import plan
     from .snapping import (
@@ -1136,12 +1198,18 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
             got = p.memo["written"] = (p.line.wkb, shapely.intersection(p.cutter, area_edge))
         return got
 
+    log = _trace.SnapLog(guide, contour_parts) if logs is not None and _trace.active() is not None else None
+    if log is not None:
+        logs.append(log)
+    why = [None, None, None]  # for the trace: the rule a drawing broke, its score, what it drew
+
     def evaluate(parts, use_values=values, beat=None):
         """``(score, result)`` for one drawing, or ``None`` when it breaks a rule.
 
         With ``beat`` (the best score so far), also ``None`` for a drawing
         that does not score lower than it by more than 1e-9.
         """
+        why[0], why[1], why[2] = "accuracy or neighbour rule", None, None
         use_polys = polys if len(use_values) == len(polys) else (
             polys + empty_polys[: len(use_values) - len(polys)]
         )
@@ -1151,6 +1219,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
         )
         if out is None:
             return None
+        why[2] = out
         texts = {part_memo(p)[0]: p.text for p in out.parts}
         cutters = {part_memo(p)[0]: part_memo(p)[1] for p in out.parts}
         issued = [IssuedBand(sb.value, sb, poly) for sb, poly in zip(out.bands, out.polygons)]
@@ -1160,9 +1229,11 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
         )
         clauses, unwritten = plan(trial, plan_cache)
         if unwritten:
+            why[0] = "message could not describe it"
             return None  # part of a band the message could not describe
         used = {ln.wkb for c in clauses for ln in c.lines}
         if any(part_memo(p)[0] not in used for p in out.parts):
+            why[0] = "message could not describe it"
             return None  # a line on the map that the message leaves out
         labels = [list(p.names) for p in out.parts]
         corners, unnamed = line_complexity(labels)
@@ -1187,8 +1258,11 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                 if stats:
                     errors = errors + stats
         score = Score([cx], errors).total(w)
+        why[1] = score
         if beat is not None and not score < beat - 1e-9:
+            why[0] = "scored no better"
             return None  # the caller would not take it: no need for the last check
+        why[0] = "accuracy rule between grid points"
         if not grid.no_low_ground and out.parts:
             # Out between the sample points, along a split line? What does
             # not depend on the lines is kept for each band polygon and value.
@@ -1209,6 +1283,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                         return None
                 elif not along.is_empty and shapely.dwithin(got[1], along, 1e-4).any():
                     return None
+        why[0] = None
         return score, (issued, list(out.lines), labels, texts, cutters)
 
     for shapes, modes in tiers:
@@ -1253,9 +1328,13 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                         continue
                     seen.add(key)
                     got = evaluate(parts, use_values, best_score)
+                    if log is not None:
+                        k = log.add(ring_mode, parts, use_values, why[1], why[0], "drawn", why[2])
                     if got is not None and (best_score is None or got[0] < best_score - 1e-9):
                         best_score, best = got
                         best_args = args
+                        if log is not None:
+                            log.chosen = k
         if best is None:
             continue
         if points is None:
@@ -1289,9 +1368,13 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                         continue
                     seen.add(key)
                     got = evaluate(parts, beat=best_score)
+                    if log is not None:
+                        k = log.add(ring_mode, parts, values, why[1], why[0], "corner moved", why[2])
                     if got is not None and got[0] < best_score - 1e-9:
                         best_score, best = got
                         overrides = trial_over
+                        if log is not None:
+                            log.chosen = k
                         break
         return best
     return None
@@ -1696,6 +1779,11 @@ def solve(
             COARSE_LAST["fell_back"] = checked is None
             if checked is not None:
                 return checked
+            t = _trace.active()
+            if t is not None:
+                # The full-grid solve below starts its record afresh.
+                t.events.clear()
+                t.areas.clear()
             _buffer_cache.clear()
             _touch_cache.clear()
             _union_cache.clear()
@@ -1750,6 +1838,29 @@ def _full_grid_check(
             if grid.worst(face, rest, q.start, q.end) > tol + 1e-6:
                 return None
     return Solution(sol.window_start, sol.window_end, pieces, list(sol.conflicts))
+
+
+def _clash_text(pieces: list[Piece], message: str) -> str:
+    """A neighbour clash in words: each ``(piece, band)`` node named by its area and values."""
+    import re
+
+    def name(m):
+        pi, j = int(m.group(1)), int(m.group(2))
+        if pi >= len(pieces) or j >= len(pieces[pi].bands):
+            return m.group(0)
+        p, b = pieces[pi], pieces[pi].bands[j].band
+        accepts = f"{b.lower}" if b.lower == b.upper else f"{b.lower}-{b.upper}"
+        return f"area {p.area_id}'s band that accepts {accepts}"
+
+    text = re.sub(r"\((\d+), (\d+)\)", name, message)
+    return text.replace("cannot be within", "can't be within")
+
+
+def _note(area: str, kind: str, text: str) -> None:
+    """Write one step of the neighbour work in the trace, if one is on."""
+    t = _trace.active()
+    if t is not None:
+        t.event(area, kind, text)
 
 
 def _solve(
@@ -1872,6 +1983,7 @@ def _solve(
                 if can_split(aid):
                     split_high[aid] = True
                     extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+                    _note(aid, "high ground", f"split off its high ground to meet the neighbour rule: {_clash_text(pieces, message)}")
                     break
             else:
                 aid = None
@@ -1882,8 +1994,10 @@ def _solve(
                     tighten[aid] += TIGHTEN_STEP
                     # Band indices change with the banding.
                     extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+                    _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter to meet the neighbour rule: {_clash_text(pieces, message)}")
                     break
             else:
+                _note(culprit, "conflict", f"neighbour rule could not be met: {_clash_text(pieces, message)}")
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
@@ -1910,6 +2024,9 @@ def _solve(
                         if edge not in extra:
                             extra.add(edge)
                             added = True
+                            _note(pieces[pa].area_id, "redrawn edge",
+                                  f"its {va} band met area {pieces[pb].area_id}'s {vb} once the lines were drawn; "
+                                  "held to the neighbour rule and solved again")
         if not added:
             conflicts = [
                 f"area {final[pa].area_id} {final[pa].period} ({final[pa].bands[ja].value}) touches "
@@ -1937,6 +2054,7 @@ def _solve(
                     trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
+                        _note(aid, "relax", f"stepped back to {level:g} hPa stricter (from {kept_level:g}): still meets every rule")
                         break
                 level += TIGHTEN_STEP
             else:
@@ -1951,6 +2069,7 @@ def _solve(
                 trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                 if not _neighbour_breaks(trial, max_diff):
                     final = trial
+                    _note(aid, "relax", "high ground split no longer needed: dropped")
                     continue
             split_high[aid], extra = True, kept_extra
 
@@ -1973,6 +2092,7 @@ def _solve(
                 if _neighbour_breaks(trial, max_diff) or curved(trial) >= before:
                     continue
                 final = trial
+                _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter so a straight split could be drawn")
                 break
             else:
                 tighten[aid], extra = kept_level, kept_extra
@@ -1991,6 +2111,8 @@ def _solve(
     # or between circles round the low (see :mod:`areaqnh.strips`).
     redrawn = _strip_curved(grids, final, start, end, tol, max_diff, points)
     if redrawn is not final:
+        for aid in dict.fromkeys(p.area_id for p in redrawn if STRIP_SPLIT in p.warnings):
+            _note(aid, "strips", "no straight split held, so it was drawn as strips between parallel lines or circles")
         final = redrawn
         # The strips were held to the neighbour rule as they were drawn;
         # check the whole solution once more all the same.
@@ -2016,4 +2138,13 @@ def _solve(
     for p in final:
         if not p.bands:
             conflicts.append(f"area {p.area_id} {p.period}: {'; '.join(p.warnings)}")
+    t = _trace.active()
+    if t is not None:
+        for a in areas:
+            provisional = cache.get((a.id, tighten[a.id], False)) or []
+            t.areas[a.id] = {
+                "tighten": float(tighten[a.id]),
+                "split_high": bool(split_high[a.id]),
+                "time_splits": (provisional[0].trace or {}).get("time_splits") if provisional else None,
+            }
     return Solution(start, end, final, conflicts)
