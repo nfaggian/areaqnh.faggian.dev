@@ -565,18 +565,18 @@
   map.on('mouseout', () => { if (map.hasLayer(errTip)) map.removeLayer(errTip); });
 
   // ---- forecast QNH: the model field, coloured --------------------------------
-  // Yellow ramp, pale yellow to deep amber on a light map and dark amber to
-  // bright yellow on a dark one, so higher pressure always stands out more.
-  // It stays within one hue family (under 40° of hue) and keeps clear of the
-  // error layer's blue and red and the page's green. Colours step every whole
+  // Yellow to green: low pressure yellow, high pressure green in both themes.
+  // Pale yellow to deep green on a light map and ochre yellow to bright green
+  // on a dark one, so higher pressure always stands out more. It keeps clear
+  // of the error layer's blue and red. Colours step every whole
   // hPa (every 2 hPa on a day with a wide spread), so the 2 hPa isobars sit on
   // step edges. One scale per window: a colour means the same pressure at
   // every hour of it. The scale runs from the 2nd to the 98th percentile, so a
   // deep low over the sea doesn't flatten the colours over the areas; values
   // past either end take the end colour.
   const QNH_RAMP = {
-    light: ['#fcf3ac', '#f4d74d', '#e8a700', '#c17500', '#844b00'],
-    dark: ['#422707', '#784900', '#b27a00', '#dfb60b', '#fdf062'],
+    light: ['#fdf9ba', '#dbe977', '#93cb60', '#519d55', '#296a3b'],
+    dark: ['#6a5a00', '#7e7800', '#859b26', '#87be53', '#8fe47d'],
   };
   const qnhRamp = () => QNH_RAMP[current()].map(hex);
   const qnhRgb = (t, ramp) => {
