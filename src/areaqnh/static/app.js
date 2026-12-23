@@ -326,9 +326,10 @@
     return data.solution.features.filter((f) => new Date(f.properties.start).getTime() <= s0 && new Date(f.properties.end).getTime() >= s1);
   };
 
-  function zonePopup(zid) {
+  function zonePopup(zid, latlng) {
     const rows = data.pieces.filter((p) => p.area_id === zid);
-    return `<b>Area ${esc(zid)}</b>` + rows.map((p) => `<div class="mono">${esc(p.period)}: ${p.values.join(', ') || '—'} hPa · worst ${p.max_error_hpa.toFixed(1)}</div>`).join('');
+    return `<b>Area ${esc(zid)}</b>` + rows.map((p) => `<div class="mono">${esc(p.period)}: ${p.values.join(', ') || '—'} hPa · worst ${p.max_error_hpa.toFixed(1)}</div>`).join('')
+      + (latlng ? fieldHtml(latlng) : '');
   }
 
   const DATA_LAYERS = ['bands', 'labels', 'isobars', 'zones', 'obs', 'points', 'error', 'qnh'];
@@ -550,15 +551,27 @@
     ctx.putImageData(img, 0, 0);
     L.imageOverlay(cv.toDataURL(), [[south, west], [north, east]], { pane: 'error', className: 'err-img', interactive: false }).addTo(layers.error);
   }
-  const errTip = L.tooltip({ direction: 'top', offset: [0, -8], className: 'err-tip' });
-  map.on('mousemove', (e) => {
-    const v = shown.error && data ? errAt(e.latlng) : null;
-    const q = shown.qnh && data ? qnhAt(e.latlng) : null;
-    if (v == null && q == null) { if (map.hasLayer(errTip)) map.removeLayer(errTip); return; }
+  // Forecast QNH and error at a point, for whichever layers are on.
+  const fieldLines = (latlng) => {
+    const v = shown.error && data ? errAt(latlng) : null;
+    const q = shown.qnh && data ? qnhAt(latlng) : null;
     const lines = [];
     if (q != null) lines.push(`Forecast QNH <b>${q.toFixed(1)} hPa</b>`);
     if (v != null) lines.push(v === 'high' ? 'Ground above 1,000 ft: not scored'
       : `Issued − forecast <b>${v > 0 ? '+' : ''}${v.toFixed(1)} hPa</b>`);
+    return lines;
+  };
+  const fieldHtml = (latlng) => { const l = fieldLines(latlng); return l.length ? `<div class="tip-field">${l.join('<br>')}</div>` : ''; };
+  // Only one tooltip at a time: over a zone, station or navaid its own
+  // tooltip shows (a zone's carries the field values), and the field
+  // tooltip below shows only where nothing else has one.
+  const errTip = L.tooltip({ direction: 'top', offset: [0, -8], className: 'err-tip' });
+  const otherTips = new Set();
+  map.on('tooltipopen', (e) => { if (e.tooltip !== errTip) { otherTips.add(e.tooltip); if (map.hasLayer(errTip)) map.removeLayer(errTip); } });
+  map.on('tooltipclose', (e) => { otherTips.delete(e.tooltip); });
+  map.on('mousemove', (e) => {
+    const lines = otherTips.size ? [] : fieldLines(e.latlng);
+    if (!lines.length) { if (map.hasLayer(errTip)) map.removeLayer(errTip); return; }
     errTip.setLatLng(e.latlng).setContent(lines.join('<br>'));
     if (!map.hasLayer(errTip)) errTip.addTo(map);
   });
@@ -691,11 +704,15 @@
       // outlines and labels but only a light tint, so the colours show through.
       const fade = shown.qnh && data.qnh_grid ? 0.25 : 1;
       const layer = L.geoJSON(f, { style: { color: bg, weight: 1.5, fillColor: `rgb(${cell})`, fillOpacity: (0.08 + 0.52 * t) * fade } });
-      layer.bindTooltip(`<b>Area ${esc(p.area_id)} · ${esc(p.period)}</b><br>${p.value} hPa · worst error ${p.max_error_hpa} hPa<br>Every point accepts ${p.accepts[0]}–${p.accepts[1]}`, { sticky: true });
+      const tip = `<b>Area ${esc(p.area_id)} · ${esc(p.period)}</b><br>${p.value} hPa · worst error ${p.max_error_hpa} hPa<br>Every point accepts ${p.accepts[0]}–${p.accepts[1]}`;
+      layer.bindTooltip(tip, { sticky: true });
+      // The forecast QNH and error under the pointer go in this tooltip.
+      const tipAt = (e) => layer.setTooltipContent(tip + fieldHtml(e.latlng));
+      layer.on('mousemove', tipAt);
       const key = `${p.area_id}/${p.band}`;
-      layer.on('mouseover', (e) => { e.target.setStyle({ weight: 2.5, color: text }); highlight(p.area_id, key); });
+      layer.on('mouseover', (e) => { tipAt(e); e.target.setStyle({ weight: 2.5, color: text }); highlight(p.area_id, key); });
       layer.on('mouseout', (e) => { e.target.setStyle({ weight: 1.5, color: bg }); highlight(null); });
-      layer.on('click', (e) => L.popup().setLatLng(e.latlng).setContent(zonePopup(p.area_id)).openOn(map));
+      layer.on('click', (e) => { layer.closeTooltip(); L.popup().setLatLng(e.latlng).setContent(zonePopup(p.area_id, e.latlng)).openOn(map); });
       layer.addTo(layers.bands);
       bandLayers.push({ area: p.area_id, layer });
       const rings = partsOf(f.geometry);
