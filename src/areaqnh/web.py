@@ -287,6 +287,41 @@ def error_grid(fld: Field, geo: dict, window: np.datetime64, hours: int,
     }
 
 
+def qnh_grid(fld: Field, window: np.datetime64, hours: int) -> dict | None:
+    """Forecast QNH at every grid point, hour by hour, for the page's colour layer.
+
+    Each hour is a base64 ``uint8`` array (row by row, ``lat`` then ``lon``) of
+    ``round((qnh - base) / step)``, with ``255`` where the field has no value.
+    ``base`` and ``step`` are shared by every hour of the window, so a colour
+    means the same pressure at 01Z as at 04Z. ``step`` spreads the window's range
+    over 254 levels: about 0.1 to 0.2 hPa on a normal day. ``p02_hpa`` and
+    ``p98_hpa`` (2nd and 98th percentiles) are where the page's colours stop.
+    """
+    ks = [int(np.argmin(np.abs(fld.times - (window + np.timedelta64(h, "h"))))) for h in range(hours + 1)]
+    q = np.asarray(fld.qnh[ks], float)
+    finite = np.isfinite(q)
+    if not finite.any():
+        return None
+    lo, hi = float(q[finite].min()), float(q[finite].max())
+    step = max((hi - lo) / 254, 0.01)
+    codes = np.where(finite, np.clip(np.round((q - lo) / step), 0, 254), 255).astype(np.uint8)
+    return {
+        "lon": [float(fld.lon[0]), float(fld.lon[-1])],
+        "lat": [float(fld.lat[0]), float(fld.lat[-1])],
+        "nx": int(fld.lon.size),
+        "ny": int(fld.lat.size),
+        "base": lo,
+        "step": step,
+        "min_hpa": round(lo, 2),
+        "max_hpa": round(hi, 2),
+        # Where the page's colour scale stops, so a deep low over the sea
+        # doesn't flatten the colours over the areas.
+        "p02_hpa": round(float(np.percentile(q[finite], 2)), 2),
+        "p98_hpa": round(float(np.percentile(q[finite], 98)), 2),
+        "hours": [base64.b64encode(c.tobytes()).decode() for c in codes],
+    }
+
+
 def _provenance(fld: Field) -> str | None:
     prov = getattr(fld, "provenance", None)
     if not prov:
@@ -402,6 +437,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         "isobars": _isobars(fld, window, end, bbox),
         "isobars_hourly": _hourly_isobars(fld, window, 3, bbox),
         "error_grid": error_grid(fld, geo, window, 3),
+        "qnh_grid": qnh_grid(fld, window, 3),
         "bbox": bbox,
         "verification": report.to_dict() if report else None,
         "observations": obs_points,

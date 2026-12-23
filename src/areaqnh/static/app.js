@@ -73,6 +73,8 @@
   map.createPane('base'); map.getPane('base').style.zIndex = 250;
   map.createPane('baselines'); map.getPane('baselines').style.zIndex = 420; map.getPane('baselines').style.pointerEvents = 'none';
   map.createPane('error'); map.getPane('error').style.zIndex = 380; map.getPane('error').style.pointerEvents = 'none';
+  // The coloured forecast QNH sits under the error layer, the zones and the labels.
+  map.createPane('qnh'); map.getPane('qnh').style.zIndex = 370; map.getPane('qnh').style.pointerEvents = 'none';
   // Labels sit above the station markers but let the mouse through to the bands.
   map.createPane('leaders'); map.getPane('leaders').style.zIndex = 630; map.getPane('leaders').style.pointerEvents = 'none';
   map.createPane('labels'); map.getPane('labels').style.zIndex = 640; map.getPane('labels').style.pointerEvents = 'none';
@@ -80,10 +82,10 @@
   map.attributionControl.addAttribution('Coastline and borders: <a href="https://www.naturalearthdata.com">Natural Earth</a>');
   const layers = {
     bands: L.layerGroup(), labels: L.layerGroup(), isobars: L.layerGroup(),
-    zones: L.layerGroup(), obs: L.layerGroup(), points: L.layerGroup(), error: L.layerGroup(),
+    zones: L.layerGroup(), obs: L.layerGroup(), points: L.layerGroup(), error: L.layerGroup(), qnh: L.layerGroup(),
     land: L.layerGroup(), borders: L.layerGroup(), states: L.layerGroup(), tiles: null,
   };
-  const shown = { error: false, bands: true, isobars: true, zones: true, obs: true, points: false, land: true, borders: true, states: true, tiles: true };
+  const shown = { error: false, qnh: false, bands: true, isobars: true, zones: true, obs: true, points: false, land: true, borders: true, states: true, tiles: true };
   const applyLayers = () => {
     for (const [k, l] of Object.entries(layers)) {
       if (!l) continue;
@@ -144,7 +146,7 @@
     layers.tiles = layer;
     applyLayers();
   }
-  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'tiles') { if (cb.checked) setTiles(); else tilesOk(); } if (cb.dataset.layer === 'error' && data) redraw(); else if (data) layoutLabels(); }));
+  $$('#layers input, #baselayers input').forEach((cb) => cb.addEventListener('change', () => { shown[cb.dataset.layer] = cb.checked; applyLayers(); if (cb.dataset.layer === 'tiles') { if (cb.checked) setTiles(); else tilesOk(); } if ((cb.dataset.layer === 'error' || cb.dataset.layer === 'qnh') && data) redraw(); else if (data) layoutLabels(); }));
   setTiles();
 
   // Bundled base map (Natural Earth), drawn locally so it shows without tiles.
@@ -329,7 +331,7 @@
     return `<b>Area ${esc(zid)}</b>` + rows.map((p) => `<div class="mono">${esc(p.period)}: ${p.values.join(', ') || '—'} hPa · worst ${p.max_error_hpa.toFixed(1)}</div>`).join('');
   }
 
-  const DATA_LAYERS = ['bands', 'labels', 'isobars', 'zones', 'obs', 'points', 'error'];
+  const DATA_LAYERS = ['bands', 'labels', 'isobars', 'zones', 'obs', 'points', 'error', 'qnh'];
 // ---- labels -----------------------------------------------------------------
   // Every band piece gets its issued value inside it; the main piece of each
   // band gets a leader line when the value cannot fit inside. Area numbers and
@@ -551,12 +553,114 @@
   const errTip = L.tooltip({ direction: 'top', offset: [0, -8], className: 'err-tip' });
   map.on('mousemove', (e) => {
     const v = shown.error && data ? errAt(e.latlng) : null;
-    if (v == null) { if (map.hasLayer(errTip)) map.removeLayer(errTip); return; }
-    errTip.setLatLng(e.latlng).setContent(v === 'high' ? 'Ground above 1,000 ft: not scored'
+    const q = shown.qnh && data ? qnhAt(e.latlng) : null;
+    if (v == null && q == null) { if (map.hasLayer(errTip)) map.removeLayer(errTip); return; }
+    const lines = [];
+    if (q != null) lines.push(`Forecast QNH <b>${q.toFixed(1)} hPa</b>`);
+    if (v != null) lines.push(v === 'high' ? 'Ground above 1,000 ft: not scored'
       : `Issued − forecast <b>${v > 0 ? '+' : ''}${v.toFixed(1)} hPa</b>`);
+    errTip.setLatLng(e.latlng).setContent(lines.join('<br>'));
     if (!map.hasLayer(errTip)) errTip.addTo(map);
   });
   map.on('mouseout', () => { if (map.hasLayer(errTip)) map.removeLayer(errTip); });
+
+  // ---- forecast QNH: the model field, coloured --------------------------------
+  // Yellow to green: low pressure yellow, high pressure green in both themes.
+  // Pale yellow to deep green on a light map and ochre yellow to bright green
+  // on a dark one, so higher pressure always stands out more. It keeps clear
+  // of the error layer's blue and red. Colours step every whole
+  // hPa (every 2 hPa on a day with a wide spread), so the 2 hPa isobars sit on
+  // step edges. One scale per window: a colour means the same pressure at
+  // every hour of it. The scale runs from the 2nd to the 98th percentile, so a
+  // deep low over the sea doesn't flatten the colours over the areas; values
+  // past either end take the end colour.
+  const QNH_RAMP = {
+    light: ['#fdf9ba', '#dbe977', '#93cb60', '#519d55', '#296a3b'],
+    dark: ['#6a5a00', '#7e7800', '#859b26', '#87be53', '#8fe47d'],
+  };
+  const qnhRamp = () => QNH_RAMP[current()].map(hex);
+  const qnhRgb = (t, ramp) => {
+    const x = Math.min(Math.max(t, 0), 1) * (ramp.length - 1), i = Math.min(Math.floor(x), ramp.length - 2), f = x - i;
+    return ramp[i].map((a, k) => Math.round(a + (ramp[i + 1][k] - a) * f));
+  };
+  // Ends and step (hPa) of the colour scale.
+  const qnhRange = (g) => {
+    const a = g.p02_hpa ?? g.min_hpa, b = g.p98_hpa ?? g.max_hpa, step = b - a > 24 ? 2 : 1;
+    const lo = Math.floor(a / step) * step;
+    return [lo, Math.max(Math.ceil(b / step) * step, lo + step), step];
+  };
+  // Opacity of the whole layer, kept between visits.
+  let qnhOpacity = 0.85;
+  try { const o = Number(localStorage.getItem('qnhOpacity')); if (o >= 0.2 && o <= 1) qnhOpacity = o; } catch (e) {}
+  const setQnhOpacity = (o) => {
+    qnhOpacity = o; map.getPane('qnh').style.opacity = String(o);
+    $('#qnh-opacity').value = String(Math.round(o * 100)); $('#qnh-opacity-out').textContent = `${Math.round(o * 100)}%`;
+  };
+  setQnhOpacity(qnhOpacity);
+  $('#qnh-opacity').addEventListener('input', (e) => {
+    setQnhOpacity(Number(e.target.value) / 100);
+    try { localStorage.setItem('qnhOpacity', String(qnhOpacity)); } catch (err) {}
+  });
+  const qnhOpts = () => { $('#qnh-opts').hidden = !shown.qnh; };
+  $('input[data-layer=qnh]').addEventListener('change', qnhOpts);
+  const qnhDecoded = {};
+  function qnhValues(h) {
+    const g = data.qnh_grid; if (!g || !g.hours[h]) return null;
+    const key = data.window + h;
+    if (!qnhDecoded[key]) {
+      const bin = atob(g.hours[h]), a = new Float32Array(bin.length);
+      for (let i = 0; i < bin.length; i++) { const c = bin.charCodeAt(i); a[i] = c === 255 ? NaN : g.base + c * g.step; }
+      qnhDecoded[key] = a;
+    }
+    return qnhDecoded[key];
+  }
+  function qnhAt(latlng) {
+    const g = data && data.qnh_grid, a = g && qnhValues(hour);
+    if (!a) return null;
+    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1), dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
+    const i = Math.round((latlng.lng - g.lon[0]) / dx), j = Math.round((latlng.lat - g.lat[0]) / dy);
+    if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) return null;
+    const v = a[j * g.nx + i];
+    return Number.isNaN(v) ? null : v;
+  }
+  function drawQnh() {
+    const g = data.qnh_grid, a = qnhValues(hour);
+    if (!a) return;
+    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1), dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
+    const south = Math.min(g.lat[0], g.lat[1]) - Math.abs(dy) / 2, north = Math.max(g.lat[0], g.lat[1]) + Math.abs(dy) / 2;
+    const west = Math.min(g.lon[0], g.lon[1]) - Math.abs(dx) / 2, east = Math.max(g.lon[0], g.lon[1]) + Math.abs(dx) / 2;
+    // Smooth the field between grid points (bilinear), then step it to whole
+    // hPa. Rows are laid out in Mercator so the picture lines up with the map.
+    const S = Math.max(1, Math.min(8, Math.floor(2400 / g.nx)));
+    const W = g.nx * S, H = g.ny * S, yN = merc(north), yS = merc(south), ramp = qnhRamp();
+    const [lo, hi, step] = qnhRange(g), n = (hi - lo) / step, lut = [];
+    for (let k = 0; k < n; k++) lut.push(qnhRgb((k + 0.5) / n, ramp));
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
+    const at = (i, j) => a[j * g.nx + i];
+    // First the step of every pixel (-1 where there is no value), then the
+    // colours, with a thin darker edge where the step changes, so each 1 hPa
+    // step reads as its own band.
+    const idx = new Int16Array(W * H).fill(-1);
+    for (let r = 0; r < H; r++) {
+      const lat = imerc(yN + ((r + 0.5) / H) * (yS - yN));
+      const fj = Math.min(Math.max((lat - g.lat[0]) / dy, 0), g.ny - 1), j0 = Math.min(Math.floor(fj), g.ny - 2), tj = fj - j0;
+      for (let x = 0; x < W; x++) {
+        const fi = Math.min(Math.max((x + 0.5) / S - 0.5, 0), g.nx - 1), i0 = Math.min(Math.floor(fi), g.nx - 2), ti = fi - i0;
+        const v = (at(i0, j0) * (1 - ti) + at(i0 + 1, j0) * ti) * (1 - tj) + (at(i0, j0 + 1) * (1 - ti) + at(i0 + 1, j0 + 1) * ti) * tj;
+        if (!Number.isNaN(v)) idx[r * W + x] = Math.min(Math.max(Math.floor((v - lo) / step), 0), n - 1);
+      }
+    }
+    const edge = current() === 'dark' ? 0.72 : 0.84;
+    for (let p = 0; p < W * H; p++) {
+      const k = idx[p]; if (k < 0) continue;
+      const x = p % W, right = x < W - 1 ? idx[p + 1] : k, down = p + W < W * H ? idx[p + W] : k;
+      const c = lut[k], f = (right >= 0 && right !== k) || (down >= 0 && down !== k) ? edge : 1, o = p * 4;
+      img.data[o] = c[0] * f; img.data[o + 1] = c[1] * f; img.data[o + 2] = c[2] * f; img.data[o + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    L.imageOverlay(cv.toDataURL(), [[south, west], [north, east]], { pane: 'qnh', className: 'qnh-img', interactive: false }).addTo(layers.qnh);
+  }
 
   function redraw() {
     if (!data) return;
@@ -568,6 +672,7 @@
     const bg = css('--bg'), text = css('--text'), muted = css('--muted'), cell = css('--cell');
 
     if (data.error_grid) drawError();
+    if (shown.qnh && data.qnh_grid) drawQnh();
 
     // isobars for this hour (falls back to the window mean)
     const iso = (data.isobars_hourly && data.isobars_hourly[hour]) || data.isobars;
@@ -582,7 +687,10 @@
 
     for (const f of featsNow()) {
       const p = f.properties, t = hi > lo ? (p.value - lo) / (hi - lo) : 0.5;
-      const layer = L.geoJSON(f, { style: { color: bg, weight: 1.5, fillColor: `rgb(${cell})`, fillOpacity: 0.08 + 0.52 * t } });
+      // With the forecast QNH coloured underneath, the issued values keep their
+      // outlines and labels but only a light tint, so the colours show through.
+      const fade = shown.qnh && data.qnh_grid ? 0.25 : 1;
+      const layer = L.geoJSON(f, { style: { color: bg, weight: 1.5, fillColor: `rgb(${cell})`, fillOpacity: (0.08 + 0.52 * t) * fade } });
       layer.bindTooltip(`<b>Area ${esc(p.area_id)} · ${esc(p.period)}</b><br>${p.value} hPa · worst error ${p.max_error_hpa} hPa<br>Every point accepts ${p.accepts[0]}–${p.accepts[1]}`, { sticky: true });
       const key = `${p.area_id}/${p.band}`;
       layer.on('mouseover', (e) => { e.target.setStyle({ weight: 2.5, color: text }); highlight(p.area_id, key); });
@@ -658,8 +766,21 @@
         <span><svg width="22" height="8"><path d="M1 4h20" stroke="${css('--muted')}" stroke-dasharray="3 4"/></svg>Isobar, 2 hPa</span>
         ${data.observations.length ? `<span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="${good}" stroke="${bg}" stroke-width="1.5"/></svg>Within ±5</span>
         <span><svg width="12" height="12"><path d="M2 2l8 8M10 2L2 10" stroke="${bad}" stroke-width="2.2" stroke-linecap="round"/></svg>Outside</span>` : ''}
-      </div><small class="hint" id="hidden-note"${hiddenValues ? '' : ' hidden'}>Zoom in to see ${hiddenValues} more value${hiddenValues === 1 ? '' : 's'}.</small>${shown.error && data.error_grid ? errLegend() : ''}`;
+      </div><small class="hint" id="hidden-note"${hiddenValues ? '' : ' hidden'}>Zoom in to see ${hiddenValues} more value${hiddenValues === 1 ? '' : 's'}.</small>${shown.qnh && data.qnh_grid ? qnhLegend() : ''}${shown.error && data.error_grid ? errLegend() : ''}`;
     fitPanel();
+  }
+
+  function qnhLegend() {
+    const g = data.qnh_grid, [lo, hi, step] = qnhRange(g), ramp = qnhRamp(), n = (hi - lo) / step;
+    // Hard stops, one per step, so the key shows the same steps as the map.
+    const stops = [];
+    for (let k = 0; k < n; k++) {
+      const c = `rgb(${qnhRgb((k + 0.5) / n, ramp).join(',')})`;
+      stops.push(`${c} ${((k / n) * 100).toFixed(2)}%`, `${c} ${(((k + 1) / n) * 100).toFixed(2)}%`);
+    }
+    return `<div class="err-legend qnh-legend"><small class="k">Forecast QNH, this hour</small>
+      <div class="ramp"><span>${g.min_hpa < lo ? '≤' : ''}${lo}</span><i style="background:linear-gradient(90deg,${stops.join(',')})"></i><span>${g.max_hpa > hi ? '≥' : ''}${hi} hPa</span></div>
+      <small class="hint">Steps of ${step} hPa, one scale for the whole window. Range ${g.min_hpa.toFixed(1)} to ${g.max_hpa.toFixed(1)} hPa.</small></div>`;
   }
 
   function errLegend() {
