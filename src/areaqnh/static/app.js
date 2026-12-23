@@ -968,7 +968,7 @@
       h += svPeriodTabs(a);
       if (pc.bands.length < 2) return h + '<p>One band, so no split line is needed.</p>';
       if (pc.high_ground_split) return h + '<p>The split is round the high ground: it has no points below 1,000 ft, so its value follows the neighbouring areas.</p>';
-      if (pc.strips) return h + `<p>No straight split line held every rule, so the area is drawn as strips: ${pc.bands.length} bands between parallel straight lines or circles round the low, as many as the ±${tol} rule needs.</p>`;
+      if (pc.strips) return h + `<p>No straight split line held every rule, so the area is drawn as strips: ${pc.bands.length} bands between parallel straight lines or circles round the low (green on the map), as many as the ±${tol} rule needs. Each strip is held within ${a.max_diff} hPa of the bands it touches.</p>`;
       const s = pc.split;
       if (!s || s.won == null) return h + '<p>No record of how this split was drawn.</p>';
       const at = s.attempts[s.won], c = at.counts, n = (k) => c[k] || 0;
@@ -1047,7 +1047,11 @@
       // Winner on top.
       sv.lines.slice(1).reverse().forEach((ls) => ls.forEach((l) => l.addTo(g)));
       sv.lines[0].forEach((l) => l.addTo(g));
-    } else sv.lines = [];
+    } else {
+      sv.lines = [];
+      // Strips or a high-ground split: the lines as issued.
+      if (st === 'lines') for (const ln of pc.issued_lines || []) L.polyline(ll(ln), { pane: 'solver', color: good, weight: 3, opacity: 0.95, interactive: false }).addTo(g);
+    }
     if (st === 'nbrs') {
       for (const n of a.neighbours.filter((x) => x.period === pc.period)) {
         for (const f of bandsOf(n.other_area, n.other_period).filter((f) => f.properties.value === n.other_value)) {

@@ -31,7 +31,7 @@ import shapely
 
 from .bands import MAX_NEIGHBOUR_DIFF_HPA, TOLERANCE_HPA
 from .solver import LOW_LEVEL_FT, REFINE, STRIP_SPLIT, Area, Field, Solution, _AreaGrid
-from .trace import Trace
+from .trace import Trace, coords
 
 MAX_DOTS = 320
 """Sample points sent per area for the map (thinned evenly)."""
@@ -168,6 +168,7 @@ def explain(
     conflict_areas = {c.split()[1] for c in sol.conflicts if c.startswith("area ")}
     for area in areas:
         grid = _AreaGrid(fld, area, low_level_ft, refine_factor)
+        clip = area.polygon.buffer(0.02)
         points, one = _points(grid, start, end, tol)
         info = record.areas.get(area.id, {})
         pieces = []
@@ -189,6 +190,10 @@ def explain(
                 ],
                 "drawn_from": tr.get("drawn_from"),
                 "isobar_lines": tr.get("isobar_lines") or [],
+                "issued_lines": [
+                    c for ln in p.lines if ln is not None
+                    for c in coords(ln.intersection(clip), tolerance=0.005)
+                ],
                 "split": _snap_summary(tr.get("snaps") or []),
                 "strips": STRIP_SPLIT in p.warnings,
                 "high_ground_split": bool(p.high_ground_split),

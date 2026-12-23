@@ -61,15 +61,13 @@ def coords(geom, digits: int = 3, tolerance: float = 0.0) -> list:
         return []
     if tolerance:
         geom = geom.simplify(tolerance, preserve_topology=False)
-    parts = getattr(geom, "geoms", [geom])
-    out = []
-    for g in parts:
-        if g.geom_type == "Polygon":
-            g = g.exterior
-        if not hasattr(g, "coords"):
-            continue
-        out.append([[round(float(x), digits), round(float(y), digits)] for x, y in g.coords])
-    return out
+    if hasattr(geom, "geoms"):
+        return [c for g in geom.geoms for c in coords(g, digits)]
+    if geom.geom_type == "Polygon":
+        geom = geom.exterior
+    if geom.geom_type not in ("LineString", "LinearRing"):
+        return []
+    return [[[round(float(x), digits), round(float(y), digits)] for x, y in geom.coords]]
 
 
 class SnapLog:
@@ -77,7 +75,7 @@ class SnapLog:
 
     def __init__(self, guide: str, guide_lines):
         self.guide = guide
-        self.guide_lines = [coords(g, tolerance=0.01)[0] for g in guide_lines if not g.is_empty]
+        self.guide_lines = [c for g in guide_lines for c in coords(g, tolerance=0.01)]
         self.tried: list[dict] = []
         self.counts: dict[str, int] = {}
         self.chosen: int | None = None
@@ -101,7 +99,7 @@ class SnapLog:
             "score": None if score is None else round(float(score), 4),
             "outcome": outcome,
             "offered": offered,
-            "lines": [coords(p.line, tolerance=0.005)[0] if not p.line.is_empty else [] for p in parts],
+            "lines": [(coords(p.line, tolerance=0.005) or [[]])[0] for p in parts],
         })
         return len(self.tried) - 1
 
