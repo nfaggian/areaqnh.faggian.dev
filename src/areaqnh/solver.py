@@ -272,6 +272,7 @@ class _AreaGrid:
             self.cells = inside
         self.factor = factor
         self._periods: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+        self._rows = None  # see _low_rows
 
     def hi_lo(self, start, end) -> tuple[np.ndarray, np.ndarray]:
         """Refined highest and lowest QNH over ``[start, end]``."""
@@ -310,13 +311,21 @@ class _AreaGrid:
         hi, lo = self.hi_lo(start, end)
         worst = 0.0
         minx, miny, maxx, maxy = polygon.bounds
-        xs = np.nonzero((self.x >= minx) & (self.x <= maxx))[0]
-        ys = np.nonzero((self.y >= miny) & (self.y <= maxy))[0]
-        if xs.size and ys.size:
-            sl = np.ix_(ys, xs)
-            inside = self.low[sl] & shapely.contains_xy(polygon, self.xx[sl], self.yy[sl])
-            if inside.any():
-                worst = float(np.maximum(hi[sl][inside] - value, value - lo[sl][inside]).max())
+        rows, where = self._low_rows()
+        held = rows.inside(polygon)
+        if held is not None:
+            # The same points: the low ones that the polygon contains.
+            if held.size:
+                at = where[held]
+                worst = float(np.maximum(hi.ravel()[at] - value, value - lo.ravel()[at]).max())
+        else:
+            xs = np.nonzero((self.x >= minx) & (self.x <= maxx))[0]
+            ys = np.nonzero((self.y >= miny) & (self.y <= maxy))[0]
+            if xs.size and ys.size:
+                sl = np.ix_(ys, xs)
+                inside = self.low[sl] & shapely.contains_xy(polygon, self.xx[sl], self.yy[sl])
+                if inside.any():
+                    worst = float(np.maximum(hi[sl][inside] - value, value - lo[sl][inside]).max())
         x, y = self._edge_points(polygon) if along is not None and not along.is_empty else (np.empty(0), np.empty(0))
         if x.size:
             near = shapely.dwithin(shapely.points(x, y), along, 1e-4)
@@ -329,6 +338,47 @@ class _AreaGrid:
                 e = np.maximum(self._at(hi, x, y) - value, value - self._at(lo, x, y))
                 worst = max(worst, float(e.max()))
         return worst
+
+    def _low_rows(self):
+        """The low sample points as rows (see :class:`~areaqnh.snapping._CellRows`) and where each is in the grid."""
+        if self._rows is None:
+            from .snapping import _CellRows
+
+            where = np.flatnonzero(self.low)
+            x, y = self.xx.ravel()[where], self.yy.ravel()[where]
+            order = np.lexsort((x, y))  # row by row from the south, each from the west
+            self._rows = (_CellRows(x[order], y[order]), where[order])
+        return self._rows
+
+    def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
+        """What ``worst(polygon, value, start, end, along) > limit`` comes to, apart from ``along``.
+
+        ``(True, None)`` when a sample point inside is out by more than
+        ``limit``; otherwise ``(False, points)`` with the low-level points
+        just inside the edges that are out by more than ``limit`` (``None``
+        for none): the answer is then whether one of them is within 1e-4 of
+        the lines. Each point is tested as :meth:`worst` tests it. ``None``
+        when a value is not a number (use :meth:`worst`).
+        """
+        if polygon.is_empty:
+            return False, None
+        worst = self.worst(polygon, value, start, end)
+        if worst != worst:
+            return None
+        if worst > limit:
+            return True, None
+        x, y = self._edge_points(polygon)
+        if x.size and not self.no_low_ground:
+            low = self._at(self.elev, x, y) < self.low_level_ft
+            x, y = x[low], y[low]
+        if not x.size:
+            return False, None
+        hi, lo = self.hi_lo(start, end)
+        e = np.maximum(self._at(hi, x, y) - value, value - self._at(lo, x, y))
+        if np.isnan(e).any():
+            return None
+        out = e > limit
+        return False, (shapely.points(x[out], y[out]) if out.any() else None)
 
     def _edge_points(self, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
         """Points just inside ``polygon``'s edges, ``EDGE_SAMPLES`` per grid step."""
@@ -860,26 +910,38 @@ def _distance_to(mask: np.ndarray, sx: float, sy: float) -> np.ndarray:
 
     An 8-neighbour chamfer distance, relaxed until it settles.
     """
-    inf = np.inf
-    d = np.where(mask, 0.0, inf)
+    d = np.where(mask, 0.0, np.inf)
     if not mask.any():
         return d
+    # Only cells whose value fell in the last round can lower a neighbour,
+    # so each round looks at those alone. It ends where a sweep over every
+    # cell would: when no step from any cell lowers its neighbour. There is
+    # one such answer (each value is the smallest sum, added up step by
+    # step from a ``True`` cell, over the paths to it), so the result is
+    # the same to the last bit. A border of ``-inf`` is never lowered.
+    h, w = mask.shape
+    pad = np.full((h + 2, w + 2), -np.inf)
+    pad[1:-1, 1:-1] = d
+    flat = pad.ravel()
     diag = float(np.hypot(sx, sy))
-    steps = ((0, 1, sx), (0, -1, sx), (1, 0, sy), (-1, 0, sy),
-             (1, 1, diag), (1, -1, diag), (-1, 1, diag), (-1, -1, diag))
-    while True:
-        new = d.copy()
-        for dy, dx, w in steps:
-            shifted = np.full_like(d, inf)
-            ys = slice(max(dy, 0), d.shape[0] + min(dy, 0))
-            yt = slice(max(-dy, 0), d.shape[0] + min(-dy, 0))
-            xs = slice(max(dx, 0), d.shape[1] + min(dx, 0))
-            xt = slice(max(-dx, 0), d.shape[1] + min(-dx, 0))
-            shifted[ys, xs] = d[yt, xt] + w
-            np.minimum(new, shifted, out=new)
-        if np.array_equal(new, d):
-            return d
-        d = new
+    row = w + 2
+    offs = np.array([1, -1, row, -row, row + 1, row - 1, -row + 1, -row - 1])[:, None]
+    weights = np.array([sx, sx, sy, sy, diag, diag, diag, diag])[:, None]
+    last = np.zeros(flat.size, dtype=np.int64)
+    # A ``True`` cell with no neighbour above zero lowers nothing.
+    front = np.flatnonzero(flat == 0.0)
+    front = front[(flat[front + offs] > 0.0).any(axis=0)]
+    while front.size:
+        to = (front + offs).ravel()
+        new = (flat[front] + weights).ravel()
+        better = new < flat[to]
+        to = to[better]
+        np.minimum.at(flat, to, new[better])
+        # Each cell that fell, once: where it stands last in ``to``.
+        n = np.arange(to.size)
+        last[to] = n
+        front = to[last[to] == n]
+    return pad[1:-1, 1:-1].copy()
 
 
 def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
@@ -964,6 +1026,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
     cells_x, cells_y, cells_hi, cells_lo = grid.xx[cells], grid.yy[cells], hi[cells], lo[cells]
     band_errors: dict = {}  # (cells of a band, value) -> ErrorStats
     band_parts: dict = {}  # band polygon -> its extra parts
+    edge_cache: dict = {}  # (band polygon, value) -> the polygon and grid.beyond() for it
 
     def part_memo(p):
         """``(WKB of the line, its cutter inside the area)`` of one drawn line."""
@@ -972,8 +1035,12 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
             got = p.memo["written"] = (p.line.wkb, shapely.intersection(p.cutter, area_edge))
         return got
 
-    def evaluate(parts, use_values=values):
-        """``(score, result)`` for one drawing, or ``None`` when it breaks a rule."""
+    def evaluate(parts, use_values=values, beat=None):
+        """``(score, result)`` for one drawing, or ``None`` when it breaks a rule.
+
+        With ``beat`` (the best score so far), also ``None`` for a drawing
+        that does not score lower than it by more than 1e-9.
+        """
         use_polys = polys if len(use_values) == len(polys) else (
             polys + empty_polys[: len(use_values) - len(polys)]
         )
@@ -983,12 +1050,6 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
         )
         if out is None:
             return None
-        along = shapely.unary_union([p.cutter for p in out.parts]) if out.parts else None
-        if not grid.no_low_ground and along is not None and any(
-            grid.worst(poly, v, piece.start, piece.end, along) > tol + 1e-9
-            for poly, v in zip(out.polygons, out.values)
-        ):
-            return None  # out between the sample points, along a split line
         texts = {part_memo(p)[0]: p.text for p in out.parts}
         cutters = {part_memo(p)[0]: part_memo(p)[1] for p in out.parts}
         issued = [IssuedBand(sb.value, sb, poly) for sb, poly in zip(out.bands, out.polygons)]
@@ -1025,6 +1086,28 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                 if stats:
                     errors = errors + stats
         score = Score([cx], errors).total(w)
+        if beat is not None and not score < beat - 1e-9:
+            return None  # the caller would not take it: no need for the last check
+        if not grid.no_low_ground and out.parts:
+            # Out between the sample points, along a split line? What does
+            # not depend on the lines is kept for each band polygon and value.
+            along = None
+            for poly, v in zip(out.polygons, out.values):
+                key = (id(poly), v)
+                if key not in edge_cache:
+                    edge_cache[key] = (poly, grid.beyond(poly, v, piece.start, piece.end, tol + 1e-9))
+                got = edge_cache[key][1]
+                if got is not None and got[1] is None:
+                    if got[0]:
+                        return None
+                    continue
+                if along is None:
+                    along = shapely.unary_union([p.cutter for p in out.parts])
+                if got is None:
+                    if grid.worst(poly, v, piece.start, piece.end, along) > tol + 1e-9:
+                        return None
+                elif not along.is_empty and shapely.dwithin(got[1], along, 1e-4).any():
+                    return None
         return score, (issued, list(out.lines), labels, texts, cutters)
 
     for shapes, modes in tiers:
@@ -1046,8 +1129,8 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                             [shapely.intersection(p.noding, zone) for p in open_parts]
                         ) if open_parts else None
                         got_fit = fit_circles(
-                            contour_parts, polys, values, grid.xx[cells], grid.yy[cells],
-                            hi[cells], lo[cells], tol, max_diff, area, points, radius,
+                            contour_parts, polys, values, cells_x, cells_y,
+                            cells_hi, cells_lo, tol, max_diff, area, points, radius,
                             step_nm=angle, avoid=avoid, cache=parts_cache,
                         )
                         if got_fit is None:
@@ -1068,7 +1151,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                     if key in seen:
                         continue
                     seen.add(key)
-                    got = evaluate(parts, use_values)
+                    got = evaluate(parts, use_values, best_score)
                     if got is not None and (best_score is None or got[0] < best_score - 1e-9):
                         best_score, best = got
                         best_args = args
@@ -1104,7 +1187,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                     if key in seen:
                         continue
                     seen.add(key)
-                    got = evaluate(parts)
+                    got = evaluate(parts, beat=best_score)
                     if got is not None and got[0] < best_score - 1e-9:
                         best_score, best = got
                         overrides = trial_over
