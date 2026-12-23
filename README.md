@@ -47,7 +47,11 @@ Rules come from the BoM note
    follow the isobars and is never a polygon; the map and the message
    show the same lines. If no straight split holds, the area is banded
    more strictly and drawn again; if it still only fits a curved split,
-   it gets no forecast (`NIL`) and is flagged for a forecaster.
+   it is drawn as strips instead: between parallel straight lines, or
+   between circles round the low (with lines beyond them where the
+   circles stop fitting), as many strips as the ±5 hPa rule needs. So
+   every area gets a forecast; `NIL` is left only for an area where even
+   that fails, which is then flagged for a forecaster.
 
 ## Quick start
 

@@ -581,14 +581,20 @@ def test_components_match_label_propagation():
         assert np.array_equal(_components(lab), _components_reference(lab)), trial
 
 
-def test_a_split_that_only_follows_the_isobars_is_flagged_not_issued():
-    from areaqnh.solver import NO_STRAIGHT_SPLIT
+def test_a_split_that_only_follows_the_isobars_is_drawn_as_strips_instead():
+    from areaqnh.solver import CURVED_SPLIT, NO_STRAIGHT_SPLIT, STRIP_SPLIT
 
-    sol = solve(synthetic.field("deepening-low"), synthetic.areas(), np.datetime64("2026-12-22T01:00"))
-    flagged = [p for p in sol.pieces if NO_STRAIGHT_SPLIT in p.warnings]
-    assert flagged, "expected the fast-deepening low to need a forecaster somewhere"
-    for p in flagged:
-        assert not p.bands and not p.lines
-        assert any(c.startswith(f"area {p.area_id} {p.period}:") for c in sol.conflicts)
-    assert all(p.bands for p in sol.pieces if p not in flagged)
-    assert "NIL" in sol.messages()
+    fld = synthetic.field("deepening-low")
+    sol = solve(fld, synthetic.areas(), np.datetime64("2026-12-22T01:00"))
+    # No area is left without a forecast, and none is flagged.
+    assert sol.ok, sol.conflicts
+    assert all(p.bands for p in sol.pieces)
+    assert not any(NO_STRAIGHT_SPLIT in p.warnings or CURVED_SPLIT in p.warnings for p in sol.pieces)
+    assert "NIL" not in sol.messages()
+    strips = [p for p in sol.pieces if STRIP_SPLIT in p.warnings]
+    assert strips, "expected the fast-deepening low to need strips somewhere"
+    for p in strips:
+        for text in p.part_texts.values():
+            # A circle round one point, or a straight line through two.
+            assert re.fullmatch(r"\d+NM OF \S+", text) or len(text.split("/")) == 2, text
+    _assert_compliant(fld, synthetic.areas(), sol)

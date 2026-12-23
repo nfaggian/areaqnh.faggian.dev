@@ -115,14 +115,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("68", "66", "83", "85"),
             rings_allowed=True,
             watch=("68",),
-            known={
-                ("0.25", "2025-02-14T04:00", "coverage"): (
-                    "area 68: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-                ("0.25", "2025-02-14T07:00", "coverage"): (
-                    "area 68: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-            },
         ),
         Case(
             name="tc-alfred",
@@ -133,14 +125,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("40", "24", "20"),
             rings_allowed=True,
             watch=("40", "24"),
-            known={
-                ("0.25", "2025-03-07T04:00", "coverage"): (
-                    "area 40: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-                ("0.25", "2025-03-07T07:00", "coverage"): (
-                    "area 40: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-            },
         ),
         Case(
             name="ecl-july-2025",
@@ -151,11 +135,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("20", "21", "24"),
             rings_allowed=True,
             watch=("20", "21", "24"),
-            known={
-                ("0.25", "2025-07-01T13:00", "coverage"): (
-                    "area 21: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-            },
         ),
         Case(
             name="troughs-dec-2025",
@@ -181,11 +160,6 @@ CASES: dict[str, Case] = {
             windows=("2026-12-22T07:00", "2026-12-22T10:00"),
             grids=("0.25", "0.1"),
             watch=("66",),
-            known={
-                ("0.25", "2026-12-22T10:00", "coverage"): (
-                    "area 30 (and 52 when solved on its own): no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-            },
             slow=("0.1",),
         ),
         Case(
@@ -255,14 +229,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("24", "20"),
             rings_allowed=True,
             watch=("24",),
-            known={
-                ("0.25", "1", "coverage"): (
-                    "area 24: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-                ("0.25", "4", "coverage"): (
-                    "areas 20 and 24: no split of straight lines (at most three points) or circles fits; flagged for a forecaster, no forecast issued"
-                ),
-            },
         ),
         Case(
             name="synthetic-front",
