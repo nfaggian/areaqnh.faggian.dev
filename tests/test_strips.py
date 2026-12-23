@@ -137,8 +137,9 @@ def test_parallel_lines_split_an_area_whose_isobars_are_straight():
     values = [b.value for b in piece.bands]
     assert all(0 < b - a <= 5 for a, b in zip(values, values[1:]))
     assert _worst(fld, piece) <= 5 + 1e-9
+    lines = shapely.unary_union(list(piece.part_cutters.values()))
     for b in piece.bands:
-        assert grid.worst(b.polygon, b.value, T0, T1, shapely.unary_union(list(piece.part_cutters.values()))) <= 5 + 1e-9
+        assert grid.worst(b.polygon, b.value, T0, T1, lines) <= 5 + 1e-9
     # Lines of two points, written to the minute and drawn as written.
     for line in piece.lines:
         assert len(line.coords) == 2
@@ -196,7 +197,8 @@ def test_strips_stay_within_the_limit_of_the_neighbouring_areas_bands():
     assert _strips(fld, area, [(shapely.box(143.0, -31.0, 144.0, -30.0), 1035)])[1] is None
     # The neighbours moved the strips: on its own the area is drawn otherwise.
     assert alone is not None
-    touching = lambda p, poly: sorted(b.value for b in p.bands if b.polygon.buffer(1e-6).intersects(poly))
+    def touching(p, poly):
+        return sorted(b.value for b in p.bands if b.polygon.buffer(1e-6).intersects(poly))
     assert all(touching(piece, poly) for poly, _ in fixed)
 
 

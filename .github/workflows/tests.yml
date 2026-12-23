@@ -17,6 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
+      - run: ruff check .
       # Everything but the 0.1 degree hard cases, which run below.
       - run: pytest -q -rx -m "not slow"
       - run: areaqnh demo --out /tmp/demo

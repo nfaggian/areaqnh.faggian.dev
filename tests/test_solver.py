@@ -7,7 +7,7 @@ import shapely
 from areaqnh import synthetic
 from areaqnh.geometry import cell_mask
 from areaqnh.message import format_piece
-from areaqnh.solver import Area, Field, Piece, IssuedBand, solve, time_partitions
+from areaqnh.solver import Area, Field, IssuedBand, Piece, solve, time_partitions
 from areaqnh.verify import verify
 
 WINDOW = synthetic.DAY + np.timedelta64(1, "h")

@@ -116,25 +116,6 @@ def boundary_lines(
     return sorted(pieces, key=lambda p: -p.length)
 
 
-def boundary_line(
-    lon: np.ndarray,
-    lat: np.ndarray,
-    mid: np.ndarray,
-    threshold: float,
-    area: BaseGeometry,
-) -> tuple[LineString | None, int]:
-    """Longest piece of the ``threshold`` contour inside ``area``.
-
-    Returns the line and the number of separate pieces found. Prefer
-    :func:`boundary_lines`: a message built from the longest piece alone
-    leaves the other pieces of the band on the wrong side.
-    """
-    pieces = boundary_lines(lon, lat, mid, threshold, area)
-    if not pieces:
-        return None, 0
-    return pieces[0], len(pieces)
-
-
 def refine_axis(a: np.ndarray, factor: int) -> np.ndarray:
     """Grid axis with ``factor`` steps for every original step."""
     n = a.size

@@ -4,7 +4,7 @@ BIN    := $(VENV)/bin
 HOST   ?= 127.0.0.1
 PORT   ?= 8000
 
-.PHONY: help install test serve demo clean
+.PHONY: help install test lint serve demo clean
 
 help:  ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -23,6 +23,9 @@ install: $(BIN)/areaqnh  ## Create .venv and install with dev extras
 
 test: install  ## Run the test suite
 	$(BIN)/pytest -q
+
+lint: install  ## Check the code with ruff
+	$(BIN)/ruff check .
 
 serve: install  ## Run the web page (HOST=127.0.0.1 PORT=8000)
 	$(BIN)/areaqnh serve --host $(HOST) --port $(PORT)

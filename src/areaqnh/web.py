@@ -23,15 +23,14 @@ import shapely
 from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
-from . import examples, sources, synthetic, zones
-from . import trace
+from . import examples, sources, synthetic, trace, zones
 from .explain import explain
 from .labels import add_label_points
 from .scoring import SplitWeights
 from .solver import Area, Field, solve
 from .verify import Observation, verify
 
-MAX_BODY_BYTES = 64 * 1024 * 1024
+MAX_BODY_BYTES = 1024 * 1024  # requests name a source and settings; no uploads
 STATIC = resources.files("areaqnh") / "static"
 
 

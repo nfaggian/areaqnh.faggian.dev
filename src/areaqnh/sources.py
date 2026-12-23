@@ -44,8 +44,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import re
 import math
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -141,11 +141,6 @@ def ecmwf_reduction_exponent(z_m, t_star_k):
     return G0 * z / (RD * ts) * (1 - x / 2 + x**2 / 3)
 
 
-def ecmwf_msl_from_surface(sp_hpa, z_m, t_star_k):
-    """MSLP the IFS reduction gives for surface pressure, height and ``T*``."""
-    return np.asarray(sp_hpa, dtype=float) * np.exp(ecmwf_reduction_exponent(z_m, t_star_k))
-
-
 def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
     """Model terrain height (m) from surface pressure, MSLP and 2 m temperature.
 
@@ -175,13 +170,6 @@ def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
         hi = np.where(above, mid, hi)
         lo = np.where(above, lo, mid)
     return 0.5 * (lo + hi)
-
-
-LOW_GROUND_NOTE = (
-    "Low ground: AWS Terrain Tiles (Mapzen). Australia terrain data (c) Commonwealth "
-    "of Australia (Geoscience Australia) 2017; ETOPO1 (NOAA); GMTED2010 and SRTM "
-    "(U.S. Geological Survey)."
-)
 
 
 def _low_ground():

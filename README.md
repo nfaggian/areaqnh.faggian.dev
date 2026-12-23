@@ -26,7 +26,8 @@ Rules come from the BoM note
 2. **Per area:** points are ordered by mid-period QNH and cut into isobar
    bands. A dynamic programme finds the fewest bands, then the least mean
    absolute error, with neighbouring bands at most 5 hPa apart. It is
-   exact for this banding (tests check it against brute force).
+   exact for this banding (a test checks the same search against brute
+   force on small cases).
 3. **Choosing among valid splits:** time splits on whole hours (01/02 +
    02/04, ...), each band's value and the shape of each split line are
    picked by a score: fewer periods, bands, line corners and coordinates,
@@ -37,9 +38,12 @@ Rules come from the BoM note
    constraints `|a - b| <= 5`; interval propagation finds a joint
    assignment. When none exists, the area at the clash is re-banded 1 hPa
    more strictly (narrower bands accept more values) and it tries again,
-   up to 4 hPa stricter; once it works, each area is stepped back to the
-   least strict level that still works. Only if nothing works is the
-   conflict reported instead of issuing a bad forecast.
+   up to 4 hPa stricter (less with a margin); once it works, each area is
+   stepped back to the least strict level that still works. Before
+   banding more strictly it tries splitting off an area's high ground,
+   where the ±5 hPa rule has no points (see `docs/spec.md`). If nothing
+   works, the values are still issued and the clash is reported as a
+   conflict for a forecaster (`areaqnh solve` exits with status 2).
 5. **Straight splits:** every split is a straight line of at most three
    points (`N OF A/B/C`) between named points (aerodromes, navaids) or
    coordinates, or a circle round a point where a line can't do it, such
@@ -51,13 +55,30 @@ Rules come from the BoM note
    between circles round the low (with lines beyond them where the
    circles stop fitting), as many strips as the ±5 hPa rule needs. So
    every area gets a forecast; `NIL` is left only for an area where even
-   that fails, which is then flagged for a forecaster.
+   that fails, which is then flagged for a forecaster. No hard case
+   needs it.
+
+The full rules and steps are in [docs/spec.md](docs/spec.md).
+
+## Solving options
+
+Neither changes the rules the answer meets.
+
+- **Coarse first:** `solve(..., coarse=2)` or `AREAQNH_COARSE=2` solves
+  on half as many sample points, checks every band on the full grid, and
+  solves again on the full grid if any band is out there. About 1.7 times
+  faster on the hard cases, but it can pick a different (still valid)
+  forecast, so it is off by default.
+- **Workers:** `solve(..., workers=4)` or `AREAQNH_WORKERS=4` bands and
+  draws the areas in forked processes; the answer is the same. Leave it
+  at 1 in a threaded server, such as `areaqnh serve`.
 
 ## Quick start
 
 ```bash
 pip install -e ".[dev]"
-pytest -q
+pytest -q -m "not slow"         # everything but the 0.1 degree hard cases
+ruff check .                    # lint
 areaqnh serve                   # web page at http://127.0.0.1:8000
 areaqnh demo                    # synthetic scenarios -> examples/output/
 areaqnh example                 # real past events: cyclones, east coast low, troughs
@@ -69,17 +90,20 @@ areaqnh example                 # real past events: cyclones, east coast low, tr
 http://127.0.0.1:8000, styled like faggian.dev/blog: a full-screen map of
 Australia with floating panels.
 
-- **Top bar:** data source: the real ECMWF forecast, past events, or your
-  own files. If no ECMWF source can be reached the page says so; it never
-  swaps in other data. **Past events** opens a picker of real past
-  forecasts (see [Past events](#past-events)); the title bar marks them
-  as an example, not the live forecast. Link straight to one with
-  `/?example=tc-zelia`. The made-up examples are for testing only: open
-  `/?example=front` (or `calm`, `deepening-low`).
+- **Top bar:** data source, the real ECMWF forecast or past events, a
+  status pill and a light/dark switch. If no ECMWF source can be reached
+  the page says so; it never swaps in other data. **Past events** opens a
+  picker of real past forecasts (see [Past events](#past-events)); the
+  title bar marks them as an example, not the live forecast. Link
+  straight to one with `/?example=tc-zelia`. The made-up examples are for
+  testing only: open `/?example=front` (or `calm`, `deepening-low`). The
+  page takes no uploads; solve your own files with `areaqnh solve`.
 - **Map:** the issued values shaded by QNH (lighter is lower), forecast
   isobars every 2 hPa for the hour shown, zone outlines, stations within
   or outside ±5 hPa, and optional aerodromes and navaids. Hover for
   details; click a zone for its values.
+- **Forecast QNH layer:** the forecast QNH for the hour shown, coloured
+  yellow (low) to green (high), with an opacity slider.
 - **Forecast error layer:** the issued Area QNH minus the forecast QNH at
   every grid point below 1,000 ft, for the hour on the timeline, blue
   (issued below the forecast) through grey to red (above), −5 to +5 hPa.
@@ -91,13 +115,17 @@ Australia with floating panels.
   show with no internet. Map tiles are a separate switch.
 - **Timeline:** the current 3-hour window and the next ones, hour by hour,
   with a play button.
-- **Left panel:** margin, amendment and layer switches.
-- **Right panel:** the BoM-style message, every zone's values and worst
-  error, and verification against observations.
+- **Left panel:** the past-event picker or, for the live forecast, a
+  button to fetch the latest BoM observations; the margin (0 to 2 hPa)
+  and amendment switch; layer and base map switches.
+- **Right panel:** the BoM-style message (with a Copy button), every
+  zone's values and worst error, and verification against observations.
 - **Solver tab:** how the solver reached one zone's forecast for the
   window, step by step (see [Solver view](#solver-view)).
+- **Phone:** the panels become sheets, switched by a Map, Message and
+  Settings bar.
 
-The server listens on 127.0.0.1 only. Map tiles are
+The server listens on 127.0.0.1 unless `--host` says otherwise. Map tiles are
 [OpenFreeMap](https://openfreemap.org)'s vector tiles (OpenStreetMap data,
 free, no API key or sign-up), with its Dark and Positron styles to match
 the page's dark and light modes and the place-name labels taken out. They
@@ -152,19 +180,20 @@ as open data.
 PCA locations". `src/areaqnh/data/au_points.csv` holds 1,998 Australian
 aerodromes (ICAO codes such as YSMI) and navaids from
 [OurAirports](https://ourairports.com/data/) (public domain), built by
-`tools/build_points.py`. Split-line corners within 25 km of one are named
-after it; the rest are written as coordinates.
+`tools/build_points.py`.
 
-**Snapped split lines:** each split line is simplified to a few corners,
-and each corner is moved to the nearest named point (within 75 km, then
-50, 30 and 15 km). The zone is then re-split along that named line and
-every low-level grid point is checked again: the snapped line is kept
-only if every band still meets ±5 hPa and neighbouring bands stay within
-5 hPa. So the map and the message show the same line. Where no named
-line passes, the isobar is kept and the message says so. Airservices' own geographic
-location codes and waypoints (such as MARR or MIKIS in the BoM examples)
-come from the AIP, which is copyright Airservices with no open licence,
-so they aren't included.
+**Named split lines:** each split line is drawn as a straight line of at
+most three points, and each corner is moved onto the nearest named point
+within 75 km, 50, 30 or 15 km, or left as a coordinate. The zone is then
+cut along each version and every low-level point is checked again; every
+version that keeps each band within ±5 hPa and neighbouring bands within
+5 hPa is scored, and the lowest score is issued (a named point usually
+wins over a coordinate). Strip lines take named points within 15 or
+30 km, and circle centres within 15 km, where the rules still hold. So the map and the
+message show the same line, give or take the rounding of a coordinate to
+the minute. Airservices' own geographic location codes and waypoints
+(such as MARR or MIKIS in the BoM examples) come from the AIP, which is
+copyright Airservices with no open licence, so they aren't included.
 
 **Low ground:** the ±5 hPa rule applies at ground below 1,000 ft, and a
 0.25 degree model cell only knows its average height. For live data, each
@@ -180,14 +209,16 @@ accuracy rule has no points to hold at there.
 ## Live data
 
 **Forecast: ECMWF IFS 0.25° open data** (CC BY 4.0, © ECMWF), downloaded
-directly from ECMWF with the `ecmwf-opendata` client. Only `msl`, `sp` and
-`2t` are fetched (by byte range), cropped to the areas inside the
-Australian domain (110–155°E, 9–45°S). BoM doesn't publish its own
+directly from ECMWF with the `ecmwf-opendata` client (the `live` extra:
+`pip install -e ".[live]"`). Only `msl`, `sp` and `2t` are fetched (by
+byte range), cropped to the areas inside the Australian domain
+(110–161°E, 9–45°S). BoM doesn't publish its own
 forecast pressure field openly: ACCESS model output is for paid
 Registered Users.
 
 - **Run choice:** the newest run that is at least 8 hours old and started
-  before the window. If it isn't published yet, the previous run is used.
+  before the window. If it isn't published yet, up to three older runs are
+  tried.
 - **3-hourly steps:** the steps around the window (e.g. +6, +9, +12 h for
   a 07/10 window from the 00Z run) are interpolated linearly to hourly
   values. The ±5 hPa check then runs on every hour from the window's
@@ -205,7 +236,7 @@ Registered Users.
   network the second time. The page says which run and source it used.
   `--mirror ecmwf|google|aws|azure` forces one source.
 - **0.1° grid:** `--grid 0.1` (on `fetch-field` and `serve`) uses ECMWF's
-  0.1° open data, open since 20 October 2026 and interpolated from the same
+  0.1° open data, open since October 2026 and interpolated from the same
   9 km model. Those files carry the model's own orography (`z` at step
   0), so the terrain height is read rather than inferred. They appear about
   two hours after the 0.25° files, so the run must be at least 10 hours
@@ -243,9 +274,13 @@ Solve your own field:
 ```bash
 areaqnh solve --field field.npz --areas areas.geojson \
   --window 2026-12-22T01:00Z --geojson solution.geojson \
-  [--gazetteer places.csv] [--margin 1] [--amd]
+  [--gazetteer places.csv] [--no-points] [--margin 1] [--amd]
 areaqnh verify --solution solution.geojson --obs obs.csv
 ```
+
+`--areas` defaults to the bundled zones and `--gazetteer` to the bundled
+aerodromes and navaids; `--no-points` writes every split line as
+coordinates. `areaqnh <command> --help` lists every option.
 
 - `field.npz`: `lon` (nx), `lat` (ny), `times` (datetime64, UTC),
   `qnh` (time, lat, lon) in hPa, `elev_ft` (lat, lon).
@@ -302,7 +337,7 @@ windows (`tests/hardcases/`), on both grids where the data exists:
 | Case | Grids | Why it's hard |
 | --- | --- | --- |
 | `tc-zelia`, `tc-alfred`, `ecl-july-2025`, `troughs-dec-2025` | 0.25 | The four past events above (cyclones, east coast low, troughs) |
-| `today-22dec` | 0.25, 0.1 | 22 Dec 2026 00Z, 07Z and 10Z: Area 66's low corner clashing with its neighbours |
+| `today-22dec` | 0.25, 0.1 | 22 Dec 2026 00Z run, 07Z and 10Z windows: Area 66's low corner clashing with its neighbours |
 | `bight-heat-low-21dec` | 0.25, 0.1 | Tightest gradient over the Bight in Oct-Dec 2026 and a 999 hPa inland heat low |
 | `bass-strait-6dec` | 0.25, 0.1 | Tightest gradient over Bass Strait in Oct-Dec 2026 |
 | `east-coast-18dec` | 0.25, 0.1 | Tightest coastal gradient off NSW and Queensland in Oct-Dec 2026 |
@@ -314,16 +349,21 @@ events are 0.25 only. The raw `msl`, `sp`, `2t` (and `z` at 0.1) are saved
 in `tests/hardcases/data/` (7.6 MB, checked against `SHA256SUMS`) and
 rebuilt by `tools/build_hard_cases.py`.
 
-Each window is solved as the page solves it, then checked against every
-rule by a separate checker (`tests/hardcases/rules.py`) on its own sample
-points, offset from the solver's and packed along every band boundary:
-±5 hPa at every point below 1,000 ft, the neighbour rule, a value for
-every zone over the whole window, and a message clause for every piece of
-every band. Split shapes (straight lines, closed splits only where needed)
-are reported but not yet enforced. Band counts and message length are
-kept in `tests/hardcases/baselines.json`; a change that grows them by
-more than 25% fails, and the table of changes is printed after the tests
-and in GitHub's job summary.
+Each window is solved with the page's settings (over the zones the case
+is about and their neighbours), then checked against every rule by a
+separate checker (`tests/hardcases/rules.py`) on its own sample points,
+offset from the solver's and packed along every band boundary: ±5 hPa at
+every point below 1,000 ft, the neighbour rule, a value for every zone
+over the whole window, and a message clause for every piece of every
+band. A test also fails if any zone is left without a forecast (`NIL`, a
+gap in time, or a split that would follow the isobars). Split shapes
+(closed splits only where needed) are reported, not enforced. Band
+counts, message length, conflicts and the bands in the zones each case
+watches are kept in `tests/hardcases/baselines.json`; a change that grows
+bands or message length by more than 25%, or adds a conflict, fails, and
+the table of changes is printed after the tests and in GitHub's job
+summary. The tests also solve every window with the solver view's record
+on and check the forecast is the same.
 
 ```bash
 pytest -q -m "not slow"              # everything but the 0.1 degree cases
@@ -332,13 +372,17 @@ python tests/hardcases/run.py        # the table for every case
 python tests/hardcases/run.py --update-baselines   # after an intended change
 ```
 
-GitHub runs both on every pull request, the 0.1 degree cases in a job of
-their own per case.
+GitHub runs both on every pull request and push to `main`, the 0.1 degree
+cases in a job of their own per case, along with `ruff check`.
 
 ## Limitations and next steps
 
-- Bands follow isobars of the mid-period field. That matches the BoM
-  examples but isn't the only legal split.
+- Bands start from the isobars of the mid-period field and are then
+  redrawn as straight lines or circles. That matches the BoM examples
+  but isn't the only legal split.
+- The high-ground box (see `docs/spec.md`) is written with up to four
+  points snapped within 25 km of its drawn corners, so its text can
+  differ a little from the map.
 - A band in several separate parts gets one clause per part, so messages
   grow when isobars cross an area more than once.
 - Zone boundaries are traced, not official, and Airservices' own location

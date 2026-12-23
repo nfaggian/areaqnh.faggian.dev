@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from areaqnh import sources  # noqa: E402
+
 from hardcases import cases  # noqa: E402
 
 DATA = ROOT / "tests" / "hardcases" / "data"

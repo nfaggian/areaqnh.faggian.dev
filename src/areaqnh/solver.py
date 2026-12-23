@@ -20,11 +20,10 @@ from .bands import (
     MAX_NEIGHBOUR_DIFF_HPA,
     TOLERANCE_HPA,
     Band,
-    feasible_interval,
     banding_options,
     best_value,
+    feasible_interval,
     preferred_value,
-    solve_bands,
 )
 from .geometry import band_polygons, boundary_lines, is_closed, refine, refine_axis
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
@@ -144,7 +143,7 @@ class Piece:
     (see :func:`_split_high_ground`); its geometry is then final as drawn."""
     part_texts: dict = field(default_factory=dict)
     """How the message writes each straight split line (keyed by the line's
-    WKB): ``A/B/C`` for a polyline or ring, ``30NM OF YSSY`` for a circle."""
+    WKB): ``A/B/C`` for a line, ``30NM OF YSSY`` for a circle."""
     part_cutters: dict = field(default_factory=dict)
     """Where each straight split line cuts the area (keyed like ``part_texts``):
     an open line carried straight on past its end corners to the area's edge."""
@@ -407,13 +406,16 @@ class _AreaGrid:
         if not pts:
             return np.empty(0), np.empty(0)
         xy = np.concatenate(pts)
-        keep = (xy[:, 0] >= self.x.min()) & (xy[:, 0] <= self.x.max()) & (xy[:, 1] >= self.y.min()) & (xy[:, 1] <= self.y.max())
+        keep = (
+            (xy[:, 0] >= self.x.min()) & (xy[:, 0] <= self.x.max())
+            & (xy[:, 1] >= self.y.min()) & (xy[:, 1] <= self.y.max())
+        )
         return xy[keep, 0], xy[keep, 1]
 
     def _at(self, arr: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Bilinear value of a refined ``(lat, lon)`` array at points."""
-        fx = np.interp(x, self.x, np.arange(self.x.size)) if self.x[0] < self.x[-1] else np.interp(x, self.x[::-1], np.arange(self.x.size)[::-1])
-        fy = np.interp(y, self.y, np.arange(self.y.size)) if self.y[0] < self.y[-1] else np.interp(y, self.y[::-1], np.arange(self.y.size)[::-1])
+        fx = _index_of(self.x, x)
+        fy = _index_of(self.y, y)
         i0 = np.clip(np.floor(fx).astype(int), 0, self.x.size - 2)
         j0 = np.clip(np.floor(fy).astype(int), 0, self.y.size - 2)
         wx, wy = np.clip(fx - i0, 0, 1), np.clip(fy - j0, 0, 1)
@@ -421,6 +423,13 @@ class _AreaGrid:
             arr[j0, i0] * (1 - wx) * (1 - wy) + arr[j0, i0 + 1] * wx * (1 - wy)
             + arr[j0 + 1, i0] * (1 - wx) * wy + arr[j0 + 1, i0 + 1] * wx * wy
         )
+
+
+def _index_of(axis: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Fractional index of ``v`` on an increasing or decreasing grid axis."""
+    if axis[0] < axis[-1]:
+        return np.interp(v, axis, np.arange(axis.size))
+    return np.interp(v, axis[::-1], np.arange(axis.size)[::-1])
 
 
 def _window(axis: np.ndarray, span) -> slice:
@@ -996,7 +1005,7 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
             if lb not in keep or size > keep[lb][1]:
                 keep[lb] = (cid, size)
         changed = False
-        for cid, size, lb in sorted(zip(ids, sizes, label_of), key=lambda t: t[1]):
+        for cid, _size, lb in sorted(zip(ids, sizes, label_of), key=lambda t: t[1]):
             if keep[lb][0] == cid:
                 continue
             sel = comp == cid
@@ -1141,7 +1150,7 @@ def _snap_parts(
 ):
     """Straight split lines drawn from guide lines ``contour_parts``, if they hold.
 
-    Every guide piece is redrawn as a polyline with a few corners or, for a
+    Every guide piece is redrawn as a straight line of up to three points or, for a
     closed one, a straight line that cuts it off or a circle round a point.
     The area is then cut along those lines and each part takes a final
     value (see :func:`~areaqnh.snapping.straight_piece`). A drawing is used
@@ -1157,7 +1166,12 @@ def _snap_parts(
     """
     from .message import plan
     from .snapping import (
-        RING_LINE_ANGLES, SNAP_RADII_KM, SNAP_SHAPES, fit_circles, line_vertices, make_parts,
+        RING_LINE_ANGLES,
+        SNAP_RADII_KM,
+        SNAP_SHAPES,
+        fit_circles,
+        line_vertices,
+        make_parts,
         straight_piece,
     )
 
@@ -1175,7 +1189,7 @@ def _snap_parts(
     empty_polys = [shapely.Polygon() for _ in range(64)]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
     has_rings = any(is_closed(p) for p in contour_parts)
-    # Lines first: polylines of a few corners (``A/B/C``), a closed isobar
+    # Lines first: straight lines of up to three points (``A/B/C``), a closed isobar
     # cut off by a straight line. Only when no all-line split holds is a
     # closed isobar drawn as a circle. Splits never bend to follow the
     # isobars and are never polygons.
@@ -1983,7 +1997,8 @@ def _solve(
                 if can_split(aid):
                     split_high[aid] = True
                     extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
-                    _note(aid, "high ground", f"split off its high ground to meet the neighbour rule: {_clash_text(pieces, message)}")
+                    _note(aid, "high ground",
+                          f"split off its high ground to meet the neighbour rule: {_clash_text(pieces, message)}")
                     break
             else:
                 aid = None
@@ -1994,7 +2009,8 @@ def _solve(
                     tighten[aid] += TIGHTEN_STEP
                     # Band indices change with the banding.
                     extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
-                    _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter to meet the neighbour rule: {_clash_text(pieces, message)}")
+                    _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter to meet the neighbour rule: "
+                          f"{_clash_text(pieces, message)}")
                     break
             else:
                 _note(culprit, "conflict", f"neighbour rule could not be met: {_clash_text(pieces, message)}")
@@ -2054,7 +2070,8 @@ def _solve(
                     trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
-                        _note(aid, "relax", f"stepped back to {level:g} hPa stricter (from {kept_level:g}): still meets every rule")
+                        _note(aid, "relax",
+                              f"stepped back to {level:g} hPa stricter (from {kept_level:g}): still meets every rule")
                         break
                 level += TIGHTEN_STEP
             else:
