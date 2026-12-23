@@ -172,6 +172,34 @@ def test_error_grid_is_issued_minus_forecast():
     assert hits == [round(issued)]
 
 
+def test_qnh_grid_is_the_forecast_field_hour_by_hour():
+    out = web.run({"example": "tc-alfred"})
+    grid = out["qnh_grid"]
+    assert len(grid["hours"]) == 4
+    from areaqnh import examples
+
+    fld = examples.field("tc-alfred")
+    window = np.datetime64(out["window"].rstrip("Z"))
+    for h in range(4):
+        k = int(np.argmin(np.abs(fld.times - (window + np.timedelta64(h, "h")))))
+        a = np.frombuffer(base64.b64decode(grid["hours"][h]), np.uint8).reshape(grid["ny"], grid["nx"])
+        assert (a < 255).all()  # the example field has a value everywhere
+        qnh = grid["base"] + a * grid["step"]
+        assert np.abs(qnh - fld.qnh[k]).max() <= grid["step"] / 2 + 1e-9
+    # One scale for the whole window, so colours mean the same at every hour.
+    assert grid["min_hpa"] <= fld.qnh[k].min() and grid["max_hpa"] >= fld.qnh[k].max()
+    assert grid["step"] < 0.25
+
+
+def test_qnh_grid_marks_missing_values():
+    fld = synthetic.field("calm")
+    fld.qnh = fld.qnh.copy()
+    fld.qnh[:, 0, 0] = np.nan
+    grid = web.qnh_grid(fld, np.datetime64("2026-12-22T01:00"), 3)
+    a = np.frombuffer(base64.b64decode(grid["hours"][0]), np.uint8).reshape(grid["ny"], grid["nx"])
+    assert a[0, 0] == 255 and (a.ravel()[1:] < 255).all()
+
+
 def test_live_request_names_the_source_used(monkeypatch, tmp_path):
     monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
     fld = synthetic.field("calm")

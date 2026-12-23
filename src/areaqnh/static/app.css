@@ -245,6 +245,7 @@ body.results-collapsed .leaflet-top.leaflet-right{right:var(--gap)}
   .win{min-width:132px}
   .legend{left:var(--gap);right:var(--gap);max-width:none;bottom:calc(128px + env(safe-area-inset-bottom))}
   body.sheet-results .legend,body.sheet-settings .legend{display:none}
+  .qnh-legend .hint{display:none}
   .leaflet-top.leaflet-right{right:var(--gap);top:118px}
   .leaflet-control-attribution{display:none}
 }
