@@ -18,10 +18,12 @@ Rules (BoM Area QNH guide, as written up in ``docs/spec.md``):
   part), every band value, and a clause for every separate piece of every
   band; a piece the text leaves under ``REST`` must hold ±5 hPa at REST's
   value;
-* **split shapes**: split lines are straight lines or polylines between a
-  few named points; closed splits (``WITHIN``, circles) only where needed,
-  such as round a cyclone. This is reported, not enforced, until the
-  straight-split work lands (see ``SPLIT_SHAPES_ENFORCED``).
+* **split shapes**: split lines are straight lines between a few named
+  points or coordinates; closed splits (circles) only where needed, such
+  as round a cyclone. This is reported, not enforced (see
+  ``SPLIT_SHAPES_ENFORCED``). The solver itself never issues a split that
+  follows the isobars; ``tests/test_hard_cases.py`` checks that every
+  zone gets a forecast.
 """
 
 from __future__ import annotations
@@ -41,12 +43,12 @@ EPS = 1e-6
 
 STRAIGHT_MAX_CORNERS = 8
 """An open split line with more corners than this follows the isobar rather
-than running straight between named points. Snapped lines have up to 5
-corners, plus their two ends extended to the zone edge."""
+than running straight between named points. A loose bound: issued lines
+have at most three points (``A/B/C``)."""
 
 SPLIT_SHAPES_ENFORCED = False
-"""Set True once every split is a straight line or polyline (the
-straight-split work); until then the split-shape check only reports."""
+"""While False the split-shape check only reports (as an expected failure
+in ``tests/test_hard_cases.py``)."""
 
 
 @dataclass

@@ -1,4 +1,4 @@
-"""Command line: ``areaqnh solve | verify | demo | example``."""
+"""Command line: ``areaqnh solve | verify | demo | example | serve | fetch-field | fetch-obs | check-sources``."""
 
 from __future__ import annotations
 
@@ -180,7 +180,6 @@ def cmd_serve(args) -> int:
 
 def cmd_fetch_field(args) -> int:
     from . import sources
-
     from .zones import load_zones
 
     if args.bbox:
@@ -264,7 +263,7 @@ def main(argv=None) -> int:
     s.add_argument(
         "--weights",
         help="how to choose among valid splits, e.g. 'mae=2,unnamed=0.5' "
-        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands, slack; "
+        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands; "
         "see areaqnh.scoring)",
     )
     s.set_defaults(func=cmd_solve)
@@ -281,7 +280,7 @@ def main(argv=None) -> int:
     d.add_argument(
         "--weights",
         help="how to choose among valid splits, e.g. 'mae=2,unnamed=0.5' "
-        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands, slack; "
+        "(period, band, corner, unnamed, part, mae, bias, worst, value_worst, max_extra_bands; "
         "see areaqnh.scoring)",
     )
     d.set_defaults(func=cmd_demo)
@@ -307,7 +306,8 @@ def main(argv=None) -> int:
                     help="ECMWF open-data grid: 0.25° (default) or 0.1° with model orography, "
                     "about 2 h later; 0.1 falls back to 0.25 when missing")
     ff.add_argument("--mirror", default="auto",
-                    help="auto (default: ECMWF, then its Google, Amazon and Azure copies), or one of ecmwf, google, aws, azure")
+                    help="auto (default: ECMWF, then its Google, Amazon and Azure copies), "
+                    "or one of ecmwf, google, aws, azure")
     ff.add_argument("--window", required=True, help="window start, e.g. 2026-12-22T10:00Z")
     g = ff.add_mutually_exclusive_group()
     g.add_argument(

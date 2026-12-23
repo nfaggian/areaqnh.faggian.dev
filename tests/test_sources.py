@@ -1,4 +1,5 @@
 import os
+
 import numpy as np
 import pytest
 
@@ -125,6 +126,7 @@ def test_bbox_is_clipped_to_australia():
     west, south, east, north = sources.bbox_of(areas())
     assert 110 <= west < east <= 161 and -45 <= south < north <= -9
     from shapely.geometry import box
+
     from areaqnh.solver import Area
 
     with pytest.raises(ValueError):

@@ -4,9 +4,11 @@ Each low-level cell ``i`` carries the highest (``hi``) and lowest (``lo``)
 forecast QNH over the period. A whole-hPa value ``v`` is acceptable at the
 cell when ``max(hi - v, v - lo) <= tol``. Cells are ordered by their
 mid-period value and cut into contiguous bands; neighbouring bands must
-differ by at most ``max_diff``. The dynamic programme below finds the
-banding with the fewest bands and, among those, the smallest worst-case
-error.
+differ by at most ``max_diff``. Two dynamic programmes find the banding
+with the fewest bands: :func:`solve_bands` breaks ties by the smallest
+worst-case error, and :func:`banding_options`, which the solver uses, by
+the least total mean absolute error (and can also give bandings with a
+few more bands).
 """
 
 from __future__ import annotations

@@ -837,11 +837,11 @@ def _tuned_centres(lon, lat, x, y, hi, lo, tol, step, keep: int = 2) -> list[tup
         span = (H - L)[np.isfinite(H)]
         over = int((span > 2 * tol - 1.0).sum())
         strips, top, bottom = 1, -np.inf, np.inf
-        for h, l in zip(H.tolist(), L.tolist()):
-            if max(top, h) - min(bottom, l) > 2 * tol - 1.0:
-                strips, top, bottom = strips + 1, h, l
+        for h, low in zip(H.tolist(), L.tolist()):
+            if max(top, h) - min(bottom, low) > 2 * tol - 1.0:
+                strips, top, bottom = strips + 1, h, low
             else:
-                top, bottom = max(top, h), min(bottom, l)
+                top, bottom = max(top, h), min(bottom, low)
         return over, strips, round(float(span.max()), 3)
 
     coarse = 0.125 if step >= 0.2 else 0.1

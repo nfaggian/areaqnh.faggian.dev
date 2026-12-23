@@ -2,15 +2,17 @@
 
 The banding step gives split lines as isobars. A BoM message describes each
 split line by a few points, "coordinates or PCA locations". This module
-replaces each isobar by such a polyline, moving its corners onto nearby
-named points, and re-draws the bands from the polyline, so the map and the
-message describe the same line.
+replaces each isobar by a straight line of at most three points (or, where
+no line can do it, a circle round a point), moves its corners onto nearby
+named points, and re-draws the bands from those lines, so the map and the
+message describe the same split.
 
-Moving a line moves grid points from one band to the next. A snapped line
-is kept only if every band still has a whole-hPa value that is within the
+Moving a line moves grid points from one band to the next. A drawing is
+kept only if every band still has a whole-hPa value that is within the
 tolerance of all its low-level points, and neighbouring bands can still be
-within the neighbour limit. The snap radius is shrunk until that holds;
-at radius 0 the corners stay as coordinates.
+within the neighbour limit. Every snap radius and line shape that holds is
+scored (:mod:`areaqnh.scoring`) and the lowest is used; at radius 0 the
+corners stay as coordinates.
 """
 
 from __future__ import annotations
@@ -25,31 +27,16 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import split
 
-from .bands import Band, best_value, feasible_interval, preferred_value
+from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, haversine_km, is_closed
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
-MAX_LINE_POINTS = 3
-"""A split line has at most this many points (``A/B/C``), so it is easy to
-read out and to draw from the message."""
-
 SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))
 """``(simplify_deg, max_points)`` pairs tried for each split line: the line
-of at most that many points that stays closest to the guide (``None``),
-a coarser one, and a straight line between two points."""
-
-
-@dataclass
-class SnappedPiece:
-    bands: list[Band]
-    polygons: list[BaseGeometry]
-    lines: list[LineString]
-    labels: list[list[str]]
-    radius_km: float
-    cell_band: np.ndarray | None = None
-    """Band index of each low-level cell passed to :func:`snap_piece`."""
+of at most three points (``A/B/C``, easy to read out and to draw from the
+message) that stays closest to the guide (``None``), a coarser one, and a
+straight line between two points."""
 
 
 def line_vertices(line: LineString, simplify_deg: float | None = None, max_points: int = 3):
@@ -106,7 +93,7 @@ def snap_vertices(coords, gazetteer: Gazetteer | None, radius_km):
 
 
 def _extend(coords, dist: float):
-    """Push both ends of an open polyline outwards so it cuts a polygon."""
+    """Push both ends of an open line outwards so it cuts a polygon."""
     (x0, y0), (x1, y1) = coords[0], coords[1]
     (xa, ya), (xb, yb) = coords[-2], coords[-1]
 
@@ -116,133 +103,6 @@ def _extend(coords, dist: float):
         return px + dx / n * dist, py + dy / n * dist
 
     return [push(x0, y0, x1, y1), *coords, push(xb, yb, xa, ya)]
-
-
-def _low_side(zone: BaseGeometry, coords, closed: bool, lower_ref: BaseGeometry):
-    """The part of ``zone`` on the lower-QNH side of the polyline."""
-    if closed:
-        if len(coords) < 3:
-            return None
-        ring = shapely.make_valid(Polygon(coords))
-        parts = [zone.intersection(ring), zone.difference(ring)]
-    else:
-        if len(coords) < 2:
-            return None
-        cutter = LineString(_extend(coords, 5.0))
-        parts = list(split(zone, cutter).geoms)
-        if len(parts) < 2:
-            return None
-    low = [
-        p for p in parts if not p.is_empty and p.area > 0 and p.intersection(lower_ref).area > 0.5 * p.area
-    ]
-    if not low or len(low) == len(parts):
-        return None
-    return shapely.unary_union(low)
-
-
-def snap_piece(
-    area_polygon: BaseGeometry,
-    cell_size: float,
-    cells_x: np.ndarray,
-    cells_y: np.ndarray,
-    cells_hi: np.ndarray,
-    cells_lo: np.ndarray,
-    contour_polys: list[BaseGeometry],
-    contour_lines: list[LineString | None],
-    gazetteer: Gazetteer | None,
-    radius_km: float,
-    tol: float,
-    max_diff: int,
-    cells_samples: np.ndarray | None = None,
-    simplify_deg: float = 0.25,
-    max_points: int = 5,
-    worst_weight: float = 0.0,
-    cache: dict | None = None,
-) -> SnappedPiece | None:
-    """Re-draw one piece's bands from snapped split lines, or ``None``."""
-    k = len(contour_polys)
-    if k < 2:
-        return None
-    if any(line is None for line in contour_lines):
-        return None
-    # The zone and each line's reference region depend only on the piece:
-    # callers trying several radii and shapes can pass one ``cache`` dict.
-    cache = {} if cache is None else cache
-    if "zone" not in cache:
-        cache["zone"] = area_polygon.buffer(cell_size)
-        cache["refs"] = [
-            shapely.unary_union(contour_polys[: j + 1]).buffer(1.5 * cell_size)
-            for j in range(len(contour_lines))
-        ]
-    zone = cache["zone"]
-    drawn = []
-    for line in contour_lines:
-        corners, closed = line_vertices(line, simplify_deg, max_points)
-        snapped, names = snap_vertices(corners, gazetteer, radius_km)
-        drawn.append((tuple(snapped), tuple(names), closed))
-    # Several radii and shapes often give the same corners: the rest of
-    # the work depends only on them, so reuse an earlier answer.
-    results = cache.setdefault("results", {})
-    key = tuple(drawn)
-    if key in results:
-        hit = results[key]
-        return None if hit is None else dataclasses.replace(hit, radius_km=radius_km)
-    lows_cache = cache.setdefault("lows", {})
-    lines, labels, lows, insides = [], [], [], []
-    for j, (snapped, names, closed) in enumerate(drawn):
-        snapped = list(snapped)
-        if (j, drawn[j]) not in lows_cache:
-            low = _low_side(zone, snapped, closed, cache["refs"][j])
-            inside = None if low is None else _contains(low, cells_x, cells_y)
-            lows_cache[(j, drawn[j])] = (low, inside)
-        low, inside = lows_cache[(j, drawn[j])]
-        if low is None:
-            results[key] = None
-            return None
-        lows.append(low)
-        insides.append(inside)
-        lines.append(LineString(snapped + [snapped[0]] if closed else snapped))
-        labels.append(list(names))
-
-    # Each cell goes to the first band whose low side holds it.
-    band_of = np.full(cells_x.size, k - 1)
-    for j in reversed(range(k - 1)):
-        band_of[insides[j]] = j
-
-    bands: list[Band] = []
-    mid = (cells_hi + cells_lo) / 2
-    for j in range(k):
-        sel = band_of == j
-        if not sel.any():
-            results[key] = None
-            return None
-        hi, lo = float(cells_hi[sel].max()), float(cells_lo[sel].min())
-        lower, upper = feasible_interval(hi, lo, tol)
-        if lower > upper:
-            results[key] = None
-            return None
-        if cells_samples is None:
-            pref = preferred_value(hi, lo, lower, upper)
-        else:
-            pref = best_value(cells_samples[sel], hi, lo, lower, upper, worst_weight)
-        bands.append(
-            Band(pref, lower, upper, pref, hi, lo, float(mid[sel].min()), float(mid[sel].max()), int(sel.sum()))
-        )
-    for a, b in zip(bands, bands[1:]):
-        if b.lower - a.upper > max_diff or a.lower - b.upper > max_diff:
-            results[key] = None
-            return None
-
-    polys, taken = [], None
-    for j in range(k):
-        region = zone if j == k - 1 else lows[j]
-        if taken is not None:
-            region = region.difference(taken)
-        taken = region if taken is None else taken.union(region)
-        polys.append(shapely.make_valid(region.intersection(area_polygon)))
-    out = SnappedPiece(bands, polys, lines, labels, radius_km, band_of)
-    results[key] = out
-    return out
 
 
 def _contains(
@@ -263,11 +123,6 @@ def _contains(
     return out
 
 
-def nearest_km(gazetteer: Gazetteer, lon: float, lat: float) -> float:
-    loc = gazetteer.nearest(lon, lat, 1e9)
-    return haversine_km(lat, lon, loc.lat, loc.lon) if loc else math.inf
-
-
 # ---------------------------------------------------------------------------
 # Straight split lines for every boundary
 # ---------------------------------------------------------------------------
@@ -286,7 +141,7 @@ EXTRA_CIRCLE_COST = 50.0
 
 @dataclass
 class SplitPart:
-    """One written split line: a polyline, a polygon ring or a circle."""
+    """One written split line: a straight line of up to three points, or a circle."""
 
     line: LineString
     """The line as written (a closed ring for polygons and circles)."""
@@ -395,7 +250,10 @@ def _ring_centres(contour_parts: list[LineString]) -> dict[int, tuple[float, flo
     rings = {i: shapely.make_valid(Polygon(p)) for i, p in enumerate(contour_parts) if is_closed(p)}
     out = {}
     for i, poly in rings.items():
-        inner = [q for q in rings.values() if not q.is_empty and poly.covers(q.representative_point()) and q.area <= poly.area]
+        inner = [
+            q for q in rings.values()
+            if not q.is_empty and poly.covers(q.representative_point()) and q.area <= poly.area
+        ]
         core = min(inner, key=lambda q: q.area) if inner else poly
         c = core.centroid
         out[i] = (c.x, c.y)
@@ -576,7 +434,9 @@ def fit_circles(
             for km in ring_km
         ]
 
-        def chain_of(cx=cx, cy=cy, members=members, inner=inner, j_out=j_out, n_new=len(new_values)):
+        n_new = len(new_values)
+
+        def chain_of(cx=cx, cy=cy, members=members, inner=inner, j_out=j_out, n_new=n_new):
             """``(isobars left without a circle, [(key, band, radius, value)])``, or ``None``."""
             extra = EXTRA_CIRCLES
             BIG = 10**6
@@ -592,13 +452,13 @@ def fit_circles(
                     # next to its edges: widen it by one sample spacing.
                     a0 = max(a - pad, 0)
                     h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
-                    l = float(b_lo[a0:a].min()) if a > a0 else np.inf
+                    low = float(b_lo[a0:a].min()) if a > a0 else np.inf
                     for b in range(a + 1, n_r):
                         top = min(b - 1 + pad, n_r - 1)
                         h = max(h, float(b_hi[b - 1:top + 1].max()))
-                        l = min(l, float(b_lo[b - 1:top + 1].min()))
+                        low = min(low, float(b_lo[b - 1:top + 1].min()))
                         lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
-                        hi_v = math.floor(l + tol + 1e-9) if l < np.inf else BIG
+                        hi_v = math.floor(low + tol + 1e-9) if low < np.inf else BIG
                         if lo_v > hi_v:
                             break  # the segment only grows from here
                         if crosses[b]:
@@ -652,7 +512,7 @@ def fit_circles(
                 if bounds[i][0] > bounds[i][1]:
                     return None
             chosen = []
-            for i, (key, j, r, _) in enumerate(chain):
+            for i, (_key, j, _r, _) in enumerate(chain):
                 lo_v, hi_v = bounds[i]
                 if chosen:
                     lo_v, hi_v = max(lo_v, chosen[-1] - max_diff), min(hi_v, chosen[-1] + max_diff)
@@ -750,13 +610,14 @@ def make_parts(
 ) -> list[SplitPart] | None:
     """Straight versions of contour pieces.
 
-    An open isobar becomes a polyline with a few corners. A closed isobar
+    An open isobar becomes a straight line of up to three points. A closed isobar
     (round a high or low) becomes, by ``ring_mode``:
 
     * ``line``: a straight line that cuts its region off (see
       :func:`_ring_as_line`), so the message stays all lines;
-    * ``polygon``: a ring of a few corners (``WITHIN A/B/C``);
     * ``circle``: a circle round a point (``WITHIN 30NM OF YSSY``).
+
+    A split is never issued as a polygon ring.
 
     ``overrides`` maps ``(part index, corner index)`` to a snap radius for
     that one corner, in place of ``radius_km``. ``circles`` gives fitted
@@ -856,7 +717,10 @@ def make_parts(
 
 
 def _drawn_part(corners, closed: bool, gazetteer, radii: tuple, zone: BaseGeometry) -> SplitPart | None:
-    """The polyline or polygon ring through ``corners``, each snapped within its radius."""
+    """The line through ``corners``, each snapped within its radius.
+
+    :func:`make_parts` turns every closed isobar into a straight line or a
+    circle first, so ``closed`` is always False from the solver."""
     snapped, names = snap_vertices(corners, gazetteer, lambda i: radii[i])
     if closed:
         if len(set(names)) < 3:

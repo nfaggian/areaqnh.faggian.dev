@@ -128,6 +128,7 @@ def test_every_part_of_every_band_has_a_clause():
 def test_time_split_area_stays_in_the_window_message():
     import numpy as np
     import shapely
+
     from areaqnh.solver import Area, Field, solve
 
     # Three strips 3 hPa apart, all rising 4 hPa an hour: the window splits
@@ -149,6 +150,7 @@ def test_time_split_area_stays_in_the_window_message():
 
 def test_ring_round_one_named_point_is_written_as_coordinates():
     from shapely.geometry import LineString
+
     from areaqnh.geometry import Gazetteer, Location, describe_line
 
     gaz = Gazetteer([Location("YPPD", -20.38, 118.63)], snap_km=25.0)
@@ -159,7 +161,9 @@ def test_ring_round_one_named_point_is_written_as_coordinates():
 
 def test_small_ring_keeps_at_least_three_corners():
     import math
+
     from shapely.geometry import LineString
+
     from areaqnh.geometry import describe_line
 
     # A ring about 0.2 degrees across: simplifying at 0.25 degrees would

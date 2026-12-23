@@ -11,12 +11,13 @@ How this works:
 1. Boundary corners were read by eye off a screenshot of that map
    (954 x 822 pixels). Neighbouring zones share corner points, so the
    zones tile without gaps or overlaps.
-2. 70 towns marked on the same map, with their known coordinates, fit a
+2. 71 towns marked on the same map, with their known coordinates, fit a
    quadratic pixel -> (lon, lat) transform by least squares.
 3. Each zone polygon is transformed and written as GeoJSON.
 
-Expect errors of roughly 20-60 km: the map is small, its lines are a few
-pixels wide, and the corners were judged by eye. Good enough to lay out
+The towns fit with a median error of about 6 km (worst about 21 km);
+expect boundary errors of tens of km, since the map is small, its lines
+are a few pixels wide, and the corners were judged by eye. Good enough to lay out
 a solver domain; not for navigation.
 
 Run from the repo root:  python tools/trace_area_qnh_zones.py
