@@ -443,7 +443,9 @@ def fit_circles(
     isobars, band polygons and area (one :func:`~areaqnh.solver._snap`):
     the rings' centres, the band inside each ring, and whether a circle
     lies within the area or crosses ``avoid`` depend only on those and are
-    then worked out once.
+    then worked out once. So are, for the same cells too (the same arrays),
+    the bins round a centre and, for the same values and limits, the circles
+    chosen where the same radii are open to them.
     """
     if cache is None:
         cache = {}
@@ -461,6 +463,7 @@ def fit_circles(
 
     parts_key = tuple(uid(p) for p in contour_parts)
     polys_key = tuple(uid(p) for p in contour_polys)
+    cells_key = (uid(cells_x), uid(cells_y), uid(cells_hi), uid(cells_lo))
     centres = memo(("fit centres", parts_key), lambda: _ring_centres(contour_parts))
     if not centres:
         return None
@@ -481,8 +484,6 @@ def fit_circles(
         else:
             label = format_point(cx, cy)
         members.sort(key=lambda n: Polygon(contour_parts[n]).area)
-        dx, dy = _km_to_deg(cy)
-        dist_nm = np.hypot((cells_x - cx) / dx, (cells_y - cy) / dy) / NM_KM
         # Band inside each ring, and the band outside the outermost one.
         def bands_inside(members=members):
             inner, prev = [], None
@@ -503,29 +504,54 @@ def fit_circles(
             return None
         inner, j_out = got
 
-        # Radii on a grid of ``step_nm``, out a little past the outermost isobar.
-        far_nm = 1.3 * max(
-            haversine_km(cy, cx, y, x) for x, y in contour_parts[members[-1]].coords
-        ) / NM_KM
-        n_r = int(far_nm // step_nm) + 2
-        radii_nm = np.arange(n_r) * step_nm
-        bin_of = np.minimum((dist_nm // step_nm).astype(int), n_r)
-        # Highest and lowest QNH in each ring-shaped bin (beyond the grid: ignored).
-        b_hi = np.full(n_r, -np.inf)
-        b_lo = np.full(n_r, np.inf)
-        inside = bin_of < n_r
-        np.maximum.at(b_hi, bin_of[inside], cells_hi[inside])
-        np.minimum.at(b_lo, bin_of[inside], cells_lo[inside])
-        # The same, only for points inside the outermost closed isobar: past
-        # the last circle these must take the value outside the rings.
-        outer_poly = shapely.make_valid(Polygon(contour_parts[members[-1]]))
-        in_scope = inside & shapely.contains_xy(outer_poly, cells_x, cells_y)
-        s_hi = np.full(n_r + 1, -np.inf)
-        s_lo = np.full(n_r + 1, np.inf)
-        np.maximum.at(s_hi, bin_of[in_scope], cells_hi[in_scope])
-        np.minimum.at(s_lo, bin_of[in_scope], cells_lo[in_scope])
-        tail_hi = np.maximum.accumulate(s_hi[::-1])[::-1]
-        tail_lo = np.minimum.accumulate(s_lo[::-1])[::-1]
+        m = len(members)
+
+        def bins(cx=cx, cy=cy, members=members):
+            """What the cells and the rings give, whatever the other lines."""
+            dx, dy = _km_to_deg(cy)
+            dist_nm = np.hypot((cells_x - cx) / dx, (cells_y - cy) / dy) / NM_KM
+            # Radii on a grid of ``step_nm``, out a little past the outermost isobar.
+            far_nm = 1.3 * max(
+                haversine_km(cy, cx, y, x) for x, y in contour_parts[members[-1]].coords
+            ) / NM_KM
+            n_r = int(far_nm // step_nm) + 2
+            radii_nm = np.arange(n_r) * step_nm
+            bin_of = np.minimum((dist_nm // step_nm).astype(int), n_r)
+            # Highest and lowest QNH in each ring-shaped bin (beyond the grid: ignored).
+            b_hi = np.full(n_r, -np.inf)
+            b_lo = np.full(n_r, np.inf)
+            inside = bin_of < n_r
+            np.maximum.at(b_hi, bin_of[inside], cells_hi[inside])
+            np.minimum.at(b_lo, bin_of[inside], cells_lo[inside])
+            # The same, only for points inside the outermost closed isobar: past
+            # the last circle these must take the value outside the rings.
+            outer_poly = shapely.make_valid(Polygon(contour_parts[members[-1]]))
+            in_scope = inside & shapely.contains_xy(outer_poly, cells_x, cells_y)
+            s_hi = np.full(n_r + 1, -np.inf)
+            s_lo = np.full(n_r + 1, np.inf)
+            np.maximum.at(s_hi, bin_of[in_scope], cells_hi[in_scope])
+            np.minimum.at(s_lo, bin_of[in_scope], cells_lo[in_scope])
+            tail_hi = np.maximum.accumulate(s_hi[::-1])[::-1]
+            tail_lo = np.minimum.accumulate(s_lo[::-1])[::-1]
+            # Sample spacing, in bins: the nearest sample points a circle passes between.
+            if cells_x.size > 1:
+                gaps = np.diff(np.unique(np.round(cells_x, 9)))
+                spacing_nm = float(gaps.min()) / dx / NM_KM if gaps.size else step_nm
+            else:
+                spacing_nm = step_nm
+            pad = max(1, math.ceil(spacing_nm / step_nm))
+            # Each circle as near its isobar as it can be (area-equivalent radius).
+            target = []
+            for n in members:
+                poly = shapely.make_valid(Polygon(contour_parts[n]))
+                ddx, ddy = _km_to_deg(cy)
+                target.append(math.sqrt(poly.area / (ddx * ddy) / math.pi) / NM_KM)
+            scope = shapely.make_valid(Polygon(contour_parts[members[-1]])).buffer(0.1)
+            return n_r, radii_nm, b_hi, b_lo, tail_hi, tail_lo, pad, target, scope
+
+        n_r, radii_nm, b_hi, b_lo, tail_hi, tail_lo, pad, target, scope = memo(
+            ("fit bins", parts_key, cells_key, cx, cy, tuple(members), step_nm), bins
+        )
         ring_km = [float(max(r, step_nm) * NM_KM) for r in radii_nm]
         area_key = uid(area)
         within = [
@@ -535,13 +561,6 @@ def fit_circles(
             )
             for km in ring_km
         ]
-        # Sample spacing, in bins: the nearest sample points a circle passes between.
-        if cells_x.size > 1:
-            gaps = np.diff(np.unique(np.round(cells_x, 9)))
-            spacing_nm = float(gaps.min()) / dx / NM_KM if gaps.size else step_nm
-        else:
-            spacing_nm = step_nm
-        pad = max(1, math.ceil(spacing_nm / step_nm))
         # A circle must not cross the other split lines (isobars that are
         # not rings round this centre): the region between would touch
         # values more than ``max_diff`` apart.
@@ -556,99 +575,105 @@ def fit_circles(
             )
             for km in ring_km
         ]
-        # Each circle as near its isobar as it can be (area-equivalent radius).
-        target = []
-        for n in members:
-            poly = shapely.make_valid(Polygon(contour_parts[n]))
-            ddx, ddy = _km_to_deg(cy)
-            target.append(math.sqrt(poly.area / (ddx * ddy) / math.pi) / NM_KM)
-        m = len(members)
-        scope = shapely.make_valid(Polygon(contour_parts[members[-1]])).buffer(0.1)
-        extra = EXTRA_CIRCLES
-        BIG = 10**6
-        # best[i][b]: (cost, prev end, value interval) for circle i at radius index b.
-        # Circles past the isobars' own (``i >= m``) add bands of their own:
-        # a moving cyclone can need more rings than its isobars have.
-        best: list[dict[int, tuple[float, int, tuple[int, int]]]] = [dict() for _ in range(m + extra)]
-        starts = {0: (0.0, -1, (-BIG, BIG))}
-        for i in range(m + extra):
-            j = inner[i] if i < m else None
-            for a, (cost_a, _, (pv_lo, pv_hi)) in starts.items():
-                # A ring also covers the points between the sample points
-                # next to its edges: widen it by one sample spacing.
-                a0 = max(a - pad, 0)
-                h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
-                l = float(b_lo[a0:a].min()) if a > a0 else np.inf
-                for b in range(a + 1, n_r):
-                    top = min(b - 1 + pad, n_r - 1)
-                    h = max(h, float(b_hi[b - 1:top + 1].max()))
-                    l = min(l, float(b_lo[b - 1:top + 1].min()))
-                    lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
-                    hi_v = math.floor(l + tol + 1e-9) if l < np.inf else BIG
-                    if lo_v > hi_v:
-                        break  # the segment only grows from here
-                    if crosses[b]:
-                        break
-                    if not within[b]:
-                        if j is None:
+
+        def chain_of(cx=cx, cy=cy, members=members, inner=inner, j_out=j_out, n_new=len(new_values)):
+            """``(isobars left without a circle, [(key, band, radius, value)])``, or ``None``."""
+            extra = EXTRA_CIRCLES
+            BIG = 10**6
+            # best[i][b]: (cost, prev end, value interval) for circle i at radius index b.
+            # Circles past the isobars' own (``i >= m``) add bands of their own:
+            # a moving cyclone can need more rings than its isobars have.
+            best: list[dict[int, tuple[float, int, tuple[int, int]]]] = [dict() for _ in range(m + extra)]
+            starts = {0: (0.0, -1, (-BIG, BIG))}
+            for i in range(m + extra):
+                j = inner[i] if i < m else None
+                for a, (cost_a, _, (pv_lo, pv_hi)) in starts.items():
+                    # A ring also covers the points between the sample points
+                    # next to its edges: widen it by one sample spacing.
+                    a0 = max(a - pad, 0)
+                    h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
+                    l = float(b_lo[a0:a].min()) if a > a0 else np.inf
+                    for b in range(a + 1, n_r):
+                        top = min(b - 1 + pad, n_r - 1)
+                        h = max(h, float(b_hi[b - 1:top + 1].max()))
+                        l = min(l, float(b_lo[b - 1:top + 1].min()))
+                        lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
+                        hi_v = math.floor(l + tol + 1e-9) if l < np.inf else BIG
+                        if lo_v > hi_v:
+                            break  # the segment only grows from here
+                        if crosses[b]:
+                            break
+                        if not within[b]:
+                            if j is None:
+                                continue
+                            lo_v, hi_v = max(lo_v, values[j]), min(hi_v, values[j])
+                        if i > 0:
+                            lo_v, hi_v = max(lo_v, pv_lo - max_diff), min(hi_v, pv_hi + max_diff)
+                        if lo_v > hi_v:
                             continue
-                        lo_v, hi_v = max(lo_v, values[j]), min(hi_v, values[j])
-                    if i > 0:
-                        lo_v, hi_v = max(lo_v, pv_lo - max_diff), min(hi_v, pv_hi + max_diff)
-                    if lo_v > hi_v:
-                        continue
-                    step_cost = abs(radii_nm[b] - target[i]) if i < m else EXTRA_CIRCLE_COST
-                    cost = cost_a + step_cost
-                    if b not in best[i] or cost < best[i][b][0]:
-                        best[i][b] = (cost, a, (lo_v, hi_v))
-            starts = best[i]
-            if not starts:
-                break
-        v_out = values[j_out]
+                        step_cost = abs(radii_nm[b] - target[i]) if i < m else EXTRA_CIRCLE_COST
+                        cost = cost_a + step_cost
+                        if b not in best[i] or cost < best[i][b][0]:
+                            best[i][b] = (cost, a, (lo_v, hi_v))
+                starts = best[i]
+                if not starts:
+                    break
+            v_out = values[j_out]
 
-        def tail_ok(b: int) -> bool:
-            k = max(b - pad, 0)
-            return tail_hi[k] - v_out <= tol + 1e-9 and v_out - tail_lo[k] <= tol + 1e-9
+            def tail_ok(b: int) -> bool:
+                k = max(b - pad, 0)
+                return tail_hi[k] - v_out <= tol + 1e-9 and v_out - tail_lo[k] <= tol + 1e-9
 
-        ends = [
-            (c + (m - 1 - i) * EXTRA_CIRCLE_COST if i < m - 1 else c, i, b)
-            for i in range(m + extra)
-            for b, (c, _, (lo_v, hi_v)) in best[i].items()
-            if lo_v - max_diff <= v_out <= hi_v + max_diff and tail_ok(b)
-        ]
-        if not ends:
+            ends = [
+                (c + (m - 1 - i) * EXTRA_CIRCLE_COST if i < m - 1 else c, i, b)
+                for i in range(m + extra)
+                for b, (c, _, (lo_v, hi_v)) in best[i].items()
+                if lo_v - max_diff <= v_out <= hi_v + max_diff and tail_ok(b)
+            ]
+            if not ends:
+                return None
+            _, last, b = min(ends)
+            chain = []
+            for i in range(last, -1, -1):
+                cost, a, interval = best[i][b]
+                if i < m:
+                    key, j = members[i], inner[i]
+                else:
+                    key, j = ("extra", cx, cy, i), len(values) + n_new + (i - m)
+                chain.append((key, j, int(radii_nm[b]), interval))
+                b = a
+            chain.reverse()
+            # Values: as near the ones they replace as the chain allows, the
+            # last within ``max_diff`` of the value outside.
+            bounds = [list(iv) for _, _, _, iv in chain] + [[v_out, v_out]]
+            for i in range(len(bounds) - 2, -1, -1):
+                bounds[i][0] = max(bounds[i][0], bounds[i + 1][0] - max_diff)
+                bounds[i][1] = min(bounds[i][1], bounds[i + 1][1] + max_diff)
+                if bounds[i][0] > bounds[i][1]:
+                    return None
+            chosen = []
+            for i, (key, j, r, _) in enumerate(chain):
+                lo_v, hi_v = bounds[i]
+                if chosen:
+                    lo_v, hi_v = max(lo_v, chosen[-1] - max_diff), min(hi_v, chosen[-1] + max_diff)
+                if lo_v > hi_v:
+                    return None
+                want = values[j] if j < len(values) else (lo_v + hi_v) // 2
+                chosen.append(int(min(max(want, lo_v), hi_v)))
+            return members[last + 1:], [(key, j, r, v) for (key, j, r, _), v in zip(chain, chosen)]
+
+        got = memo(
+            (
+                "fit chain", parts_key, polys_key, cells_key, cx, cy, tuple(members), step_nm,
+                tuple(values), tol, max_diff, tuple(within), tuple(crosses), len(new_values),
+            ),
+            chain_of,
+        )
+        if got is None:
             return None
-        _, last, b = min(ends)
-        chain = []
-        for i in range(last, -1, -1):
-            cost, a, interval = best[i][b]
-            if i < m:
-                key, j = members[i], inner[i]
-            else:
-                key, j = ("extra", cx, cy, i), len(values) + len(new_values) + (i - m)
-            chain.append((key, j, int(radii_nm[b]), interval))
-            b = a
-        chain.reverse()
-        for n in members[last + 1:]:
+        for n in got[0]:
             circles[n] = None  # an isobar no circle stands in for
-        # Values: as near the ones they replace as the chain allows, the
-        # last within ``max_diff`` of the value outside.
-        bounds = [list(iv) for _, _, _, iv in chain] + [[v_out, v_out]]
-        for i in range(len(bounds) - 2, -1, -1):
-            bounds[i][0] = max(bounds[i][0], bounds[i + 1][0] - max_diff)
-            bounds[i][1] = min(bounds[i][1], bounds[i + 1][1] + max_diff)
-            if bounds[i][0] > bounds[i][1]:
-                return None
-        chosen = []
-        for i, (key, j, r, _) in enumerate(chain):
-            lo_v, hi_v = bounds[i]
-            if chosen:
-                lo_v, hi_v = max(lo_v, chosen[-1] - max_diff), min(hi_v, chosen[-1] + max_diff)
-            if lo_v > hi_v:
-                return None
-            want = values[j] if j < len(values) else (lo_v + hi_v) // 2
-            v = int(min(max(want, lo_v), hi_v))
-            chosen.append(v)
+        for key, j, r, v in got[1]:
             circles[key] = (cx, cy, label, r, j, scope)
             if new_values.get(j, v) != v:
                 return None
