@@ -598,3 +598,28 @@ def test_a_split_that_only_follows_the_isobars_is_drawn_as_strips_instead():
             # A circle round one point, or a straight line through two.
             assert re.fullmatch(r"\d+NM OF \S+", text) or len(text.split("/")) == 2, text
     _assert_compliant(fld, synthetic.areas(), sol)
+
+
+
+def test_coarse_option_is_checked_on_the_full_grid(monkeypatch):
+    """``coarse`` keeps the coarse answer only when every full-grid point holds."""
+    import areaqnh.solver as S
+    from areaqnh import synthetic
+
+    fld, areas = synthetic.field("front"), synthetic.areas()
+    start = fld.times[0]
+    sol = S.solve(fld, areas, start, coarse=2)
+    assert S.COARSE_LAST["fell_back"] is False
+    for a in areas:
+        grid = S._AreaGrid(fld, a, S.LOW_LEVEL_FT, S.REFINE)
+        for p in sol.pieces:
+            if p.area_id != a.id or not p.bands or grid.no_low_ground:
+                continue
+            for b in p.bands:
+                assert grid.worst(b.polygon, b.value, p.start, p.end) <= S.TOLERANCE_HPA + 1e-6
+
+    # A coarse answer that is out at a full-grid point is solved again on the full grid.
+    monkeypatch.setattr(S, "_full_grid_check", lambda *a, **k: None)
+    again = S.solve(fld, areas, start, coarse=2)
+    assert S.COARSE_LAST["fell_back"] is True
+    assert again.messages() == S.solve(fld, areas, start).messages()
