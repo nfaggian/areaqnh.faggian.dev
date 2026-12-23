@@ -203,6 +203,7 @@ td.num{font-family:var(--mono);font-size:.76rem}
 #pieces tr.hi td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .leaflet-tooltip,.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--raise);color:var(--text);border:1px solid var(--line);box-shadow:var(--shadow)}
 .leaflet-tooltip{border-radius:8px;font-size:.8rem;line-height:1.45;padding:6px 9px}
+.tip-field{margin-top:5px;padding-top:5px;border-top:1px solid var(--line2)}
 .leaflet-tooltip-top:before{border-top-color:var(--line)}
 .leaflet-popup-content-wrapper{border-radius:12px}
 .leaflet-popup-content{margin:12px 14px;font-size:.84rem;line-height:1.5}
