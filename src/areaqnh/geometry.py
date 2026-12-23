@@ -216,15 +216,27 @@ class Gazetteer:
         if not hasattr(self, "_lat"):
             self._lat = np.radians([loc.lat for loc in self.locations])
             self._lon = np.radians([loc.lon for loc in self.locations])
-        p1, l1 = math.radians(lat), math.radians(lon)
-        a = (
-            np.sin((self._lat - p1) / 2) ** 2
-            + math.cos(p1) * np.cos(self._lat) * np.sin((self._lon - l1) / 2) ** 2
-        )
-        d = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
-        i = int(np.argmin(d))
+            self._seen = {}
+        # The solver asks about the same corners at several radii: keep the
+        # closest location and its distance for each point asked about. Like
+        # the arrays above, this assumes ``locations`` is not changed later.
+        key = (float(lon), float(lat))
+        hit = self._seen.get(key)
+        if hit is None:
+            p1, l1 = math.radians(lat), math.radians(lon)
+            a = (
+                np.sin((self._lat - p1) / 2) ** 2
+                + math.cos(p1) * np.cos(self._lat) * np.sin((self._lon - l1) / 2) ** 2
+            )
+            d = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+            i = int(np.argmin(d))
+            hit = (i, d[i])
+            if len(self._seen) > 100_000:
+                self._seen.clear()
+            self._seen[key] = hit
+        i, dist = hit
         limit = self.snap_km if radius_km is None else radius_km
-        return self.locations[i] if d[i] <= limit else None
+        return self.locations[i] if dist <= limit else None
 
 
 def describe_line(

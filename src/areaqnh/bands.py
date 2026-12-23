@@ -292,6 +292,25 @@ def best_value(
     return int(vals[best[np.argmin(worst[best])]])
 
 
+def _unique_keys(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``np.unique(keys, return_inverse=True)`` for whole numbers, by counting.
+
+    The keys span a small range (a few hundred bins), so marking which
+    are present and numbering them in order gives the same two arrays as
+    sorting does.
+    """
+    first = int(keys.min())
+    span = int(keys.max()) - first + 1
+    if span > 4 * keys.size + 1024:
+        uniq, inv = np.unique(keys, return_inverse=True)
+        return uniq, inv.ravel()
+    off = keys - first
+    present = np.bincount(off, minlength=span) > 0
+    uniq = np.flatnonzero(present) + first
+    inv = (np.cumsum(present) - 1)[off]
+    return uniq, inv
+
+
 def banding_options(
     hi: np.ndarray,
     lo: np.ndarray,
@@ -328,18 +347,29 @@ def banding_options(
 
     mid = (hi + lo) / 2
     keys = np.floor(mid / bin_width).astype(np.int64)
-    uniq, inv = np.unique(keys, return_inverse=True)
-    inv = inv.ravel()
+    uniq, inv = _unique_keys(keys)
     nb = uniq.size
     bin_hi = np.full(nb, -np.inf)
     bin_lo = np.full(nb, np.inf)
     bin_mmin = np.full(nb, np.inf)
     bin_mmax = np.full(nb, -np.inf)
     bin_n = np.bincount(inv, minlength=nb)
-    np.maximum.at(bin_hi, inv, hi)
-    np.minimum.at(bin_lo, inv, lo)
-    np.minimum.at(bin_mmin, inv, mid)
-    np.maximum.at(bin_mmax, inv, mid)
+    if nb <= 65536 and bin_n.min() > 0:
+        # Cells gathered bin by bin (a stable sort of 16-bit keys is a
+        # radix sort), then the extremes of each run: the same numbers as
+        # ``np.maximum.at`` and ``np.minimum.at`` below, much faster.
+        order = np.argsort(inv.astype(np.uint16), kind="stable")
+        starts = np.cumsum(bin_n) - bin_n
+        mid_sorted = mid[order]
+        bin_hi = np.maximum.reduceat(hi[order], starts)
+        bin_lo = np.minimum.reduceat(lo[order], starts)
+        bin_mmin = np.minimum.reduceat(mid_sorted, starts)
+        bin_mmax = np.maximum.reduceat(mid_sorted, starts)
+    else:
+        np.maximum.at(bin_hi, inv, hi)
+        np.minimum.at(bin_lo, inv, lo)
+        np.minimum.at(bin_mmin, inv, mid)
+        np.maximum.at(bin_mmax, inv, mid)
 
     vmin = math.floor(lo.min() - tol) - 1
     vmax = math.ceil(hi.max() + tol) + 1

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .bands import (
     solve_bands,
 )
 from .geometry import band_polygons, boundary_lines, is_closed, refine, refine_axis
-from .scoring import Complexity, Score, SplitWeights, extra_parts, line_complexity, piece_errors
+from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
@@ -946,6 +947,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
     area_edge = area.buffer(1e-9)
     values = [b.value for b in bands]
     polys = [b.polygon for b in bands]
+    empty_polys = [shapely.Polygon() for _ in range(64)]
     radii = SNAP_RADII_KM if points is not None else (0.0,)
     has_rings = any(is_closed(p) for p in contour_parts)
     # Lines first: polylines of a few corners (``A/B/C``), a closed isobar
@@ -956,13 +958,28 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
     if has_rings:
         tiers.append((SNAP_SHAPES, [("circle", None), ("fitted", 5), ("fitted", 1)]))
     seen = set()
+    face_cache: dict = {}  # faces and bands met before, see straight_piece
+    parts_cache: dict = {}  # lines drawn before, see make_parts
+    plan_cache: dict = {}
+    cells_x, cells_y, cells_hi, cells_lo = grid.xx[cells], grid.yy[cells], hi[cells], lo[cells]
+    band_errors: dict = {}  # (cells of a band, value) -> ErrorStats
+    band_parts: dict = {}  # band polygon -> its extra parts
+
+    def part_memo(p):
+        """``(WKB of the line, its cutter inside the area)`` of one drawn line."""
+        got = p.memo.get("written")
+        if got is None:
+            got = p.memo["written"] = (p.line.wkb, shapely.intersection(p.cutter, area_edge))
+        return got
 
     def evaluate(parts, use_values=values):
         """``(score, result)`` for one drawing, or ``None`` when it breaks a rule."""
-        use_polys = polys + [shapely.Polygon()] * (len(use_values) - len(polys))
+        use_polys = polys if len(use_values) == len(polys) else (
+            polys + empty_polys[: len(use_values) - len(polys)]
+        )
         out = straight_piece(
-            area, zone, step, grid.xx[cells], grid.yy[cells], hi[cells], lo[cells],
-            use_values, use_polys, parts, tol, max_diff, 0.0,
+            area, zone, step, cells_x, cells_y, cells_hi, cells_lo,
+            use_values, use_polys, parts, tol, max_diff, 0.0, face_cache,
         )
         if out is None:
             return None
@@ -972,23 +989,42 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
             for poly, v in zip(out.polygons, out.values)
         ):
             return None  # out between the sample points, along a split line
-        texts = {p.line.wkb: p.text for p in out.parts}
-        cutters = {p.line.wkb: shapely.intersection(p.cutter, area_edge) for p in out.parts}
+        texts = {part_memo(p)[0]: p.text for p in out.parts}
+        cutters = {part_memo(p)[0]: part_memo(p)[1] for p in out.parts}
         issued = [IssuedBand(sb.value, sb, poly) for sb, poly in zip(out.bands, out.polygons)]
         trial = Piece(
             piece.area_id, piece.start, piece.end, issued, out.lines,
             part_texts=texts, part_cutters=cutters,
         )
-        clauses, unwritten = plan(trial)
+        clauses, unwritten = plan(trial, plan_cache)
         if unwritten:
             return None  # part of a band the message could not describe
         used = {ln.wkb for c in clauses for ln in c.lines}
-        if any(p.line.wkb not in used for p in out.parts):
+        if any(part_memo(p)[0] not in used for p in out.parts):
             return None  # a line on the map that the message leaves out
-        labels = [p.names for p in out.parts]
+        labels = [list(p.names) for p in out.parts]
         corners, unnamed = line_complexity(labels)
-        cx = Complexity(len(out.bands), corners, unnamed, extra_parts(out.polygons, min_part))
-        score = Score([cx], piece_errors(out.values, out.cell_band, samples)).total(w)
+        extra = 0
+        for poly in out.polygons:
+            if id(poly) not in band_parts:
+                band_parts[id(poly)] = (poly, extra_parts([poly], min_part))
+            extra += band_parts[id(poly)][1]
+        cx = Complexity(len(out.bands), corners, unnamed, extra)
+        if out.band_cells is None:
+            errors = piece_errors(out.values, out.cell_band, samples)
+        else:
+            # The same sums as piece_errors, band by band in the same order;
+            # a band that holds the same cells at the same value as one met
+            # before has the same sums.
+            errors = ErrorStats()
+            for j, (v, held) in enumerate(zip(out.values, out.band_cells)):
+                stats = band_errors.get((held, v))
+                if stats is None:
+                    sel = out.cell_band == j
+                    stats = band_errors[(held, v)] = ErrorStats.of(v - samples[sel]) if sel.any() else False
+                if stats:
+                    errors = errors + stats
+        score = Score([cx], errors).total(w)
         return score, (issued, list(out.lines), labels, texts, cutters)
 
     for shapes, modes in tiers:
@@ -1002,7 +1038,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                         # The circles must not cross the other split lines as drawn.
                         open_parts = make_parts(
                             [p for p in contour_parts if not is_closed(p)], points, radius, zone,
-                            simplify_deg, max_points, area=area,
+                            simplify_deg, max_points, area=area, cache=parts_cache,
                         )
                         if open_parts is None:
                             continue
@@ -1012,7 +1048,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                         got_fit = fit_circles(
                             contour_parts, polys, values, grid.xx[cells], grid.yy[cells],
                             hi[cells], lo[cells], tol, max_diff, area, points, radius,
-                            step_nm=angle, avoid=avoid,
+                            step_nm=angle, avoid=avoid, cache=parts_cache,
                         )
                         if got_fit is None:
                             continue
@@ -1024,6 +1060,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                     parts = make_parts(
                         contour_parts, points, radius, zone, simplify_deg, max_points,
                         "circle" if fitted else ring_mode, None if fitted else angle, area, None, fitted,
+                        parts_cache,
                     )
                     if parts is None:
                         continue
@@ -1059,7 +1096,7 @@ def _snap_parts(grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol
                     trial_over = {**overrides, (n, i): r}
                     parts = make_parts(
                         contour_parts, points, radius, zone, simplify_deg, max_points,
-                        ring_mode, angle, area, trial_over,
+                        ring_mode, angle, area, trial_over, cache=parts_cache,
                     )
                     if parts is None:
                         continue
@@ -1127,14 +1164,31 @@ def _grown(geom: BaseGeometry) -> tuple[BaseGeometry, np.ndarray]:
     return grown, bounds
 
 
+_touch_cache: dict[tuple[int, int], tuple[BaseGeometry, BaseGeometry, bool]] = {}
+_union_cache: dict[tuple, tuple] = {}
+
+
 def _touches(a: BaseGeometry, b: BaseGeometry) -> bool:
-    """``shapely.intersects(a.buffer(1e-6), b)``, skipping pairs whose boxes are apart."""
+    """``shapely.intersects(a.buffer(1e-6), b)``, skipping pairs whose boxes are apart.
+
+    The answer for a pair of geometry objects is kept (the entry holds on
+    to both, so their ids are not reused): the neighbour step asks about
+    the same pairs on every retry. :func:`solve` clears it when it is done.
+    """
+    hit = _touch_cache.get((id(a), id(b)))
+    if hit is not None:
+        return hit[2]
     grown, gb = _grown(a)
     bb = b.bounds
     # Disjoint bounding boxes cannot intersect: same answer, no GEOS call.
     if bb[0] > gb[2] or bb[2] < gb[0] or bb[1] > gb[3] or bb[3] < gb[1]:
-        return False
-    return bool(shapely.intersects(grown, b))
+        out = False
+    else:
+        out = bool(shapely.intersects(grown, b))
+    if len(_touch_cache) > 2_000_000:
+        _touch_cache.clear()
+    _touch_cache[(id(a), id(b))] = (a, b, out)
+    return out
 
 
 def _neighbour_edges(pieces: list[Piece]):
@@ -1143,26 +1197,57 @@ def _neighbour_edges(pieces: list[Piece]):
     edges = []
     for pi, p in enumerate(pieces):
         edges += [((pi, j), (pi, j + 1)) for j in range(len(p.bands) - 1)]
-    for a, b in itertools.combinations(list(nodes), 2):
-        if a[0] == b[0]:
+    # Pairs of bands of different areas whose periods overlap, in the
+    # order of the bands (piece by piece, then band by band).
+    for ia, pa in enumerate(pieces):
+        later = [
+            (ib, pb) for ib, pb in enumerate(pieces[ia + 1:], ia + 1)
+            if pb.bands and pa.area_id != pb.area_id and _overlaps(pa, pb)
+        ]
+        if not later:
             continue
-        pa, pb = pieces[a[0]], pieces[b[0]]
-        if pa.area_id == pb.area_id or not _overlaps(pa, pb):
-            continue
-        ga, gb = nodes[a].polygon, nodes[b].polygon
-        if ga.is_empty or gb.is_empty:
-            continue
-        if _touches(ga, gb):
-            edges.append((a, b))
+        for ja, band_a in enumerate(pa.bands):
+            ga = band_a.polygon
+            if ga.is_empty:
+                continue
+            for ib, pb in later:
+                for jb, band_b in enumerate(pb.bands):
+                    gb = band_b.polygon
+                    if gb.is_empty:
+                        continue
+                    if _touches(ga, gb):
+                        edges.append(((ia, ja), (ib, jb)))
     return nodes, edges
+
+
+def _bands_union(piece: Piece) -> tuple[BaseGeometry, BaseGeometry]:
+    """The union of a piece's band polygons, and that union grown by 1e-6.
+
+    Kept by the polygons' ids (the entry holds on to them): the neighbour
+    step asks for the same pieces again and again.
+    """
+    polys = [b.polygon for b in piece.bands]
+    key = tuple(id(g) for g in polys)
+    hit = _union_cache.get(key)
+    if hit is None:
+        joined = shapely.unary_union(polys)
+        hit = _union_cache[key] = (polys, joined, [])
+    if not hit[2]:
+        hit[2].append(hit[1].buffer(1e-6))
+    return hit[1], hit[2][0]
 
 
 def _touching_pieces(pieces: list[Piece], pi: int) -> list[int]:
     out = []
-    geom = shapely.unary_union([b.polygon for b in pieces[pi].bands]).buffer(1e-6)
+    geom = _bands_union(pieces[pi])[1]
     for n, p in enumerate(pieces):
         if n != pi and _overlaps(p, pieces[pi]) and p.bands:
-            if shapely.intersects(geom, shapely.unary_union([b.polygon for b in p.bands])):
+            other = _bands_union(p)[0]
+            key = ("meets", id(geom), id(other))
+            hit = _union_cache.get(key)
+            if hit is None:
+                hit = _union_cache[key] = (geom, other, bool(shapely.intersects(geom, other)))
+            if hit[2]:
                 out.append(n)
     return out
 
@@ -1268,7 +1353,14 @@ def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="e
     """
     if cache is None or piece.high_ground_split or not piece.bands:
         return _finalise(grid, piece, tol, max_diff, points, weights, fold)
-    key = (
+    key = _finalise_key(piece, fold)
+    if key not in cache:
+        cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
+    return _copy_piece(cache[key])
+
+
+def _finalise_key(piece: Piece, fold: str = "edges") -> tuple:
+    return (
         piece.area_id,
         piece.start,
         piece.end,
@@ -1276,12 +1368,51 @@ def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="e
         tuple(piece.warnings),
         fold,
     )
-    if key not in cache:
-        cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
-    return _copy_piece(cache[key])
 
 
-def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None) -> list[Piece]:
+# Work handed to forked worker processes: set just before the fork, so the
+# workers find it in their copy of the module and nothing big is pickled.
+_shared: tuple | None = None
+
+
+def _can_fork() -> bool:
+    import multiprocessing
+
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
+def _in_workers(job, n_jobs: int, workers: int, shared: tuple) -> list:
+    """``[job(i) for i in range(n_jobs)]`` run in forked processes.
+
+    ``job`` reads its inputs from ``_shared``. The answers come back in
+    order, pickled (geometries as WKB, which keeps every coordinate bit for
+    bit), so they are the values the same calls give in this process.
+    """
+    import multiprocessing
+
+    global _shared
+    _shared = shared
+    try:
+        with multiprocessing.get_context("fork").Pool(min(workers, n_jobs)) as pool:
+            return pool.map(job, range(n_jobs), chunksize=1)
+    finally:
+        _shared = None
+
+
+def _finalise_job(i: int) -> Piece:
+    grids, jobs, tol, max_diff, points, weights = _shared
+    piece, fold = jobs[i]
+    return _finalise(grids[piece.area_id], piece, tol, max_diff, points, weights, fold)
+
+
+def _band_area_job(i: int):
+    grids, aids, start, end, tol, max_diff, bin_width, weights = _shared
+    solved: dict = {}
+    pieces = _band_area(grids[aids[i]], start, end, tol, max_diff, bin_width, 0, weights, False, solved)
+    return pieces, solved
+
+
+def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, workers: int = 1) -> list[Piece]:
     """Final geometry for every piece, folding stray band pieces where it is safe.
 
     Folding a piece at an area's edge into another value can make bands
@@ -1289,18 +1420,47 @@ def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None) -> 
     clash are redrawn folding only pieces inside the area, then not folding
     at all, before the clash is left to the neighbour step. ``cache`` (a
     dict kept for one :func:`solve`) lets repeated redraws be reused.
+
+    With ``workers`` above 1 the pieces not yet drawn that have a split are
+    drawn first, each in a forked process; the rest of the step then finds
+    them drawn. Each piece is drawn from its own area's grid alone, so the
+    drawings are the ones this process would make.
     """
+    parallel = workers > 1 and _can_fork()
+    drawn = cache if cache is not None or not parallel else {}
+
+    def draw_first(wanted: list[Piece], fold: str) -> None:
+        """Draw the pieces of ``wanted`` not yet drawn, in the workers."""
+        jobs = {}
+        for p in wanted:
+            if p.high_ground_split or len({int(b.value) for b in p.bands}) < 2:
+                continue
+            key = _finalise_key(p, fold)
+            if key not in drawn:
+                jobs.setdefault(key, (p, fold))
+        if len(jobs) > 1:
+            made = _in_workers(
+                _finalise_job, len(jobs), workers,
+                (grids, list(jobs.values()), tol, max_diff, points, weights),
+            )
+            drawn.update(zip(jobs, made))
+
+    if parallel:
+        draw_first(pieces, "edges")
     final = [
-        _finalise_cached(cache, grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces
+        _finalise_cached(drawn, grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces
     ]
     for fold in ("interior", "none"):
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
-        for i in {i for pa, _, pb, _ in breaks for i in (pa, pb)}:
+        again = {i for pa, _, pb, _ in breaks for i in (pa, pb)}
+        if parallel:
+            draw_first([pieces[i] for i in again], fold)
+        for i in again:
             p = pieces[i]
             final[i] = _finalise_cached(
-                cache, grids[p.area_id], p, tol, max_diff, points, weights, fold
+                drawn, grids[p.area_id], p, tol, max_diff, points, weights, fold
             )
     return final
 
@@ -1317,19 +1477,30 @@ def solve(
     refine_factor: int = REFINE,
     points=None,
     weights: SplitWeights | str | dict | None = None,
+    workers: int | None = None,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
     See :func:`_solve`. The buffered band outlines kept by :func:`_grown`
     are dropped when the solve ends, whether it succeeds or raises.
+
+    ``workers`` above 1 bands the areas and draws the pieces in that many
+    forked processes (see :func:`_finalise_all`); the answer is the same.
+    The default is 1, or the environment variable ``AREAQNH_WORKERS``.
+    Forking is not safe in a process that runs other threads (a threaded
+    web server), so leave it at 1 there.
     """
+    if workers is None:
+        workers = int(os.environ.get("AREAQNH_WORKERS", "1") or 1)
     try:
         return _solve(
             fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
-            refine_factor, points, weights,
+            refine_factor, points, weights, max(int(workers), 1),
         )
     finally:
         _buffer_cache.clear()
+        _touch_cache.clear()
+        _union_cache.clear()
 
 
 def _solve(
@@ -1344,6 +1515,7 @@ def _solve(
     refine_factor: int = REFINE,
     points=None,
     weights: SplitWeights | str | dict | None = None,
+    workers: int = 1,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -1378,6 +1550,18 @@ def _solve(
                 periods.setdefault((aid, level), {}),
             )
         return cache[key]
+
+    if workers > 1 and len(areas) > 1 and _can_fork():
+        # Every area is banded at the plain tolerance first, whatever
+        # happens next: do those in the workers.
+        aids = [a.id for a in areas]
+        made = _in_workers(
+            _band_area_job, len(aids), workers,
+            (grids, aids, start, end, tol, max_diff, bin_width, weights),
+        )
+        for aid, (pieces_, solved) in zip(aids, made):
+            cache[(aid, 0, False)] = pieces_
+            periods[(aid, 0)] = solved
 
     def area_pieces(aid: str) -> list[Piece]:
         return [
@@ -1454,12 +1638,12 @@ def _solve(
                 conflicts = [
                     f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
                 ]
-                final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
+                final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                 break
             continue
 
 
-        final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
+        final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
         breaks = _neighbour_breaks(final, max_diff)
         if not breaks:
             break
@@ -1501,7 +1685,7 @@ def _solve(
                 tighten[aid] = level
                 pieces, conflict = reconcile_all()
                 if conflict is None:
-                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
+                    trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                     if not _neighbour_breaks(trial, max_diff):
                         final = trial
                         break
@@ -1515,7 +1699,7 @@ def _solve(
             split_high[aid] = False
             pieces, conflict = reconcile_all()
             if conflict is None:
-                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn)
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                 if not _neighbour_breaks(trial, max_diff):
                     final = trial
                     continue
@@ -1536,7 +1720,7 @@ def _solve(
                 pieces, conflict = reconcile_all()
                 if conflict is not None:
                     continue
-                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights)
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, None, workers)
                 if _neighbour_breaks(trial, max_diff) or curved(trial) >= before:
                     continue
                 final = trial
