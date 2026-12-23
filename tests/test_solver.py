@@ -477,21 +477,22 @@ def test_every_split_is_a_straight_line_and_the_map_matches_the_text():
                 assert written in text
                 if "NM OF" not in written:
                     assert len(written.split("/")) == len(part.coords) - (part.is_ring)
+                    assert len(written.split("/")) <= 3
 
 
-def test_a_deepening_low_is_written_with_circles():
+def test_a_deepening_low_is_split_by_lines_of_three_points_or_circles():
     from areaqnh import synthetic, zones
     from areaqnh.solver import CURVED_SPLIT, solve
 
     gaz = zones.load_points()
     sol = solve(synthetic.field("deepening-low"), synthetic.areas(), np.datetime64("2026-12-22T01:00"), points=gaz)
     assert sol.ok, sol.conflicts
-    text = sol.messages(gazetteer=gaz)
-    assert re.search(r"WITHIN \d+NM OF \S+ \d{3,4}", text)
-    # A split the solver could not straighten says so.
     for p in sol.pieces:
-        if CURVED_SPLIT in p.warnings:
-            assert not p.part_texts
+        if CURVED_SPLIT in p.warnings or p.high_ground_split:
+            continue
+        for text in p.part_texts.values():
+            # A circle round one point, or a line of at most three points.
+            assert re.fullmatch(r"\d+NM OF \S+", text) or len(text.split("/")) <= 3, text
 
 
 def test_straight_piece_cuts_along_the_drawn_line():

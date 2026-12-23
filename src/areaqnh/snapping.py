@@ -29,9 +29,14 @@ from .bands import Band, best_value, feasible_interval, preferred_value
 from .geometry import Gazetteer, format_point, haversine_km, is_closed
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
-SNAP_SHAPES = ((0.25, 5), (0.5, 4), (1.0, 3))
-"""``(simplify_deg, max_points)`` pairs tried for each split line: the
-default detailed line, and two coarser ones with fewer corners."""
+MAX_LINE_POINTS = 3
+"""A split line has at most this many points (``A/B/C``), so it is easy to
+read out and to draw from the message."""
+
+SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))
+"""``(simplify_deg, max_points)`` pairs tried for each split line: the line
+of at most that many points that stays closest to the guide (``None``),
+a coarser one, and a straight line between two points."""
 
 
 @dataclass
@@ -45,9 +50,11 @@ class SnappedPiece:
     """Band index of each low-level cell passed to :func:`snap_piece`."""
 
 
-def line_vertices(line: LineString, simplify_deg: float = 0.25, max_points: int = 5):
+def line_vertices(line: LineString, simplify_deg: float | None = None, max_points: int = 3):
     """A few corners that describe ``line``; ``closed`` for rings."""
     closed = is_closed(line)
+    if simplify_deg is None:
+        simplify_deg = _tightest_simplify(line, max_points + (1 if closed else 0))
     coords = list(line.simplify(simplify_deg, preserve_topology=False).coords)
     if closed and len(coords) > 1 and coords[0] == coords[-1]:
         coords = coords[:-1]
@@ -59,6 +66,18 @@ def line_vertices(line: LineString, simplify_deg: float = 0.25, max_points: int 
         idx = np.linspace(0, len(coords) - 1, min(max_points, len(coords))).round().astype(int)
         coords = [coords[i] for i in idx]
     return [tuple(map(float, c)) for c in coords], closed
+
+
+def _tightest_simplify(line: LineString, max_points: int) -> float:
+    """The smallest simplification tolerance that leaves at most ``max_points`` corners."""
+    lo_t, hi_t = 0.0, 4.0
+    for _ in range(20):
+        t = (lo_t + hi_t) / 2
+        if len(line.simplify(t, preserve_topology=False).coords) <= max_points:
+            hi_t = t
+        else:
+            lo_t = t
+    return hi_t
 
 
 def snap_vertices(coords, gazetteer: Gazetteer | None, radius_km):
@@ -247,14 +266,12 @@ NM_KM = 1.852
 CIRCLE_STEP_NM = 5
 """Circle radii are written in whole multiples of this many nautical miles."""
 
-FALLBACK_SHAPES = ((0.1, 8),)
 
 EXTRA_CIRCLES = 3
 """Circles a fitted cyclone may have beyond its closed isobars."""
 EXTRA_CIRCLE_COST = 50.0
 """What one more circle (or one fewer) costs the fit, in NM of radius."""
-"""Line shapes with more corners, tried only when no shape in
-:data:`SNAP_SHAPES` gives a valid split."""
+
 
 
 @dataclass
@@ -442,7 +459,24 @@ def fit_circles(
         inside = bin_of < n_r
         np.maximum.at(b_hi, bin_of[inside], cells_hi[inside])
         np.minimum.at(b_lo, bin_of[inside], cells_lo[inside])
+        # The same, only for points inside the outermost closed isobar: past
+        # the last circle these must take the value outside the rings.
+        outer_poly = shapely.make_valid(Polygon(contour_parts[members[-1]]))
+        in_scope = inside & shapely.contains_xy(outer_poly, cells_x, cells_y)
+        s_hi = np.full(n_r + 1, -np.inf)
+        s_lo = np.full(n_r + 1, np.inf)
+        np.maximum.at(s_hi, bin_of[in_scope], cells_hi[in_scope])
+        np.minimum.at(s_lo, bin_of[in_scope], cells_lo[in_scope])
+        tail_hi = np.maximum.accumulate(s_hi[::-1])[::-1]
+        tail_lo = np.minimum.accumulate(s_lo[::-1])[::-1]
         within = [Polygon(circle_ring(cx, cy, max(r, step_nm) * NM_KM)).within(area) for r in radii_nm]
+        # Sample spacing, in bins: the nearest sample points a circle passes between.
+        if cells_x.size > 1:
+            gaps = np.diff(np.unique(np.round(cells_x, 9)))
+            spacing_nm = float(gaps.min()) / dx / NM_KM if gaps.size else step_nm
+        else:
+            spacing_nm = step_nm
+        pad = max(1, math.ceil(spacing_nm / step_nm))
         # A circle must not cross the other split lines (isobars that are
         # not rings round this centre): the region between would touch
         # values more than ``max_diff`` apart.
@@ -471,9 +505,15 @@ def fit_circles(
         for i in range(m + extra):
             j = inner[i] if i < m else None
             for a, (cost_a, _, (pv_lo, pv_hi)) in starts.items():
-                h, l = -np.inf, np.inf
+                # A ring also covers the points between the sample points
+                # next to its edges: widen it by one sample spacing.
+                a0 = max(a - pad, 0)
+                h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
+                l = float(b_lo[a0:a].min()) if a > a0 else np.inf
                 for b in range(a + 1, n_r):
-                    h, l = max(h, b_hi[b - 1]), min(l, b_lo[b - 1])
+                    top = min(b - 1 + pad, n_r - 1)
+                    h = max(h, float(b_hi[b - 1:top + 1].max()))
+                    l = min(l, float(b_lo[b - 1:top + 1].min()))
                     lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
                     hi_v = math.floor(l + tol + 1e-9) if l < np.inf else BIG
                     if lo_v > hi_v:
@@ -496,11 +536,16 @@ def fit_circles(
             if not starts:
                 break
         v_out = values[j_out]
+
+        def tail_ok(b: int) -> bool:
+            k = max(b - pad, 0)
+            return tail_hi[k] - v_out <= tol + 1e-9 and v_out - tail_lo[k] <= tol + 1e-9
+
         ends = [
             (c + (m - 1 - i) * EXTRA_CIRCLE_COST if i < m - 1 else c, i, b)
             for i in range(m + extra)
             for b, (c, _, (lo_v, hi_v)) in best[i].items()
-            if lo_v - max_diff <= v_out <= hi_v + max_diff
+            if lo_v - max_diff <= v_out <= hi_v + max_diff and tail_ok(b)
         ]
         if not ends:
             return None
@@ -763,6 +808,10 @@ def straight_piece(
             )
             if hint is not None:
                 order = [hint] + [j for j in order if j != hint]
+            else:
+                # Outside every circle: the bands inside them don't reach here.
+                ringed = {j for _, j, _ in fitted}
+                order = [j for j in order if j not in ringed] or order
         inside = shapely.contains_xy(face, cells_x, cells_y)
         pick = None
         for j in order:
