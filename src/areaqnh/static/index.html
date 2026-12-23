@@ -24,7 +24,6 @@
   <div class="seg" id="sources" role="group" aria-label="Data source">
     <button type="button" data-src="live" aria-pressed="true">ECMWF forecast</button>
     <button type="button" data-src="example" aria-pressed="false">Past events</button>
-    <button type="button" data-src="upload" aria-pressed="false">Your files</button>
   </div>
   <span class="pill" id="pill" role="status" aria-live="polite" hidden><i aria-hidden="true"></i><span id="pill-text"></span></span>
   <nav class="links" aria-label="Site">
@@ -45,13 +44,6 @@
         <label for="example-pick">Event <span class="tag tag-warn">Not the live forecast</span></label>
         <select id="example-pick"></select>
         <p class="hint" id="example-card"></p>
-      </div>
-      <div class="uploads box" id="uploads" hidden>
-        <label data-for="upload">Forecast field <span>.npz with lon, lat, times, qnh, elev_ft</span><input type="file" id="f-field" accept=".npz"></label>
-        <label>Areas <span>Optional .geojson with an id per area</span><input type="file" id="f-areas" accept=".geojson,.json"></label>
-        <label data-for="upload">Observations <span>Optional .csv with time, lon, lat, elev_ft, qnh</span><input type="file" id="f-obs" accept=".csv"></label>
-        <label data-for="upload">Place names <span>Optional .csv with name, lat, lon</span><input type="file" id="f-gaz" accept=".csv"></label>
-        <button class="btn btn-primary" type="button" id="run-upload">Solve</button>
       </div>
       <div class="live-actions" id="live-actions" hidden>
         <button class="btn" type="button" id="refresh-obs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Fetch latest BoM obs</button>

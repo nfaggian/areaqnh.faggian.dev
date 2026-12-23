@@ -2,9 +2,9 @@
 
 A small standard-library HTTP server. It serves the static page in
 ``areaqnh/static`` and one JSON endpoint, ``POST /api/solve``, which runs
-the solver on a synthetic scenario, a named past-event example or on
-uploaded files and returns the
-messages, the band polygons, isobars and the verification report.
+the solver on the live ECMWF forecast, a named past-event example or a
+synthetic test scenario, and returns the messages, the band polygons,
+isobars and the verification report.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import csv
 import io
 import json
 import mimetypes
-import tempfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -25,7 +24,6 @@ from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
 from . import examples, sources, synthetic, zones
-from .geometry import Gazetteer, Location
 from .labels import add_label_points
 from .scoring import SplitWeights
 from .solver import Area, Field, solve
@@ -127,17 +125,6 @@ def _parse_obs(text: str) -> list[Observation]:
     return out
 
 
-def _parse_gazetteer(text: str) -> Gazetteer:
-    try:
-        locs = [
-            Location(r["name"].strip(), float(r["lat"]), float(r["lon"]))
-            for r in csv.DictReader(io.StringIO(text))
-        ]
-    except (KeyError, ValueError) as exc:
-        raise BadRequest(f"gazetteer CSV needs columns name,lat,lon ({exc})") from exc
-    return Gazetteer(locs)
-
-
 LIVE_OBS_CSV = sources.CACHE_DIR / "bom-obs.csv"
 
 
@@ -153,25 +140,13 @@ def live_windows(now: np.datetime64 | None = None, count: int = 3) -> list[np.da
     return [start + np.timedelta64(180 * i, "m") for i in range(count)]
 
 
-def _parse_areas(doc) -> list[Area]:
-    try:
-        if isinstance(doc, str):
-            doc = json.loads(doc)
-        return [
-            Area(str(f["properties"]["id"]), shapely.make_valid(shape(f["geometry"])))
-            for f in doc["features"]
-        ]
-    except (KeyError, TypeError, ValueError) as exc:
-        raise BadRequest(f"areas GeoJSON needs features with an 'id' property ({exc})") from exc
-
-
 def _load_live(req: dict, fetch_field=None, fetch_obs=None):
     """Open-model forecast for a live window plus locally cached BoM obs."""
     if fetch_field is None:
         def fetch_field(*a, **kw):
             return sources.fetch_ecmwf_field(*a, grid=LIVE_GRID, **kw)
     fetch_obs = fetch_obs or sources.fetch_bom_observations
-    areas = _parse_areas(req["areas_geojson"]) if req.get("areas_geojson") else synthetic.areas()
+    areas = synthetic.areas()
     windows = live_windows()
     window = np.datetime64(str(req["window"]).rstrip("Z"), "m") if req.get("window") else windows[0]
     if window not in windows:
@@ -213,23 +188,7 @@ def _load_inputs(req: dict):
             raise BadRequest(f"unknown scenario {scenario!r}")
         fld = synthetic.field(scenario)
         return fld, synthetic.areas(), synthetic.observations(fld, seed=1), True
-
-    if not req.get("field_npz_b64") or not req.get("areas_geojson"):
-        raise BadRequest("pick a scenario, or upload a field (.npz) and areas (.geojson)")
-    try:
-        raw = base64.b64decode(req["field_npz_b64"], validate=True)
-    except ValueError as exc:
-        raise BadRequest("field upload is not valid base64") from exc
-    with tempfile.NamedTemporaryFile(suffix=".npz") as tmp:
-        tmp.write(raw)
-        tmp.flush()
-        try:
-            fld = Field.load(tmp.name)
-        except Exception as exc:  # noqa: BLE001 - report any load problem to the page
-            raise BadRequest(f"could not read the field file: {exc}") from exc
-    areas = _parse_areas(req["areas_geojson"])
-    obs = _parse_obs(req["obs_csv"]) if req.get("obs_csv") else []
-    return fld, areas, obs, False
+    raise BadRequest("pick the live forecast, a past event or a test scenario")
 
 
 ERROR_SCALE = 20  # int8 steps per hPa: 0.05 hPa resolution, +/-6.35 hPa range
@@ -351,7 +310,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         source = "live"
     else:
         fld, areas, obs, synthetic_obs = _load_inputs(req)
-        source = "example" if req.get("example") else "synthetic" if synthetic_obs else "upload"
+        source = "example" if req.get("example") else "synthetic"
         windows = _available_windows(fld)
         if not windows:
             raise BadRequest(
@@ -366,9 +325,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     margin = float(req.get("margin", 0) or 0)
     if not 0 <= margin < 5:
         raise BadRequest("margin must be at least 0 and below 5 hPa")
-    if req.get("gazetteer_csv"):
-        gaz = _parse_gazetteer(req["gazetteer_csv"])
-    elif req.get("points", True):
+    if req.get("points", True):
         gaz = zones.load_points()
     else:
         gaz = None
@@ -409,7 +366,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     notes = []
     if {a.id for a in areas} == {a.id for a in zones.load_zones()}:
         notes.append(zones.ZONES_NOTE)
-    if gaz is not None and not req.get("gazetteer_csv"):
+    if gaz is not None:
         notes.append(zones.POINTS_NOTE)
 
     return {
@@ -453,7 +410,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
             [r["name"], round(float(r["lon"]), 4), round(float(r["lat"]), 4), r["kind"]]
             for r in zones.point_rows()
         ]
-        if gaz is not None and not req.get("gazetteer_csv")
+        if gaz is not None
         else [],
         "tolerance_hpa": 5 - margin,
     }
