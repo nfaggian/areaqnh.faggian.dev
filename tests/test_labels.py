@@ -1,8 +1,8 @@
 import json
 
-from shapely.geometry import MultiPolygon, Point, Polygon, box, mapping, shape
+from shapely.geometry import MultiPolygon, Point, box, mapping, shape
 
-from areaqnh import web, zones
+from areaqnh import web
 from areaqnh.labels import add_label_points, piece_points, region_points
 
 

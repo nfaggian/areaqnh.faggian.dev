@@ -69,13 +69,14 @@ def check_steps(sol, steps, tol=5.0):
             assert sorted(won["text"]) == sorted(p.part_texts.values())
         elif len(p.bands) > 1 and not p.high_ground_split:
             assert q["strips"], f"area {p.area_id}: a split with no record of how it was drawn"
-    for aid, a in steps.items():
+    for _aid, a in steps.items():
         one = a["one_value"]
         if one.get("fits"):
             assert one["lower"] <= one["upper"]
         rows = a["time_splits"] or []
         assert sum(r["chosen"] for r in rows) <= 1
-        if rows and any(r["chosen"] for r in rows) and not a["split_high"] and not any(q["strips"] for q in a["pieces"]):
+        strips = any(q["strips"] for q in a["pieces"])
+        if rows and any(r["chosen"] for r in rows) and not a["split_high"] and not strips:
             chosen = next(r for r in rows if r["chosen"])
             assert chosen["periods"] == [q["period"] for q in a["pieces"]]
         assert a["checks"]["neighbours"] == all(n["ok"] for n in a["neighbours"])

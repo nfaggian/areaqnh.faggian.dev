@@ -44,6 +44,14 @@ REST 997
   time step of an hour or less covering the window, plus terrain
   elevation `elev[y, x]` in feet AMSL.
 * **Window** start hour (UTC), default 3-hour length.
+* **Margin** (optional, default 0): hPa of the ±5 hPa budget held back for
+  forecast error. The solver then works to `tol = 5 - margin` everywhere
+  below where this file says "the tolerance"; the neighbour limit stays
+  5 hPa.
+
+The live field is ECMWF IFS open data on a 0.25 degree grid (the default)
+or a 0.1 degree grid (`--grid 0.1`); see "Model terrain and QNH" for how
+QNH is worked out from it.
 
 Only points below 1,000 ft count (the "low-level points"). The rule is
 about every point, not only grid nodes, so the field is treated as bilinear
@@ -180,13 +188,14 @@ one band at a time, each as close as possible to its own error-minimising
 value, re-propagating after each choice. If propagation empties an
 interval, the clashing area is re-banded to a tolerance 1 hPa stricter
 (narrower bands, each accepting more values under the real tolerance) and
-the step is retried, up to 4 hPa stricter. A stricter level is never used
+the step is retried, up to `tol - 1` stricter (4 hPa with no margin). A stricter level is never used
 when it would leave any period of that area with no banding (a fast-changing
 area whose range over an hour exceeds twice the stricter tolerance): the
 area keeps its last workable level and another area at the clash is tried.
-When nothing more can be tightened the solver reports the neighbour
-conflict rather than issuing a non-compliant forecast, and the areas keep
-their forecasts.
+When nothing more can be tightened, the values are still fixed and
+issued, but the clash is listed in `Solution.conflicts`, `Solution.ok` is
+False and `areaqnh solve` exits with status 2, so a forecaster can set
+those areas by hand.
 
 Once the clashes are resolved, every tightened area is relaxed again to the
 loosest level at which the whole solution still meets the neighbour rule
@@ -203,10 +212,16 @@ split draws a four-cornered box (the smallest rotated rectangle round the
 low sample points, grown by one grid step): the box keeps the banded value,
 and the rest of the area becomes a band of its own that accepts any value
 within 30 hPa of its median QNH, subject to the neighbour rule (also against
-the box). This applies only when the low ground takes one value and the
-high ground is at least a tenth of the area. The message then reads, for
+the box). This applies only when the low ground takes one value, low-ground sample
+points are at most half of the area's sample points, the high ground is
+at least a tenth of the area, and every period of the area can be split
+this way. The message then reads, for
 example, `AREA 66: W OF 2353S11630E/YGIF 1006, REST 1011`. A split that is
-no longer needed once the clashes are resolved is dropped again.
+no longer needed once the clashes are resolved is dropped again. The box's
+edges are drawn as they are and do not go through the straight-split step
+below; the message writes them with up to four corners, each moved onto a
+named point within 25 km where there is one, so its text can differ a
+little from the drawn box.
 
 ## Final boundaries
 
@@ -251,8 +266,9 @@ Two checks run on the final geometry:
    value above the tolerance is a conflict.
 
 Limits: the field between nodes is assumed bilinear, and the sample points
-are 4 per grid step, so a point between samples can exceed the reported
-worst error by a small amount (second order in the sample spacing).
+are 4 per grid step (12 per step along split lines, see "Straight
+splits"), so a point between samples can exceed the reported worst error
+by a small amount (second order in the sample spacing).
 
 ## Message output
 
@@ -267,15 +283,14 @@ The header always carries the full window (`01/04`, `04/07`, ...), the only
 validity periods the BoM guide uses. The guide says a window may be split
 in time but shows no format for it, so an area with a time split gets one
 line per part, its period first, inside the window's message: no area
-drops out of the message for its window. A line written with named points
-must still describe a region: a ring needs three distinct points and an
-open line two; when snapping to named points would leave fewer (a small
-ring round a low), the corners are written as coordinates.
+drops out of the message for its window.
 
-Lines are the band boundaries (contours), simplified and written as
-coordinates (`2730S13115E`, minutes dropped when zero) or snapped to named
-locations from an optional gazetteer (ICAO codes, PCA waypoints). `SIDE`
-is the compass direction from the line to the band. `AMD` is prefixed for
+Each split line carries its own text from the step that drew it ("Straight
+splits" below): `A/B/C` for a straight line through named points (ICAO
+codes, navaids) or coordinates (`2730S13115E`, minutes dropped when zero),
+or `30NM OF YPPD` for a circle. The one exception is the high-ground box
+("Neighbouring areas"), described from its drawn edges. `SIDE` is the
+compass direction from the line to the band. `AMD` is prefixed for
 amendments.
 
 A band is not always one region. A trough leaves the higher band on both
@@ -294,7 +309,10 @@ that it never puts part of a band under another band's value:
 So a band in two parts appears twice (`SE OF a 1007, NW OF b 1007, REST
 1004`), and a trough band is `BETWEEN a AND b 1003, REST 1007`. Because
 each region is bounded exactly by the lines named, the text and the
-GeoJSON polygons describe the same split.
+GeoJSON polygons describe the same split, with two small differences: a
+corner written as a coordinate is drawn at its exact position but written
+to the minute (strip lines are drawn as written), and the high-ground box
+is written from its edges as described above.
 
 One case cannot be written: a region with no boundary line inside the
 area (a detached part of the area lying wholly in one band). The text
@@ -327,8 +345,8 @@ A drawing is used only when
 * every line separates one pair of consecutive values, and the message
   describes every part of every band with every line drawn.
 
-So the map and the text show the same lines, and the accuracy check runs
-on them.
+So the map and the text show the same lines (up to the rounding of
+coordinates to the minute), and the accuracy check runs on them.
 
 The guide lines are tried in turn:
 
@@ -373,11 +391,13 @@ the split is fixed first and the area is banded along it.
 * *Parallel lines*: twelve directions, lines of two points half a grid
   step apart at their closest. Each line is written by two coordinates (to
   the minute, and drawn as written) or, where it still holds, by two named
-  points near it.
-* *Circles round the low*: the centre is the low the isobars curve round
-  (a minimum of the period's mean QNH on or within 8° of the area), moved
-  by up to half a degree to where the QNH is most nearly the same along
-  each circle; radii are multiples of 5 NM.
+  points within 15 km (then 30 km) of it and at least a degree apart.
+* *Circles round the low*: the centre is a low the isobars curve round (a
+  minimum of the period's mean QNH on or within 8° of the area, lower than
+  everything within 1.5° and not on the edge of that search; the three
+  deepest are tried), moved by up to about half a degree to where the QNH
+  is most nearly the same along each circle, and onto a named point when
+  one is within 15 km; radii are multiples of 5 NM.
 * *Circles inside lines*: circles out to 30-400 NM, and parallel lines
   beyond them that leave the circles whole inside one strip. Far from a
   cyclone the QNH no longer follows circles round it.
@@ -401,15 +421,42 @@ miles).
 A plan is used only once it is drawn and passes every check the other
 pieces pass: all low-level sample points and the points along the split
 lines within the tolerance, touching bands within the neighbour limit,
-lines that do not meet inside the area. If a piece cannot be drawn over
-its own period, the area's window is split in time again (fewest periods
-first) and each period is drawn as strips. Several such areas side by
-side are taken in every order until one order leaves none out.
+lines that do not meet inside the area. At most eight plans of one shape
+are drawn in full before the next shape is tried. If a piece cannot be
+drawn over its own period, the area's window is split in time again
+(fewest periods first) and each period is drawn as strips. Several such
+areas side by side are taken in turn: up to three in every order, more in
+the given order and its reverse, until one order leaves none out.
 
 Only if all of that fails does the piece get no forecast (`AREA 68: NIL`
 in the message); it is then reported as a conflict, like a neighbour
 clash, for a forecaster to set by hand. No hard case in the test set
 needs it.
+
+## Solving options
+
+These change how fast the answer comes, never the rules it meets.
+
+* **Coarse first** (`solve(..., coarse=2)`, or the environment variable
+  `AREAQNH_COARSE=2`; off by default). The window is solved on a coarser
+  grid of sample points (2 per grid step instead of 4), then every issued
+  band is checked at every sample point of the full grid, out along its
+  split lines as in "Final boundaries". If any band is over the tolerance
+  on the full grid where the coarse grid had it within, the window is
+  solved again on the full grid. It is about 1.7 times faster on the hard
+  cases and can give a different (still valid) forecast, so it is not the
+  default.
+* **Workers** (`solve(..., workers=n)`, or `AREAQNH_WORKERS=n`; default 1).
+  Areas are banded and drawn in `n` forked processes. The answer is the
+  same. Forking is not safe in a process that runs other threads, so leave
+  it at 1 for the web server.
+* **Solver record** (`areaqnh.trace`). The web page's Solver tab turns on
+  a record of each step (time splits, bands, the lines tried and why each
+  was kept or dropped, the neighbour step). Nothing the solver computes
+  reads it, and the hard-case tests solve every window with it on and off
+  and check the forecasts are identical.
+
+Neither option is a flag on the command line.
 
 ## Verification
 
@@ -443,10 +490,20 @@ every grid point. A plain standard-lapse hypsometric inversion ignores the
 Assumption: the 2 m temperature is used for `T*`. ECMWF takes `T*` from the
 lowest model level, which the open data does not carry, so a residual
 error remains where the two differ (about 0.35% of the height per kelvin).
+The height worked out this way is averaged over the forecast steps used.
+
+The 0.1 degree files carry the model's own orography (surface geopotential
+`z` at step 0), so on that grid the height is read, not inferred.
+
+Downloaded fields (ECMWF and Open-Meteo) are rounded to 0.001 hPa of QNH
+and 0.01 ft of height, so that every machine gives the same forecast from
+the same files: processors differ in the last bits of exponentials, and
+the solver's choices can turn on those bits where two options tie.
 
 ## Defaults and assumptions
 
-* Python 3.11+, numpy, shapely, contourpy.
+* Python 3.11+, numpy, shapely, contourpy; `ecmwf-opendata` and `eccodes`
+  (the `live` extra) for downloading the forecast.
 * Time-split candidates use whole hours, matching the HH/HH format.
 * The low-level threshold is strictly below 1,000 ft.
 * Zones are approximate, traced from the BoM guide's map

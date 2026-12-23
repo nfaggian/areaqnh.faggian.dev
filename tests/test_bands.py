@@ -71,13 +71,13 @@ def _brute_force(hi, lo, tol=5, max_diff=5):
         for cuts in itertools.combinations(range(1, n), k - 1):
             bounds = [0, *cuts, n]
             groups = [(hi[a:b].max(), lo[a:b].min()) for a, b in zip(bounds, bounds[1:])]
-            ranges = [feasible_interval(h, l, tol) for h, l in groups]
+            ranges = [feasible_interval(h, low, tol) for h, low in groups]
             if any(a > b for a, b in ranges):
                 continue
             for vals in itertools.product(*[range(a, b + 1) for a, b in ranges]):
                 if any(abs(y - x) > max_diff for x, y in zip(vals, vals[1:])):
                     continue
-                err = max(max(h - v, v - l) for (h, l), v in zip(groups, vals))
+                err = max(max(h - v, v - low) for (h, low), v in zip(groups, vals))
                 key = (k, err)
                 if best is None or key < best:
                     best = key

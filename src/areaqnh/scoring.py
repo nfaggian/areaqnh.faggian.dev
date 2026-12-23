@@ -57,9 +57,6 @@ class SplitWeights:
     error)."""
     max_extra_bands: int = 0
     """How many bands beyond the fewest to consider in each period."""
-    slack: float = 1.0
-    """Candidates whose quick estimate is more than this above the best
-    estimate are not drawn and scored in full."""
 
     @classmethod
     def parse(cls, text: str | dict | None) -> "SplitWeights":

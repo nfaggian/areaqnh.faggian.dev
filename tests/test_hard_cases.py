@@ -17,6 +17,7 @@ import pytest
 import shapely
 
 from areaqnh import sources
+
 from hardcases import rules, run
 from hardcases.cases import CASES, data_name
 
@@ -85,10 +86,10 @@ def test_the_forecast_test_covers_every_case():
 
 @pytest.mark.parametrize(("name", "grid", "window"), _params(per_rule=False))
 def test_split_shapes(name, grid, window):
-    """Splits are straight lines or polylines; closed splits only where needed.
+    """Splits are straight lines; closed splits only where needed.
 
-    Reported (as an expected failure with the details) until the
-    straight-split work lands and ``rules.SPLIT_SHAPES_ENFORCED`` is set.
+    Reported (as an expected failure with the details) while
+    ``rules.SPLIT_SHAPES_ENFORCED`` is False.
     """
     r = run.result(name, grid, window)
     notes = r.report.split_notes
@@ -117,6 +118,7 @@ def test_solver_view_leaves_the_forecast_unchanged(name, grid, window):
     from areaqnh import trace
     from areaqnh.explain import explain
     from areaqnh.solver import solve
+
     from test_trace import _same, check_steps
 
     case = CASES[name]
