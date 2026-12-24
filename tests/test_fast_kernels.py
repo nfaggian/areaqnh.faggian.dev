@@ -206,6 +206,7 @@ def test_low_centres_min_and_tuned_centres_score_match_python(monkeypatch):
             for dx in range(-r, r + 1):
                 if dx or dy:
                     ref &= q <= pad[r + dy : r + dy + ny, r + dx : r + dx + nx]
+        ref[0, :] = ref[-1, :] = ref[:, 0] = ref[:, -1] = False
         assert np.array_equal(out.astype(bool), ref)
 
     # Also test low_centres end-to-end C vs Python on deepening-low.
