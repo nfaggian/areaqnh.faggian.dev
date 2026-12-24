@@ -83,7 +83,7 @@ def test_neighbours_filters_time_empty_distance_and_deduplicates():
     t3 = WINDOW + np.timedelta64(3, "h")
 
     def _band(v, poly):
-        return IssuedBand(v, Band(v, v, v, float(v), float(v), float(v), float(v), 10), poly)
+        return IssuedBand(v, Band(v, v, v, v, float(v), float(v), float(v), float(v), 10), poly)
 
     p1 = Piece("A", t0, t2, [_band(1010, box(0, 0, 1, 1)), _band(1010, Polygon())], [])
     p2 = Piece("B", t1, t3, [_band(1018, box(1, 0, 2, 1))], [])  # overlaps in time & touches -> diff 8 (violation)
