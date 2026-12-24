@@ -209,7 +209,7 @@ class PointTest:
         for p in parts:
             got = p.memo.get("point test")
             if got is None:
-                line = p.noding if p.noding is not None else p.cutter
+                line = p.whole
                 if line.geom_type != "LineString":
                     return UNKNOWN
                 xy = shapely.get_coordinates(line)

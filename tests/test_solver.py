@@ -521,7 +521,7 @@ def test_straight_piece_cuts_along_the_drawn_line():
     coords = [(2.0, 0.5), (2.0, 1.5)]  # straight, inside the area
     cutter, noding = _open_cutter(coords, zone)
     part = SplitPart(shapely.LineString(coords), ["A", "B"], "A/B", cutter, noding=noding)
-    out = straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6, 0.0)
+    out = straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6)
     assert out is not None
     west, east = out.polygons
     # The line runs on to the area's edge: the split is exactly at x = 2.
@@ -530,7 +530,7 @@ def test_straight_piece_cuts_along_the_drawn_line():
     coords = [(3.0, 0.5), (3.0, 1.5)]
     cutter, noding = _open_cutter(coords, zone)
     part = SplitPart(shapely.LineString(coords), ["A", "B"], "A/B", cutter, noding=noding)
-    assert straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6, 0.0) is None
+    assert straight_piece(area, zone, 0.25, x, y, q, q, [1003, 1009], [left, right], [part], 5, 6) is None
 
 
 # ------------------------------------------------- connected components

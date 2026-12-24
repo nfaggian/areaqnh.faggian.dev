@@ -102,16 +102,11 @@ def _tightest_simplify(line: LineString, max_points: int) -> float:
     return hi_t
 
 
-def snap_vertices(coords, gazetteer: Gazetteer | None, radius_km):
-    """Move corners onto the nearest named point within ``radius_km``.
-
-    ``radius_km`` is one radius for every corner, or a function of the
-    corner's index that gives each its own.
-    """
+def snap_vertices(coords, gazetteer: Gazetteer | None, radii: tuple):
+    """Move each corner onto the nearest named point within its radius (km)."""
     out, labels = [], []
-    for i, (lon, lat) in enumerate(coords):
+    for (lon, lat), r in zip(coords, radii):
         loc = None
-        r = radius_km(i) if callable(radius_km) else radius_km
         if gazetteer is not None and r > 0:
             loc = gazetteer.nearest(lon, lat, r)
         if loc is not None:
@@ -171,7 +166,6 @@ EXTRA_CIRCLE_COST = 50.0
 """What one more circle (or one fewer) costs the fit, in NM of radius."""
 
 
-
 @dataclass
 class SplitPart:
     """One written split line: a straight line of up to three points, or a circle."""
@@ -199,6 +193,11 @@ class SplitPart:
     """Values worked out from this part alone (its WKB, sample points and
     the like), kept by the code that needs them. Never part of the result."""
 
+    @property
+    def whole(self) -> BaseGeometry:
+        """What cuts the zone into faces: ``noding``, or ``cutter`` without one."""
+        return self.noding if self.noding is not None else self.cutter
+
 
 @dataclass
 class StraightPiece:
@@ -208,7 +207,6 @@ class StraightPiece:
     lines: list[BaseGeometry | None]
     parts: list[SplitPart]
     cell_band: np.ndarray
-    radius_km: float
     band_cells: list | None = None
     """One key per band, when the caller passed a cache: two results of
     one piece whose bands have the same key hold the same cells there.
@@ -772,20 +770,20 @@ def make_parts(
                 return None
             out.append(made)
             continue
-        if closed and ring_mode == "line":
+        if closed:
             ends = memo(
                 ("ring line", pid(part), angle), lambda: _ring_as_line(part, cut_area, angle)
             )
             if ends is None:
                 return None
-            corners, closed = ends, False
+            corners = ends
         # The radius of each corner decides where it goes.
         radii = tuple(
             overrides.get((n, i), radius_km) if overrides else radius_km for i in range(len(corners))
         )
-        key = ("part", tuple(corners), closed, radii)
+        key = ("part", tuple(corners), radii)
         if key not in cache:
-            cache[key] = _drawn_part(corners, closed, gazetteer, radii, zone)
+            cache[key] = _drawn_part(corners, gazetteer, radii, zone)
         made = cache[key]
         if made is None:
             return None
@@ -801,40 +799,15 @@ def make_parts(
     return out
 
 
-def _drawn_part(corners, closed: bool, gazetteer, radii: tuple, zone: BaseGeometry) -> SplitPart | None:
-    """The line through ``corners``, each snapped within its radius.
-
-    :func:`make_parts` turns every closed isobar into a straight line or a
-    circle first, so ``closed`` is always False from the solver."""
-    snapped, names = snap_vertices(corners, gazetteer, lambda i: radii[i])
-    if closed:
-        if len(set(names)) < 3:
-            snapped, names = snap_vertices(corners, None, 0.0)
-        if len(set(names)) < 3:
-            return None
-        line = LineString(snapped + [snapped[0]])
-        cutter = shapely.make_valid(line.intersection(zone))
-        noding = line
-    else:
-        if len(snapped) < 2:
-            return None
-        line = LineString(snapped)
-        cutter, noding = _open_cutter(snapped, zone)
+def _drawn_part(corners, gazetteer, radii: tuple, zone: BaseGeometry) -> SplitPart | None:
+    """The line through ``corners``, each snapped within its radius."""
+    snapped, names = snap_vertices(corners, gazetteer, radii)
+    if len(snapped) < 2:
+        return None
+    cutter, noding = _open_cutter(snapped, zone)
     if cutter is None or cutter.is_empty:
         return None
-    return SplitPart(line, names, "/".join(names), cutter, noding=noding)
-
-
-def _faces(zone: BaseGeometry, cutters: list[BaseGeometry]) -> list[Polygon]:
-    noded = shapely.unary_union([zone.boundary, *cutters])
-    polys = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
-    out = []
-    for p in polys:
-        if p.area <= 1e-12:
-            continue
-        if zone.covers(p.representative_point()):
-            out.append(p.intersection(zone) if not zone.covers(p) else p)
-    return out
+    return SplitPart(LineString(snapped), names, "/".join(names), cutter, noding=noding)
 
 
 def _side_points(cutter: BaseGeometry, eps: float) -> tuple[np.ndarray, np.ndarray]:
@@ -1202,12 +1175,11 @@ def side_samples(part: SplitPart) -> tuple:
 
 
 def _part_segments(part: SplitPart) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Cached segment endpoints ``(sx0, sy0, sx1, sy1)`` of a part's noding line."""
+    """Cached segment endpoints ``(sx0, sy0, sx1, sy1)`` of a part's whole line."""
     hit = part.memo.get("segs")
     if hit is not None:
         return hit
-    geom = part.noding if part.noding is not None else part.cutter
-    hit = _geom_segments(geom)
+    hit = _geom_segments(part.whole)
     if hit is None:
         empty = np.empty(0, dtype=np.float64)
         hit = (empty, empty, empty, empty)
@@ -1368,12 +1340,11 @@ class _PieceState:
 
 
 def _cut_faces(st: _PieceState, zone: BaseGeometry, cutters: list[BaseGeometry]) -> list[_Face]:
-    """:func:`_faces` as :class:`_Face` records, reusing those met before.
+    """The faces that ``cutters`` cut the zone into, reusing those met before.
 
-    Each polygon that the noded lines make is looked up by its WKB. What
-    :func:`_faces` does with it (drop it, keep it, clip it to the zone)
-    depends on the polygon alone. A new face comes without its cells
-    (see :meth:`_Face.find_cells`).
+    Each polygon that the noded lines make is looked up by its WKB: whether
+    it is dropped, kept or clipped to the zone depends on the polygon alone.
+    A new face comes without its cells (see :meth:`_Face.find_cells`).
     """
     noded = shapely.unary_union([st.zone_boundary, *cutters])
     polys = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
@@ -1414,8 +1385,7 @@ def _pick_band(
     """The band ``face`` takes, or -1: the first in the face order that every cell allows.
 
     The face order is: bands that overlap the face, largest overlap first,
-    then the rest, nearest first, ties in index order (see
-    :func:`_face_order`). A value is allowed when every low-level cell in
+    then the rest, nearest first, ties in index order. A value is allowed when every low-level cell in
     the face is within the tolerance of it; the highest and lowest cell
     decide that (rounding keeps the order of ``hi - v`` over the cells).
     Only the allowed bands are compared, and their order among themselves
@@ -1514,7 +1484,6 @@ def straight_piece(
     parts: list[SplitPart],
     tol: float,
     max_diff: int,
-    radius_km: float,
     cache: dict | None = None,
 ) -> StraightPiece | None:
     """Bands drawn from straight split lines, or ``None`` when they break a rule.
@@ -1575,7 +1544,7 @@ def straight_piece(
             float(max_dy),
         ):
             return None
-    faces = _cut_faces(st, zone, [p.noding if p.noding is not None else p.cutter for p in parts])
+    faces = _cut_faces(st, zone, [p.whole for p in parts])
     if not faces:
         return None
     k = len(values)
@@ -1595,7 +1564,6 @@ def straight_piece(
         st.keys[("bands", ids)] = (len(st.keys), pbounds)
     pkey, pbounds = st.keys[("bands", ids)]
     key = st.key(("values", tuple(values), pkey))
-    limit = tol + 1e-9
     # The cells of faces not met before are looked for only once the
     # cheaper tests on the faces already known have passed.
     claimed = None
@@ -1839,8 +1807,7 @@ def straight_piece(
     for part in parts:
         idx = part.memo.get(st)
         if idx is None:
-            line = part.noding if part.noding is not None else part.cutter
-            idx = part.memo[st] = _near_lines(line, cells_x, cells_y, NEAR_LINE_DEG, st.rows)
+            idx = part.memo[st] = _near_lines(part.whole, cells_x, cells_y, NEAR_LINE_DEG, st.rows)
         if idx.size:
             near.append(idx)
     free = band_of < 0
@@ -1929,5 +1896,5 @@ def straight_piece(
     cell_band = remap[band_of]
     return StraightPiece(
         [values[j] for j in keep], bands, [regions[j].final for j in keep], out_lines, kept_parts,
-        cell_band, radius_km, [regions[j] for j in keep] if plain else None,
+        cell_band, [regions[j] for j in keep] if plain else None,
     )

@@ -1594,7 +1594,7 @@ def _snap_parts(
         )
         out = straight_piece(
             area, zone, step, cells_x, cells_y, cells_hi, cells_lo,
-            use_values, use_polys, parts, tol, max_diff, 0.0, face_cache,
+            use_values, use_polys, parts, tol, max_diff, face_cache,
         )
         if out is None:
             return None
