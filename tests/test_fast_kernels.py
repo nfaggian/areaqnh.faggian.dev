@@ -19,7 +19,7 @@ from areaqnh.geometry import poly_mask_grid, refine
 from areaqnh.scoring import ErrorStats, piece_errors
 from areaqnh.snapping import _CellRows, _geom_segments, _near_lines
 from areaqnh.solver import _AreaGrid, _components, _distance_to, _tidy_regions, solve
-from areaqnh.strips import _low_centres, _slab_stats, _strip_table
+from areaqnh.strips import _slab_stats, _strip_table, low_centres
 
 if os.environ.get("AREAQNH_NATIVE", "1") == "0":
     _fast = None
@@ -208,14 +208,14 @@ def test_low_centres_min_and_tuned_centres_score_match_python(monkeypatch):
                     ref &= q <= pad[r + dy : r + dy + ny, r + dx : r + dx + nx]
         assert np.array_equal(out.astype(bool), ref)
 
-    # Also test _low_centres end-to-end C vs Python on deepening-low.
+    # Also test low_centres end-to-end C vs Python on deepening-low.
     fld = synthetic.field("deepening-low")
     area = synthetic.areas()[0]
     end = WINDOW + np.timedelta64(3, "h")
-    c_centres = _low_centres(fld, area.polygon, WINDOW, end)
+    c_centres = low_centres(fld, area.polygon, WINDOW, end)
     with monkeypatch.context() as m:
         m.setattr(strips, "_fast", None)
-        py_centres = _low_centres(fld, area.polygon, WINDOW, end)
+        py_centres = low_centres(fld, area.polygon, WINDOW, end)
     assert c_centres == py_centres
 
     # 2. tuned_centres_score (OpenMP batch scoring)
