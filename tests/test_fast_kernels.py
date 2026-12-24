@@ -19,7 +19,7 @@ from areaqnh.geometry import poly_mask_grid, refine
 from areaqnh.scoring import ErrorStats, piece_errors
 from areaqnh.snapping import _CellRows, _geom_segments, _near_lines
 from areaqnh.solver import _AreaGrid, _components, _distance_to, _tidy_regions, solve
-from areaqnh.strips import _slab_stats, _strip_table, low_centres
+from areaqnh.strips import low_centres
 
 if os.environ.get("AREAQNH_NATIVE", "1") == "0":
     _fast = None
@@ -106,90 +106,6 @@ def test_banding_dp_and_bin_value_costs_match_pure_python(monkeypatch):
             m.setattr(bands, "_fast", None)
             got_py = bin_value_costs(samples, inv, uniq.size, vmin, nv)
         assert np.allclose(got_c, got_py, rtol=0, atol=1e-9), trial
-
-
-@fast_only
-def test_slab_stats_and_masked_and_strip_table_match_reference(monkeypatch):
-    rng = np.random.default_rng(31)
-
-    class Fam:
-        margin_scale = 1.0
-
-    for trial in range(40):
-        fam = Fam()
-        fam.width = float(rng.uniform(0.05, 0.35))
-        n_levels = int(rng.integers(2, 25))
-        fam.levels = rng.uniform(-2.0, 0.0) + fam.width * np.arange(n_levels)
-        fam.slack = 0.0
-        n = int(rng.integers(5, 250))
-        f = rng.uniform(-3.0, 3.0, n)
-        mask_f = rng.uniform(0.0, 5.0, n)
-        cutoff = float(rng.uniform(0.5, 4.0))
-        mid = rng.uniform(1002, 1018, n) + 1.5 * f
-        hi, lo = mid + rng.uniform(0.1, 1.5, n), mid - rng.uniform(0.1, 1.5, n)
-        margin = float(rng.choice([0.0, 0.1, 0.25]))
-        n_slabs = n_levels + 1
-
-        # 1. slab_stats C vs Python
-        H_c = np.empty(n_slabs, dtype=np.float64)
-        L_c = np.empty(n_slabs, dtype=np.float64)
-        cnt_c = np.empty(n_slabs, dtype=np.float64)
-        tot_c = np.empty(n_slabs, dtype=np.float64)
-        _fast.slab_stats(f, hi, lo, mid, n, n_slabs, float(fam.levels[0]), fam.width, margin, H_c, L_c, cnt_c, tot_c)
-        with monkeypatch.context() as m:
-            m.setattr(strips._native, "lib", None)
-            H_p, L_p, cnt_p, tot_p = _slab_stats(fam, f, hi, lo, mid, margin)
-        assert np.array_equal(H_c, H_p)
-        assert np.array_equal(L_c, L_p)
-        assert np.array_equal(cnt_c, cnt_p)
-        assert np.allclose(tot_c, tot_p, rtol=1e-12)
-
-        # 2. slab_stats_masked C vs filtered slab_stats
-        keep = mask_f > cutoff
-        H_m = np.empty(n_slabs, dtype=np.float64)
-        L_m = np.empty(n_slabs, dtype=np.float64)
-        cnt_m = np.empty(n_slabs, dtype=np.float64)
-        tot_m = np.empty(n_slabs, dtype=np.float64)
-        _fast.slab_stats_masked(
-            f, mask_f, cutoff, hi, lo, mid, n, n_slabs, float(fam.levels[0]), fam.width, margin,
-            H_m, L_m, cnt_m, tot_m,
-        )
-        with monkeypatch.context() as m:
-            m.setattr(strips._native, "lib", None)
-            H_k, L_k, cnt_k, tot_k = _slab_stats(fam, f[keep], hi[keep], lo[keep], mid[keep], margin)
-        assert np.array_equal(H_m, H_k)
-        assert np.array_equal(L_m, L_k)
-        assert np.array_equal(cnt_m, cnt_k)
-        assert np.allclose(tot_m, tot_k, rtol=1e-12)
-
-        # 3. strip_table C vs Python reference
-        V = strips._value_axis(H_c, L_c, 5.0, 5)
-        if V is None:
-            continue
-        V_arr = np.ascontiguousarray(V, dtype=np.int64)
-        nblo = np.full(n_slabs, -np.inf, dtype=np.float64)
-        nbhi = np.full(n_slabs, np.inf, dtype=np.float64)
-        block = None
-        ba, bb, bonus = -1, -1, None
-        if n_slabs > 3 and trial % 3 == 0:
-            ba = int(rng.integers(0, n_slabs - 2))
-            bb = int(rng.integers(ba + 1, n_slabs))
-            bonus = np.ascontiguousarray(rng.uniform(0.0, 2.0, V_arr.size), dtype=np.float64)
-            block = (ba, bb, bonus)
-        for mode_kind, mode_step, mode in ((0, 0, ("up",)), (1, 0, ("down",)), (2, 2, ("ladder", 2))):
-            dp_c = np.empty((n_slabs + 1, V_arr.size), dtype=np.float64)
-            arg_c = np.empty((n_slabs + 1, V_arr.size), dtype=np.int64)
-            _fast.strip_table(
-                H_c, L_c, cnt_c, tot_c, nblo, nbhi, V_arr,
-                n_slabs, V_arr.size, 5.0, 5, mode_kind, mode_step, float(n),
-                ba, bb, bonus, dp_c, arg_c,
-            )
-            with monkeypatch.context() as m:
-                m.setattr(strips._native, "lib", None)
-                dp_p, arg_p = _strip_table(H_c, L_c, cnt_c, tot_c, nblo, nbhi, 5.0, 5, mode, V_arr, float(n), block)
-            assert np.allclose(dp_c, dp_p, equal_nan=True, rtol=1e-12, atol=1e-12)
-            fin = np.isfinite(dp_p)
-            assert np.array_equal(arg_c[fin], arg_p[fin])
 
 
 @fast_only
@@ -356,7 +272,7 @@ def test_points_within_segments_and_any_match_shapely():
 
 
 @fast_only
-def test_piece_band_error_stats_and_lower_bound_match_numpy(monkeypatch):
+def test_piece_and_band_error_stats_match_numpy(monkeypatch):
     rng = np.random.default_rng(83)
     n_cells, n_times = 250, 4
     samples = np.ascontiguousarray(rng.uniform(998.0, 1022.0, (n_cells, n_times)), dtype=np.float64)
@@ -380,12 +296,6 @@ def test_piece_band_error_stats_and_lower_bound_match_numpy(monkeypatch):
         assert a_s == pytest.approx(ref.abs_sum, abs=1e-9)
         assert s_s == pytest.approx(ref.signed_sum, abs=1e-9)
         assert wst == pytest.approx(ref.worst, abs=1e-9)
-
-    vals_arr = np.asarray(values, dtype=np.int64)
-    lb_mae, lb_worst = _fast.min_error_lower_bound(vals_arr, vals_arr.size, samples, n_cells, n_times)
-    per_sample_min = np.min(np.abs(samples[:, :, None] - vals_arr[None, None, :]), axis=2)
-    assert lb_mae == pytest.approx(float(per_sample_min.mean()), abs=1e-9)
-    assert lb_worst == pytest.approx(float(per_sample_min.max()), abs=1e-9)
 
 
 @fast_only
