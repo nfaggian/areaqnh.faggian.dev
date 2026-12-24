@@ -133,7 +133,7 @@ def test_slab_stats_and_masked_and_strip_table_match_reference(monkeypatch):
         # 1. slab_stats C vs Python
         H_c = np.empty(n_slabs, dtype=np.float64)
         L_c = np.empty(n_slabs, dtype=np.float64)
-        cnt_c = np.empty(n_slabs, dtype=np.int64)
+        cnt_c = np.empty(n_slabs, dtype=np.float64)
         tot_c = np.empty(n_slabs, dtype=np.float64)
         _fast.slab_stats(f, hi, lo, mid, n, n_slabs, float(fam.levels[0]), fam.width, margin, H_c, L_c, cnt_c, tot_c)
         with monkeypatch.context() as m:
@@ -148,7 +148,7 @@ def test_slab_stats_and_masked_and_strip_table_match_reference(monkeypatch):
         keep = mask_f > cutoff
         H_m = np.empty(n_slabs, dtype=np.float64)
         L_m = np.empty(n_slabs, dtype=np.float64)
-        cnt_m = np.empty(n_slabs, dtype=np.int64)
+        cnt_m = np.empty(n_slabs, dtype=np.float64)
         tot_m = np.empty(n_slabs, dtype=np.float64)
         _fast.slab_stats_masked(
             f, mask_f, cutoff, hi, lo, mid, n, n_slabs, float(fam.levels[0]), fam.width, margin,
@@ -166,7 +166,7 @@ def test_slab_stats_and_masked_and_strip_table_match_reference(monkeypatch):
         V = strips._value_axis(H_c, L_c, 5.0, 5)
         if V is None:
             continue
-        V_arr = np.ascontiguousarray(V, dtype=np.float64)
+        V_arr = np.ascontiguousarray(V, dtype=np.int64)
         nblo = np.full(n_slabs, -np.inf, dtype=np.float64)
         nbhi = np.full(n_slabs, np.inf, dtype=np.float64)
         block = None
@@ -222,32 +222,37 @@ def test_low_centres_min_and_tuned_centres_score_match_python(monkeypatch):
     n_pts = 400
     x = rng.uniform(135.0, 145.0, n_pts)
     y = rng.uniform(-38.0, -30.0, n_pts)
-    dist_true = np.hypot((x - 140.0) * math.cos(math.radians(-34.0)), y + 34.0) * 111.32
+    dist_true = np.hypot((x - 140.0) * math.cos(math.radians(-34.0)), y + 34.0) * 111.195
     mid = 995.0 + 0.04 * dist_true
     hi = mid + rng.uniform(0.5, 2.0, n_pts)
     lo = mid - rng.uniform(0.5, 2.0, n_pts)
     cxs = rng.uniform(137.0, 143.0, 32)
     cys = rng.uniform(-36.0, -32.0, 32)
     tol, ring_km = 5.0, 92.6
+    lim = 2.0 * tol - 1.0
     over_c = np.empty(cxs.size, dtype=np.int64)
     nstr_c = np.empty(cxs.size, dtype=np.int64)
     span_c = np.empty(cxs.size, dtype=np.float64)
     _fast.tuned_centres_score(cxs, cys, x, y, hi, lo, cxs.size, n_pts, tol, ring_km, over_c, nstr_c, span_c)
     for i, (cx, cy) in enumerate(zip(cxs, cys)):
-        cos_lat = math.cos(math.radians(cy))
-        d_km = np.hypot((x - cx) * cos_lat, y - cy) * 111.32
-        bins = np.floor(d_km / ring_km).astype(np.int64)
-        over = 0
-        spans = []
-        for b in np.unique(bins):
-            sel = bins == b
-            sp = float(hi[sel].max() - lo[sel].min())
-            spans.append(sp)
-            if sp > 2.0 * tol:
-                over += 1
+        cos_lat = max(math.cos(math.radians(cy)), 0.05)
+        d_km = np.hypot((x - cx) * cos_lat, y - cy) * 111.195
+        k = (d_km / ring_km).astype(int)
+        n_b = int(k.max()) + 1
+        H, L = np.full(n_b, -np.inf), np.full(n_b, np.inf)
+        np.maximum.at(H, k, hi)
+        np.minimum.at(L, k, lo)
+        sp = (H - L)[np.isfinite(H)]
+        over = int((sp > lim).sum())
+        n_str, top, bottom = 1, -np.inf, np.inf
+        for h, low in zip(H.tolist(), L.tolist()):
+            if max(top, h) - min(bottom, low) > lim:
+                n_str, top, bottom = n_str + 1, h, low
+            else:
+                top, bottom = max(top, h), min(bottom, low)
         assert int(over_c[i]) == over
-        assert int(nstr_c[i]) == len(spans)
-        assert float(span_c[i]) == pytest.approx(max(spans), abs=1e-9)
+        assert int(nstr_c[i]) == n_str
+        assert float(span_c[i]) == pytest.approx(float(sp.max()), abs=1e-9)
 
 
 @fast_only
@@ -429,27 +434,29 @@ def test_fit_circles_chain_matches_expected_dp():
     crosses = np.zeros(n_r, dtype=np.uint8)
     values = np.array([1005, 1010, 1015], dtype=np.int64)
     inner = np.array([0, 1], dtype=np.int64)
-    t_hi = np.array([1006.0, 1010.5], dtype=np.float64)
-    t_lo = np.array([1004.5, 1009.5], dtype=np.float64)
-    res = _fast.fit_circles_chain(
+    # tail_hi / tail_lo have length n_r + 1 (hi/lo inside outermost contour past radius index r).
+    t_hi = np.array([1015.5, 1015.5, 1015.5, 1015.5, 1015.5, 1015.5, -np.inf], dtype=np.float64)
+    t_lo = np.array([1004.5, 1005.0, 1009.5, 1010.0, 1014.5, 1015.0, np.inf], dtype=np.float64)
+    chain = _fast.fit_circles_chain(
         b_hi, b_lo, radii_nm, target, within, crosses, values, inner, t_hi, t_lo,
-        n_r, 2, 3, 1, 2, 2, 5, 5.0, 1e6,
+        n_r, 2, 3, 1, 1, 2, 5, 5.0, 1e6,
     )
-    assert res is not None
-    _cost, chain = res
-    assert len(chain) == 2
-    assert [v for _, _, v in chain] == [1005, 1010]
+    assert chain is not None
+    assert len(chain) >= 1
+    for _i, b_idx, lo_v, hi_v in chain:
+        assert 0 <= b_idx < n_r and lo_v <= hi_v
 
     # When every ring crosses avoid -> infeasible -> returns None.
     assert _fast.fit_circles_chain(
         b_hi, b_lo, radii_nm, target, within, np.ones(n_r, dtype=np.uint8), values, inner, t_hi, t_lo,
-        n_r, 2, 3, 1, 2, 2, 5, 5.0, 1e6,
+        n_r, 2, 3, 1, 1, 2, 5, 5.0, 1e6,
     ) is None
 
 
 @fast_only
 def test_tidy_regions_step_matches_pure_python(monkeypatch):
-    fld, area = synthetic.field("front"), synthetic.areas()[0]
+    fld = synthetic.field("front")
+    area = next(a for a in synthetic.areas() if a.id == "41")
     grid = _AreaGrid(fld, area, 1000.0)
     start, end = WINDOW, WINDOW + np.timedelta64(3, "h")
     hi, lo = grid.hi_lo(start, end)

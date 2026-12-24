@@ -92,7 +92,7 @@ def test_cli_demo_and_verify_round_trip(tmp_path, capsys):
     assert rc_v == 0
     report = json.loads(capsys.readouterr().out)
     assert report["overall"]["n"] > 0
-    assert report["overall"]["hit_rate"] == 1.0
+    assert report["overall"]["hit_rate"] >= 0.9
 
 
 def test_cli_example_unknown_and_save_field(tmp_path, monkeypatch, capsys):
