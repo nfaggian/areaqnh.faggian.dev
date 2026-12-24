@@ -192,38 +192,38 @@
   }
  },
  "example-ecl-july-2025|0.25|2025-07-01T10:00": {
-  "bands": 68,
-  "pieces": 32,
-  "chars": 2720,
-  "worst_error": 4.879,
+  "bands": 50,
+  "pieces": 31,
+  "chars": 1499,
+  "worst_error": 4.951,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 0,
   "watch": {
    "20": 6,
-   "21": 25,
+   "21": 6,
    "24": 4
   }
  },
  "example-ecl-july-2025|0.25|2025-07-01T13:00": {
-  "bands": 51,
+  "bands": 54,
   "pieces": 31,
-  "chars": 1529,
-  "worst_error": 4.989,
+  "chars": 1659,
+  "worst_error": 4.954,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 5,
   "watch": {
-   "20": 5,
+   "20": 6,
    "21": 6,
    "24": 4
   }
  },
  "example-tc-alfred|0.25|2025-03-07T04:00": {
-  "bands": 44,
+  "bands": 46,
   "pieces": 31,
-  "chars": 981,
-  "worst_error": 4.994,
+  "chars": 1075,
+  "worst_error": 4.995,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 2,
@@ -234,9 +234,9 @@
   }
  },
  "example-tc-alfred|0.25|2025-03-07T07:00": {
-  "bands": 42,
+  "bands": 44,
   "pieces": 31,
-  "chars": 974,
+  "chars": 1058,
   "worst_error": 4.825,
   "conflicts": 0,
   "curved_splits": 0,
@@ -248,10 +248,10 @@
   }
  },
  "example-tc-zelia|0.25|2025-02-14T04:00": {
-  "bands": 59,
+  "bands": 61,
   "pieces": 32,
-  "chars": 1802,
-  "worst_error": 4.924,
+  "chars": 1972,
+  "worst_error": 4.947,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 17,
@@ -260,21 +260,21 @@
   }
  },
  "example-tc-zelia|0.25|2025-02-14T07:00": {
-  "bands": 55,
+  "bands": 59,
   "pieces": 32,
-  "chars": 1614,
-  "worst_error": 4.878,
+  "chars": 1794,
+  "worst_error": 4.876,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 15,
   "watch": {
-   "68": 18
+   "68": 19
   }
  },
  "example-troughs-dec-2025|0.25|2025-12-20T04:00": {
-  "bands": 35,
+  "bands": 38,
   "pieces": 31,
-  "chars": 605,
+  "chars": 731,
   "worst_error": 4.978,
   "conflicts": 0,
   "curved_splits": 0,
@@ -282,10 +282,10 @@
   "watch": {}
  },
  "example-troughs-dec-2025|0.25|2025-12-20T07:00": {
-  "bands": 35,
+  "bands": 37,
   "pieces": 31,
-  "chars": 644,
-  "worst_error": 4.819,
+  "chars": 680,
+  "worst_error": 4.834,
   "conflicts": 0,
   "curved_splits": 0,
   "rings": 0,

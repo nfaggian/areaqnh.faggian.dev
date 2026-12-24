@@ -9,6 +9,7 @@ import pytest
 
 from areaqnh import examples, sources, web, zones
 from areaqnh.solver import solve, solve_area
+from areaqnh.sources.terrain import low_level_heights
 from areaqnh.verify import verify
 
 
@@ -41,6 +42,13 @@ def test_saved_data_covers_the_windows_and_the_domain(name):
     assert len(obs) > 1000
     assert all(o.elev_ft <= 1000 for o in obs)  # stored to the nearest foot
     assert {o.time for o in obs} == set(fld.times)
+
+
+@pytest.mark.parametrize("name", examples.NAMES)
+def test_saved_heights_use_real_ground(name):
+    """Without the low-ground mask, valleys inside higher cells would go unchecked."""
+    fld = examples.field(name)
+    np.testing.assert_array_equal(fld.elev_ft, np.round(low_level_heights(fld.lon, fld.lat, fld.elev_ft)))
 
 
 def test_each_event_is_where_it_should_be():
@@ -100,13 +108,13 @@ def test_the_hardest_zones_have_a_forecast_on_their_own(name, area, start, all_z
 
 
 def test_troughs_need_few_bands(all_zones):
-    """Weak troughs are a few hPa deep: most zones they cross take one value."""
+    """Weak troughs are a few hPa deep: half the zones they cross take one value."""
     ex = examples.EXAMPLES["troughs-dec-2025"]
     fld = examples.field(ex.name)
     sol = solve(fld, [all_zones[a] for a in ex.areas], ex.window_starts[0])
     assert sol.ok
     assert sum(len(p.bands) == 1 for p in sol.pieces) >= len(ex.areas) // 2
-    assert all(len(p.bands) <= 2 for p in sol.pieces)
+    assert all(len(p.bands) <= 3 for p in sol.pieces)  # 63's low ground spans 13 hPa
 
 
 def test_check_run_scores_the_east_coast_low(all_zones):

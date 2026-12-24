@@ -1,8 +1,6 @@
 # Data and where it comes from
 
-The scripts in `tools/` build the bundled data files. The past events were
-saved by an earlier version of theirs, before the mask of low ground below, so
-building them again changes their numbers.
+The scripts in `tools/` build the bundled data files.
 
 ## Forecasts
 
@@ -56,9 +54,8 @@ A 0.02 degree mask built from the
 Australia terrain data © Commonwealth of Australia (Geoscience Australia)
 2017; ETOPO1, U.S. National Oceanic and Atmospheric Administration;
 GMTED2010 and SRTM, courtesy of the U.S. Geological Survey. It lets a
-valley inside a high model cell count. It is used for live data and the
-hard cases, not for the past events in the package, which use the model's
-own terrain.
+valley inside a high model cell count. It is used for live data, the past
+events and the hard cases, though not for the made-up fields.
 
 ## Map
 
