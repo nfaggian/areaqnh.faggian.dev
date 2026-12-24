@@ -1006,6 +1006,20 @@ def _near_lines(
 _SIDE_IDS = itertools.count()
 """A number for each line's side samples, to look them up per face."""
 
+SIDE_EPS = 1e-4
+"""How far to either side of a line, in degrees, its two sides are sampled."""
+
+
+def side_samples(part: SplitPart) -> tuple:
+    """Points either side of ``part``: ``(points, their box, a number, xs, ys)``, worked out once."""
+    side = part.memo.get("side points")
+    if side is None:
+        xs, ys = _side_points(part.cutter, SIDE_EPS)
+        pts = shapely.points(xs, ys) if xs.size else np.empty(0, dtype=object)
+        box = (xs.min(), ys.min(), xs.max(), ys.max()) if xs.size else None
+        side = part.memo["side points"] = (pts, box, next(_SIDE_IDS), xs, ys)
+    return side
+
 
 class _Face:
     """One face of the cut-up zone, with what depends on the face alone."""
@@ -1313,15 +1327,9 @@ def straight_piece(
     # sample point the first face (in the tree's order) that holds it, as a
     # query point by point would give; none where no face does. A line must
     # separate one pair of values. Sides with the same value don't count.
-    eps = 1e-4
     samples = []
     for part in parts:
-        side = part.memo.get("side points")
-        if side is None:
-            xs, ys = _side_points(part.cutter, eps)
-            pts = shapely.points(xs, ys) if xs.size else np.empty(0, dtype=object)
-            box = (xs.min(), ys.min(), xs.max(), ys.max()) if xs.size else None
-            side = part.memo["side points"] = (pts, box, next(_SIDE_IDS), xs, ys)
+        side = side_samples(part)
         samples.append(side)
     sizes = [len(side[0]) for side in samples]
     got = np.full(sum(sizes), -1)

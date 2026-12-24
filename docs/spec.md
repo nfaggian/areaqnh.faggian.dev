@@ -116,6 +116,10 @@ of `|q_t - v|` over the period's hourly samples. This is solved exactly by
 dynamic programming over (number of bands, sorted position, issued value),
 with prefix sums of each bin's error at each value. Cells are pre-binned on
 `m` at 0.1 hPa so the cost stays small for large grids.
+Only cuts that could be part of a banding are looked at: taking as many
+bins as one value allows, band after band from the low end, says how far
+the first `i` bands can reach, and the same from the high end says how
+late the last `i` may start. No banding is left out by this.
 
 Each band's preferred value (the one the neighbour step aims for) is the
 value in its accepted range with the least mean absolute error plus
@@ -433,6 +437,34 @@ in the message); it is then reported as a conflict, like a neighbour
 clash, for a forecaster to set by hand. No hard case in the test set
 needs it.
 
+## Leaving out drawings that can't win
+
+Most trial drawings of a split break the tolerance, or score worse than
+one already found. Both show on the low-level points alone, before the
+area is cut into polygons (`pointtest.py`).
+
+* **Can it hold?** The lines cut each row of points into runs. Runs next
+  to each other with no line between them are joined into parts, so a part
+  never spans two faces of the drawing. If the points of some part have no
+  whole value within the tolerance of all of them, the drawing is
+  dropped.
+* **How good could it be?** Each part at the value that suits it best,
+  with only the bands and lines it can't do without, gives a score the
+  drawing can't be under. The drawings are cut up in order of that bound,
+  until the next bound is above the lowest score found. Ties go to the
+  drawing tried first, as when every one is drawn.
+
+Both leave out only drawings that would not have been issued, so the
+forecast is the same with or without them. `tests/test_native.py` draws
+everything and holds each drawing against what the test said of it. With
+the solver record on, every drawing that holds is still drawn, since the
+Solver tab shows its score.
+
+The point test and the inner loops of the strips are in C
+(`_native.c`), compiled when the package is installed. With no C compiler
+the solver takes plain Python paths instead (every drawing is cut up) and
+gives the same forecast, more slowly.
+
 ## Solving options
 
 These change how fast the answer comes, never the rules it meets.
@@ -450,13 +482,15 @@ These change how fast the answer comes, never the rules it meets.
   Areas are banded and drawn in `n` forked processes. The answer is the
   same. Forking is not safe in a process that runs other threads, so leave
   it at 1 for the web server.
+* **C kernels** (on when they were compiled; `AREAQNH_NATIVE=0` leaves
+  them out, at install or at run time). The answer is the same.
 * **Solver record** (`areaqnh.trace`). The web page's Solver tab turns on
   a record of each step (time splits, bands, the lines tried and why each
   was kept or dropped, the neighbour step). Nothing the solver computes
   reads it, and the hard-case tests solve every window with it on and off
   and check the forecasts are identical.
 
-Neither option is a flag on the command line.
+None of these is a flag on the command line.
 
 ## Verification
 

@@ -154,6 +154,10 @@ The server listens on 127.0.0.1 unless `--host` says otherwise.
 - **Workers:** `solve(..., workers=4)` or `AREAQNH_WORKERS=4` works on
   the areas in forked processes. The answer is the same. Leave it at 1 in
   a threaded server such as `areaqnh serve`.
+- **C kernels:** installing compiles a small C file when there is a C
+  compiler (`cc`, `gcc` or `clang`). Without one the solver gives the same
+  forecasts, more slowly. In a checkout, `python hatch_build.py` builds
+  it again after `_native.c` changes. `AREAQNH_NATIVE=0` leaves it out.
 - **Margin:** `--margin 1` solves to ±4 hPa, leaving 1 hPa for forecast
   error.
 

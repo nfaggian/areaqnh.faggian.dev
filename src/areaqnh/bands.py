@@ -387,102 +387,123 @@ def banding_options(
     sh_valid = (sh_idx >= 0) & (sh_idx < nv)
     sh_idx = np.clip(sh_idx, 0, nv - 1)
 
-    # Feasible band ends for each start: feasibility only shrinks as a band grows.
-    runs = []
-    for s in range(nb):
-        bh = np.maximum.accumulate(bin_hi[s:])
-        bl = np.minimum.accumulate(bin_lo[s:])
-        lower = np.ceil(bh - tol - 1e-9).astype(np.int64)
-        upper = np.floor(bl + tol + 1e-9).astype(np.int64)
-        ok = lower <= upper
-        n = int(ok.size if ok.all() else np.argmin(ok))
-        if n:
-            mask = (cols[None, :] >= (lower[:n] - vmin)[:, None]) & (
-                cols[None, :] <= (upper[:n] - vmin)[:, None]
-            )
-            # Values a band does not accept cost inf, so adding the best
-            # predecessor below gives inf there, as masking would.
-            cost = np.where(mask, prefix[s + 1 : s + n + 1] - prefix[s], np.inf)
-            runs.append((n, cost))
-        else:
-            runs.append((0, None))
-
-    layers: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-    prev = None
-    found: dict[int, int] = {}
-    kmin = None
-    for k in range(1, nb + 1):
-        cur = np.full((nb + 1, nv), np.inf)
-        par_s = np.full((nb + 1, nv), -1, dtype=np.int64)
-        par_j = np.full((nb + 1, nv), -1, dtype=np.int64)
-        if k > 1:
-            # Best predecessor value within max_diff, for every start at once.
-            cand = np.where(sh_valid[None, :, :], prev[:, sh_idx], np.inf)
-            pick = _first_min(cand, axis=1)
-            pv_all = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
-            pj_all = sh_idx[pick, cols[None, :]]
-            live = np.isfinite(prev).any(axis=1)
-        for s in range(nb):
-            if k == 1:
-                if s > 0:
-                    break
-                pv = np.zeros(nv)
-                pj = np.full(nv, -1, dtype=np.int64)
-            else:
-                if not live[s]:
-                    continue
-                pv, pj = pv_all[s], pj_all[s]
-            n, band_cost = runs[s]
-            if not n:
-                continue
-            tot = pv[None, :] + band_cost
-            seg = cur[s + 1 : s + n + 1]
-            better = tot < seg - 1e-9
-            if better.any():
-                seg[better] = tot[better]
-                par_s[s + 1 : s + n + 1][better] = s
-                par_j[s + 1 : s + n + 1][better] = np.broadcast_to(pj, tot.shape)[better]
-        layers.append((cur, par_s, par_j))
-        prev = cur
-        if np.isfinite(cur[nb]).any():
-            found[k] = int(_first_min(cur[nb]))
-            if kmin is None:
-                kmin = k
-        if kmin is not None and k >= kmin + extra:
-            break
-        if not np.isfinite(cur).any():
-            break
-    if kmin is None:
+    # The cuts worth looking at. Taking as many bins as one value allows, band
+    # after band from the low end, no ``i`` bands reach further than
+    # ``reach[i]``; the same from the high end says how late the last ``i``
+    # bands may start. (Both ignore ``max_diff``, so they leave out nothing
+    # that a banding within it could use.)
+    reach = _furthest(bin_hi, bin_lo, tol)
+    if reach is None:
         return None
+    back = _furthest(bin_hi[::-1], bin_lo[::-1], tol)
+    fewest = len(reach) - 1
 
     out: dict[int, Banding] = {}
-    for k, j in found.items():
-        bands: list[Band] = []
-        e = nb
-        total = float(layers[k - 1][0][nb, j])
-        for layer in range(k - 1, -1, -1):
-            _, par_s, par_j = layers[layer]
-            s = int(par_s[e, j])
-            sl = slice(s, e)
-            band_hi = float(bin_hi[sl].max())
-            band_lo = float(bin_lo[sl].min())
-            lower, upper = feasible_interval(band_hi, band_lo, tol)
-            in_band = (inv >= s) & (inv < e)
-            pref = best_value(samples[in_band], band_hi, band_lo, lower, upper, worst_weight)
-            bands.append(
-                Band(
-                    value=int(values[j]),
-                    lower=lower,
-                    upper=upper,
-                    preferred=pref,
-                    hi=band_hi,
-                    lo=band_lo,
-                    m_min=float(bin_mmin[sl].min()),
-                    m_max=float(bin_mmax[sl].max()),
-                    n_cells=int(bin_n[sl].sum()),
-                )
+    kmin = None
+    for k in range(fewest, nb + 1):
+        # ``k`` bands: cut ``i`` lies between ``first[i]`` and ``last[i]``.
+        last = [reach[min(i, fewest)] for i in range(k)] + [nb]
+        first = [0] + [max(nb - back[min(k - i, fewest)], i) for i in range(1, k)] + [nb]
+        layers: list[tuple[np.ndarray, np.ndarray]] = []
+        cur = np.zeros((1, nv))
+        for i in range(1, k + 1):
+            # Best predecessor value within max_diff, for every start at once.
+            if i == 1:
+                pv, pj = cur, np.full((1, nv), -1, dtype=np.int64)
+            else:
+                cand = np.where(sh_valid[None, :, :], cur[:, sh_idx], np.inf)
+                pick = _first_min(cand, axis=1)
+                pv = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
+                pj = sh_idx[pick, cols[None, :]]
+            lo_e, hi_e = first[i], last[i]
+            cur = np.full((hi_e - lo_e + 1, nv), np.inf)
+            par = np.full((hi_e - lo_e + 1, nv, 2), -1, dtype=np.int64)
+            for s, row, row_j in zip(range(first[i - 1], last[i - 1] + 1), pv, pj):
+                e0 = max(lo_e, s + 1)
+                if e0 > hi_e or not np.isfinite(row).any():
+                    continue
+                # Feasible band ends: feasibility only shrinks as a band grows.
+                bh = np.maximum.accumulate(bin_hi[s:hi_e])[e0 - s - 1:]
+                bl = np.minimum.accumulate(bin_lo[s:hi_e])[e0 - s - 1:]
+                lower, upper = np.ceil(bh - tol - 1e-9), np.floor(bl + tol + 1e-9)
+                ok = lower <= upper
+                n = int(ok.size if ok.all() else np.argmin(ok))
+                if not n:
+                    continue
+                accepts = (values >= lower[:n, None]) & (values <= upper[:n, None])
+                tot = np.where(accepts, row + (prefix[e0 : e0 + n] - prefix[s]), np.inf)
+                seg = cur[e0 - lo_e : e0 - lo_e + n]
+                better = tot < seg - TIE_HPA
+                if better.any():
+                    seg[better] = tot[better]
+                    p = par[e0 - lo_e : e0 - lo_e + n]
+                    p[..., 0][better] = s
+                    p[..., 1][better] = np.broadcast_to(row_j, tot.shape)[better]
+            layers.append((cur, par))
+            if not np.isfinite(cur).any():
+                break
+        if len(layers) == k and np.isfinite(cur[-1]).any():
+            kmin = k if kmin is None else kmin
+            out[k] = _read_bands(
+                layers, first, values, inv, samples, (bin_hi, bin_lo, bin_mmin, bin_mmax, bin_n), tol, worst_weight
             )
-            e, j = s, int(par_j[e, j])
-        bands.reverse()
-        out[k] = Banding(bands, total, int(hi.size))
-    return out
+        if kmin is not None and k >= kmin + extra:
+            break
+    return out or None
+
+
+def _furthest(bin_hi: np.ndarray, bin_lo: np.ndarray, tol: float) -> list[int] | None:
+    """How many bins 0, 1, 2, ... bands can cover from the first, each as many as one value allows.
+
+    Ends at the number that covers them all; ``None`` when no value fits
+    some bin. No banding does better with as many bands: a band that starts
+    no later ends no later.
+    """
+    hi, lo = bin_hi.tolist(), bin_lo.tolist()
+    reach, e = [0], 0
+    while e < len(hi):
+        s, band_hi, band_lo = e, -math.inf, math.inf
+        while e < len(hi):
+            band_hi, band_lo = max(band_hi, hi[e]), min(band_lo, lo[e])
+            lower, upper = feasible_interval(band_hi, band_lo, tol)
+            if lower > upper:
+                break
+            e += 1
+        if e == s:
+            return None
+        reach.append(e)
+    return reach
+
+
+def _read_bands(layers, first, values, inv, samples, bins, tol, worst_weight) -> Banding:
+    """The banding behind the lowest cost in the last of ``layers``."""
+    bin_hi, bin_lo, bin_mmin, bin_mmax, bin_n = bins
+    cost = layers[-1][0][-1]
+    j = int(_first_min(cost))
+    total = float(cost[j])
+    e = bin_n.size
+    bands: list[Band] = []
+    for i in range(len(layers), 0, -1):
+        s, before = (int(v) for v in layers[i - 1][1][e - first[i], j])
+        sl = slice(s, e)
+        band_hi = float(bin_hi[sl].max())
+        band_lo = float(bin_lo[sl].min())
+        lower, upper = feasible_interval(band_hi, band_lo, tol)
+        in_band = (inv >= s) & (inv < e)
+        pref = best_value(samples[in_band], band_hi, band_lo, lower, upper, worst_weight)
+        bands.append(
+            Band(
+                value=int(values[j]),
+                lower=lower,
+                upper=upper,
+                preferred=pref,
+                hi=band_hi,
+                lo=band_lo,
+                m_min=float(bin_mmin[sl].min()),
+                m_max=float(bin_mmax[sl].max()),
+                n_cells=int(bin_n[sl].sum()),
+            )
+        )
+        e, j = s, before
+    bands.reverse()
+    return Banding(bands, total, int(inv.size))
