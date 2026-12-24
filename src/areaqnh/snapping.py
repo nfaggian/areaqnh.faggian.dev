@@ -30,7 +30,7 @@ from shapely.geometry.base import BaseGeometry
 
 from ._native import fast as _fast
 from .bands import Band, feasible_interval
-from .geometry import Gazetteer, format_point, haversine_km, is_closed
+from .geometry import Gazetteer, format_point, haversine_km, is_closed, polygon_edges
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
 SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))
@@ -932,24 +932,16 @@ class _CellRows:
             if not cand.size:
                 return cand
             return cand[shapely.contains_xy(geom, self.x[cand], self.y[cand])]
-        if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
-            coords = shapely.get_coordinates(geom)
-            x0, y0, x1, y1 = coords[:-1, 0], coords[:-1, 1], coords[1:, 0], coords[1:, 1]
-        else:
-            coords, ring = shapely.get_coordinates(
-                shapely.get_rings(shapely.get_parts(geom)), return_index=True
-            )
-            same = ring[1:] == ring[:-1]
-            x0, y0, x1, y1 = coords[:-1, 0][same], coords[:-1, 1][same], coords[1:, 0][same], coords[1:, 1][same]
+        coords, x0, y0, x1, y1 = polygon_edges(geom)
         if len(coords) == 0 or not np.isfinite(coords).all():
             return None
         if _fast is not None:
             cl_arg = None if claimed is None else np.ascontiguousarray(claimed, dtype=np.uint8)
             in_b, db_b = _fast.poly_inside_rows(
-                np.ascontiguousarray(x0, dtype=np.float64),
-                np.ascontiguousarray(y0, dtype=np.float64),
-                np.ascontiguousarray(x1, dtype=np.float64),
-                np.ascontiguousarray(y1, dtype=np.float64),
+                x0,
+                y0,
+                x1,
+                y1,
                 np.ascontiguousarray(coords[:, 0], dtype=np.float64),
                 np.ascontiguousarray(coords[:, 1], dtype=np.float64),
                 int(x0.size),
@@ -1214,34 +1206,11 @@ class _Face:
     def get_edges(self):
         """Cached polygon ring edge arrays ``(x0, y0, x1, y1)`` for C99 PIP."""
         if self.edges is False:
-            g = self.geom
-            if g.geom_type == "Polygon" and not shapely.get_num_interior_rings(g):
-                coords = shapely.get_coordinates(g)
-                if len(coords) >= 2 and np.isfinite(coords).all():
-                    self.edges = (
-                        np.ascontiguousarray(coords[:-1, 0], dtype=np.float64),
-                        np.ascontiguousarray(coords[:-1, 1], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 0], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 1], dtype=np.float64),
-                    )
-                else:
-                    self.edges = None
-            elif g.geom_type in ("Polygon", "MultiPolygon"):
-                coords, ring = shapely.get_coordinates(
-                    shapely.get_rings(shapely.get_parts(g)), return_index=True
-                )
-                if len(coords) >= 2 and np.isfinite(coords).all():
-                    same = ring[1:] == ring[:-1]
-                    self.edges = (
-                        np.ascontiguousarray(coords[:-1, 0][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[:-1, 1][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 0][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 1][same], dtype=np.float64),
-                    )
-                else:
-                    self.edges = None
-            else:
-                self.edges = None
+            self.edges = None
+            if self.geom.geom_type in ("Polygon", "MultiPolygon"):
+                corners, *edges = polygon_edges(self.geom)
+                if len(corners) >= 2 and np.isfinite(corners).all():
+                    self.edges = edges
         return self.edges
 
     def find_cells(self, st: "_PieceState", claimed: np.ndarray) -> None:
