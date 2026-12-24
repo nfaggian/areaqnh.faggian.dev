@@ -5,3 +5,5 @@ __pycache__/
 dist/
 examples/output/
 src/areaqnh/_kernels.so
+src/areaqnh/_fast*.so
+src/areaqnh/_fast*.pyd

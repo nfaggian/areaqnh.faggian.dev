@@ -14,9 +14,17 @@ few more bands).
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 
 import numpy as np
+
+try:
+    from . import _fast as _fast_mod
+
+    _fast = None if os.environ.get("AREAQNH_NATIVE", "1") == "0" else _fast_mod
+except ImportError:  # pragma: no cover - pure-Python fallback
+    _fast = None
 
 TOLERANCE_HPA = 5
 MAX_NEIGHBOUR_DIFF_HPA = 5
@@ -246,6 +254,12 @@ def bin_value_costs(
     if samples.ndim == 1:
         samples = samples[:, None]
     nt = samples.shape[1]
+    if _fast is not None and nb > 0 and nv > 0:
+        s_c = np.ascontiguousarray(samples, dtype=np.float64)
+        inv_c = np.ascontiguousarray(inv, dtype=np.int64)
+        out = np.empty((nb, nv), dtype=np.float64)
+        _fast.bin_value_costs(s_c, inv_c, int(s_c.shape[0]), int(nt), int(nb), int(vmin), int(nv), out)
+        return out
     # Offsets from vmin keep the sums small, so the differences below lose
     # almost nothing to rounding.
     q = (samples - vmin).ravel()
@@ -287,7 +301,14 @@ def best_value(
     if lower > upper:
         raise ValueError("empty interval")
     vals = np.arange(lower, upper + 1)
-    mae = value_errors(samples, vals).mean(axis=0)
+    if _fast is not None and samples.size > 0:
+        s = np.asarray(samples, dtype=np.float64)
+        if s.ndim == 1:
+            s = s[:, None]
+        inv0 = np.zeros(s.shape[0], dtype=np.int64)
+        mae = bin_value_costs(s, inv0, 1, int(lower), int(vals.size))[0] / s.shape[0]
+    else:
+        mae = value_errors(samples, vals).mean(axis=0)
     worst = np.maximum(hi - vals, vals - lo)
     key = mae + worst_weight * worst
     best = np.flatnonzero(key <= key.min() + 1e-9)
@@ -347,6 +368,35 @@ def banding_options(
         samples = np.stack([hi, lo], axis=1)
     samples = np.asarray(samples, dtype=float).reshape(hi.size, -1)
 
+    if extra == 0:
+        all_hi = float(hi.max())
+        all_lo = float(lo.min())
+        lo_v, hi_v = feasible_interval(all_hi, all_lo, tol)
+        if lo_v <= hi_v:
+            nv_1 = hi_v - lo_v + 1
+            vals_1 = np.arange(lo_v, hi_v + 1)
+            inv0 = np.zeros(hi.size, dtype=np.int64)
+            errs = bin_value_costs(samples, inv0, 1, lo_v, nv_1)[0]
+            j_best = int(_first_min(errs))
+            mae = errs / hi.size
+            worst = np.maximum(all_hi - vals_1, vals_1 - all_lo)
+            key = mae + worst_weight * worst
+            best_i = np.flatnonzero(key <= key.min() + 1e-9)
+            pref = int(vals_1[best_i[np.argmin(worst[best_i])]])
+            mid = (hi + lo) / 2
+            band = Band(
+                value=int(vals_1[j_best]),
+                lower=lo_v,
+                upper=hi_v,
+                preferred=pref,
+                hi=all_hi,
+                lo=all_lo,
+                m_min=float(mid.min()),
+                m_max=float(mid.max()),
+                n_cells=int(hi.size),
+            )
+            return {1: Banding([band], float(errs[j_best]), int(hi.size))}
+
     mid = (hi + lo) / 2
     keys = np.floor(mid / bin_width).astype(np.int64)
     uniq, inv = _unique_keys(keys)
@@ -380,7 +430,57 @@ def banding_options(
     cols = np.arange(nv)
 
     bin_cost = bin_value_costs(samples, inv, nb, vmin, nv)
-    prefix = np.vstack([np.zeros((1, nv)), np.cumsum(bin_cost, axis=0)])
+    prefix = np.ascontiguousarray(np.vstack([np.zeros((1, nv)), np.cumsum(bin_cost, axis=0)]), dtype=np.float64)
+
+    if _fast is not None:
+        dp_res = _fast.banding_dp(
+            np.ascontiguousarray(bin_hi, dtype=np.float64),
+            np.ascontiguousarray(bin_lo, dtype=np.float64),
+            prefix,
+            int(nb),
+            int(nv),
+            float(tol),
+            int(vmin),
+            int(max_diff),
+            int(extra),
+        )
+        if dp_res is None:
+            return None
+        out_fast: dict[int, Banding] = {}
+        for k, (total, segs) in dp_res.items():
+            bands: list[Band] = []
+            for s, e, j in segs:
+                sl = slice(s, e)
+                band_hi = float(bin_hi[sl].max())
+                band_lo = float(bin_lo[sl].min())
+                lower, upper = feasible_interval(band_hi, band_lo, tol)
+                n_c = int(bin_n[sl].sum())
+                j0, j1 = lower - vmin, upper - vmin + 1
+                if 0 <= j0 and j1 <= nv and n_c > 0:
+                    v_sl = values[j0:j1]
+                    mae = (prefix[e, j0:j1] - prefix[s, j0:j1]) / n_c
+                    worst = np.maximum(band_hi - v_sl, v_sl - band_lo)
+                    key = mae + worst_weight * worst
+                    best = np.flatnonzero(key <= key.min() + 1e-9)
+                    pref = int(v_sl[best[np.argmin(worst[best])]])
+                else:
+                    in_band = (inv >= s) & (inv < e)
+                    pref = best_value(samples[in_band], band_hi, band_lo, lower, upper, worst_weight)
+                bands.append(
+                    Band(
+                        value=int(values[j]),
+                        lower=lower,
+                        upper=upper,
+                        preferred=pref,
+                        hi=band_hi,
+                        lo=band_lo,
+                        m_min=float(bin_mmin[sl].min()),
+                        m_max=float(bin_mmax[sl].max()),
+                        n_cells=n_c,
+                    )
+                )
+            out_fast[k] = Banding(bands, float(total), int(hi.size))
+        return out_fast
 
     shifts = np.arange(-max_diff, max_diff + 1)
     sh_idx = cols[None, :] + shifts[:, None]
