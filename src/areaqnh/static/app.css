@@ -49,7 +49,6 @@ button,input,select{font:inherit;color:inherit}
 .icon-btn svg{width:16px;height:16px}
 .tag{display:inline-flex;align-items:center;font:500 .64rem/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;border-radius:5px;padding:3px 6px;white-space:nowrap}
 .tag-warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
-.tag-acc{color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent)}
 
 /* top bar */
 .topbar{top:var(--gap);left:var(--gap);right:var(--gap);height:56px;display:flex;align-items:center;gap:14px;padding:0 10px 0 12px;overflow:hidden}
@@ -289,7 +288,6 @@ body.results-collapsed .leaflet-top.leaflet-right{right:var(--gap)}
 .sv-checks li{display:flex;gap:8px;align-items:baseline}
 .sv-checks li::before{content:"✓";font-weight:700;color:var(--accent);width:12px;flex:none}
 .sv-checks li.no::before{content:"✕";color:var(--bad)}
-.sv-checks li.na::before{content:"–";color:var(--faint)}
 .sv-events{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px;font-size:.8rem}
 td.ok{color:var(--accent)} td.no{color:var(--bad)}
 tr.won td{background:color-mix(in srgb,var(--accent) 10%,transparent)}

@@ -29,20 +29,13 @@ the area's mean error by more than its cost.
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field, fields
 
 import numpy as np
 from shapely.geometry.base import BaseGeometry
 
-if os.environ.get("AREAQNH_NATIVE", "1") == "0":
-    _fast = None
-else:
-    try:
-        from . import _fast
-    except ImportError:  # pragma: no cover - pure-Python fallback
-        _fast = None
+from ._native import fast as _fast
 
 _COORD = re.compile(r"^\d{2,4}[NS]\d{3,5}[EW]$")
 

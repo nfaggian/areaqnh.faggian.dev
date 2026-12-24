@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from areaqnh import cli, examples, sources, synthetic, web
+from areaqnh.labels import areas_geojson
 from areaqnh.verify import Observation
 
 
@@ -17,7 +18,7 @@ def test_cli_solve_writes_geojson_and_supports_flags(tmp_path, capsys):
     fld_path = tmp_path / "calm.npz"
     fld.save(fld_path)
     areas_path = tmp_path / "areas.geojson"
-    areas_path.write_text(json.dumps(cli._areas_geojson(synthetic.areas())))
+    areas_path.write_text(json.dumps(areas_geojson(synthetic.areas())))
     gaz_path = tmp_path / "gaz.csv"
     gaz_path.write_text("name,lat,lon\nYAAA,-34.0,141.0\n")
     out_geo = tmp_path / "sol.geojson"
@@ -54,7 +55,7 @@ def test_cli_solve_returns_2_on_conflicts(tmp_path, monkeypatch, capsys):
     fld_path = tmp_path / "calm.npz"
     fld.save(fld_path)
     areas_path = tmp_path / "areas.geojson"
-    areas_path.write_text(json.dumps(cli._areas_geojson(synthetic.areas())))
+    areas_path.write_text(json.dumps(areas_geojson(synthetic.areas())))
 
     fake_piece = SimpleNamespace(area_id="41", period="01/04", warnings=["no straight split"])
     fake_sol = SimpleNamespace(

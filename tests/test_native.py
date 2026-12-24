@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from areaqnh import _native, snapping, strips, synthetic
+from areaqnh import _native, solver, strips, synthetic
 from areaqnh.bands import banding_options
 from areaqnh.pointtest import UNKNOWN, PointTest
 from areaqnh.scoring import Score
@@ -25,10 +25,12 @@ native = pytest.mark.skipif(_native.lib is None, reason="C kernels not built")
 
 def _solve(name):
     if name in synthetic.SCENARIOS:
-        return solve(synthetic.field(name), synthetic.areas(), WINDOW)
+        return solve(synthetic.field(name), synthetic.areas(), WINDOW, workers=1)
     case, window = name.split("|")
     areas = [run.all_zones()[a] for a in CASES[case].area_ids()]
-    return solve(run.load_field(case, "0.25"), areas, run.window_start(CASES[case], window), points=run.gazetteer())
+    return solve(
+        run.load_field(case, "0.25"), areas, run.window_start(CASES[case], window), points=run.gazetteer(), workers=1,
+    )
 
 
 def _shape(sol):
@@ -55,7 +57,7 @@ def test_point_test_is_never_wrong(monkeypatch, name):
     want = _shape(_solve(name))
 
     said, now, seen = {}, [None], {"held": 0, "ruled out": 0, "bounded": 0}
-    check, draw, total = PointTest.check, snapping.straight_piece, Score.total
+    check, draw, total = PointTest.check, solver.straight_piece, Score.total
 
     def record(self, parts):
         said[id(parts)] = (parts, check(self, parts))
@@ -82,7 +84,7 @@ def test_point_test_is_never_wrong(monkeypatch, name):
         return score
 
     monkeypatch.setattr(PointTest, "check", record)
-    monkeypatch.setattr(snapping, "straight_piece", drawn)
+    monkeypatch.setattr(solver, "straight_piece", drawn)
     monkeypatch.setattr(Score, "total", scored)
     assert _shape(_solve(name)) == want
     if name not in synthetic.SCENARIOS:

@@ -21,7 +21,6 @@ import dataclasses
 import functools
 import itertools
 import math
-import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,15 +28,9 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from ._native import fast as _fast
 from .bands import Band, feasible_interval
-from .geometry import Gazetteer, format_point, haversine_km, is_closed
-
-try:
-    from . import _fast as _fast_mod
-
-    _fast = None if os.environ.get("AREAQNH_NATIVE", "1") == "0" else _fast_mod
-except ImportError:  # pragma: no cover - pure-Python fallback
-    _fast = None
+from .geometry import Gazetteer, format_point, haversine_km, is_closed, polygon_edges
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
 SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))
@@ -109,16 +102,11 @@ def _tightest_simplify(line: LineString, max_points: int) -> float:
     return hi_t
 
 
-def snap_vertices(coords, gazetteer: Gazetteer | None, radius_km):
-    """Move corners onto the nearest named point within ``radius_km``.
-
-    ``radius_km`` is one radius for every corner, or a function of the
-    corner's index that gives each its own.
-    """
+def snap_vertices(coords, gazetteer: Gazetteer | None, radii: tuple):
+    """Move each corner onto the nearest named point within its radius (km)."""
     out, labels = [], []
-    for i, (lon, lat) in enumerate(coords):
+    for (lon, lat), r in zip(coords, radii):
         loc = None
-        r = radius_km(i) if callable(radius_km) else radius_km
         if gazetteer is not None and r > 0:
             loc = gazetteer.nearest(lon, lat, r)
         if loc is not None:
@@ -178,7 +166,6 @@ EXTRA_CIRCLE_COST = 50.0
 """What one more circle (or one fewer) costs the fit, in NM of radius."""
 
 
-
 @dataclass
 class SplitPart:
     """One written split line: a straight line of up to three points, or a circle."""
@@ -206,6 +193,11 @@ class SplitPart:
     """Values worked out from this part alone (its WKB, sample points and
     the like), kept by the code that needs them. Never part of the result."""
 
+    @property
+    def whole(self) -> BaseGeometry:
+        """What cuts the zone into faces: ``noding``, or ``cutter`` without one."""
+        return self.noding if self.noding is not None else self.cutter
+
 
 @dataclass
 class StraightPiece:
@@ -215,7 +207,6 @@ class StraightPiece:
     lines: list[BaseGeometry | None]
     parts: list[SplitPart]
     cell_band: np.ndarray
-    radius_km: float
     band_cells: list | None = None
     """One key per band, when the caller passed a cache: two results of
     one piece whose bands have the same key hold the same cells there.
@@ -779,20 +770,20 @@ def make_parts(
                 return None
             out.append(made)
             continue
-        if closed and ring_mode == "line":
+        if closed:
             ends = memo(
                 ("ring line", pid(part), angle), lambda: _ring_as_line(part, cut_area, angle)
             )
             if ends is None:
                 return None
-            corners, closed = ends, False
+            corners = ends
         # The radius of each corner decides where it goes.
         radii = tuple(
             overrides.get((n, i), radius_km) if overrides else radius_km for i in range(len(corners))
         )
-        key = ("part", tuple(corners), closed, radii)
+        key = ("part", tuple(corners), radii)
         if key not in cache:
-            cache[key] = _drawn_part(corners, closed, gazetteer, radii, zone)
+            cache[key] = _drawn_part(corners, gazetteer, radii, zone)
         made = cache[key]
         if made is None:
             return None
@@ -808,40 +799,15 @@ def make_parts(
     return out
 
 
-def _drawn_part(corners, closed: bool, gazetteer, radii: tuple, zone: BaseGeometry) -> SplitPart | None:
-    """The line through ``corners``, each snapped within its radius.
-
-    :func:`make_parts` turns every closed isobar into a straight line or a
-    circle first, so ``closed`` is always False from the solver."""
-    snapped, names = snap_vertices(corners, gazetteer, lambda i: radii[i])
-    if closed:
-        if len(set(names)) < 3:
-            snapped, names = snap_vertices(corners, None, 0.0)
-        if len(set(names)) < 3:
-            return None
-        line = LineString(snapped + [snapped[0]])
-        cutter = shapely.make_valid(line.intersection(zone))
-        noding = line
-    else:
-        if len(snapped) < 2:
-            return None
-        line = LineString(snapped)
-        cutter, noding = _open_cutter(snapped, zone)
+def _drawn_part(corners, gazetteer, radii: tuple, zone: BaseGeometry) -> SplitPart | None:
+    """The line through ``corners``, each snapped within its radius."""
+    snapped, names = snap_vertices(corners, gazetteer, radii)
+    if len(snapped) < 2:
+        return None
+    cutter, noding = _open_cutter(snapped, zone)
     if cutter is None or cutter.is_empty:
         return None
-    return SplitPart(line, names, "/".join(names), cutter, noding=noding)
-
-
-def _faces(zone: BaseGeometry, cutters: list[BaseGeometry]) -> list[Polygon]:
-    noded = shapely.unary_union([zone.boundary, *cutters])
-    polys = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
-    out = []
-    for p in polys:
-        if p.area <= 1e-12:
-            continue
-        if zone.covers(p.representative_point()):
-            out.append(p.intersection(zone) if not zone.covers(p) else p)
-    return out
+    return SplitPart(LineString(snapped), names, "/".join(names), cutter, noding=noding)
 
 
 def _side_points(cutter: BaseGeometry, eps: float) -> tuple[np.ndarray, np.ndarray]:
@@ -966,24 +932,16 @@ class _CellRows:
             if not cand.size:
                 return cand
             return cand[shapely.contains_xy(geom, self.x[cand], self.y[cand])]
-        if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
-            coords = shapely.get_coordinates(geom)
-            x0, y0, x1, y1 = coords[:-1, 0], coords[:-1, 1], coords[1:, 0], coords[1:, 1]
-        else:
-            coords, ring = shapely.get_coordinates(
-                shapely.get_rings(shapely.get_parts(geom)), return_index=True
-            )
-            same = ring[1:] == ring[:-1]
-            x0, y0, x1, y1 = coords[:-1, 0][same], coords[:-1, 1][same], coords[1:, 0][same], coords[1:, 1][same]
+        coords, x0, y0, x1, y1 = polygon_edges(geom)
         if len(coords) == 0 or not np.isfinite(coords).all():
             return None
         if _fast is not None:
             cl_arg = None if claimed is None else np.ascontiguousarray(claimed, dtype=np.uint8)
             in_b, db_b = _fast.poly_inside_rows(
-                np.ascontiguousarray(x0, dtype=np.float64),
-                np.ascontiguousarray(y0, dtype=np.float64),
-                np.ascontiguousarray(x1, dtype=np.float64),
-                np.ascontiguousarray(y1, dtype=np.float64),
+                x0,
+                y0,
+                x1,
+                y1,
                 np.ascontiguousarray(coords[:, 0], dtype=np.float64),
                 np.ascontiguousarray(coords[:, 1], dtype=np.float64),
                 int(x0.size),
@@ -1093,7 +1051,7 @@ class _CellRows:
 
 def _geom_segments(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     """Segment endpoints ``(sx0, sy0, sx1, sy1)`` of a geometry, or ``None`` if non-finite."""
-    x0s, y0s, x1s, y1s = [], [], [], []
+    segs = []
     if geom is not None and not geom.is_empty:
         for g in shapely.get_parts(geom).tolist():
             c = shapely.get_coordinates(g)
@@ -1101,25 +1059,17 @@ def _geom_segments(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.ndarr
                 continue
             if not np.isfinite(c).all():
                 return None
-            if len(c) == 1:
-                x0s.append(c[:, 0])
-                y0s.append(c[:, 1])
-                x1s.append(c[:, 0])
-                y1s.append(c[:, 1])
-            else:
-                x0s.append(c[:-1, 0])
-                y0s.append(c[:-1, 1])
-                x1s.append(c[1:, 0])
-                y1s.append(c[1:, 1])
-    if x0s:
-        return (
-            np.ascontiguousarray(np.concatenate(x0s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(y0s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(x1s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(y1s), dtype=np.float64),
-        )
-    empty = np.empty(0, dtype=np.float64)
-    return empty, empty, empty, empty
+            a, b = (c, c) if len(c) == 1 else (c[:-1], c[1:])
+            segs.append((a[:, 0], a[:, 1], b[:, 0], b[:, 1]))
+    return _join_segments(segs)
+
+
+def _join_segments(segs: list[tuple]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Segments of several lines, each ``(sx0, sy0, sx1, sy1)``, as one."""
+    if not segs:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty, empty, empty
+    return tuple(np.concatenate(ends) for ends in zip(*segs))
 
 
 def _near_lines(
@@ -1209,16 +1159,10 @@ def side_samples(part: SplitPart) -> tuple:
 
 
 def _part_segments(part: SplitPart) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Cached segment endpoints ``(sx0, sy0, sx1, sy1)`` of a part's noding line."""
+    """Cached segment endpoints ``(sx0, sy0, sx1, sy1)`` of a part's whole line."""
     hit = part.memo.get("segs")
-    if hit is not None:
-        return hit
-    geom = part.noding if part.noding is not None else part.cutter
-    hit = _geom_segments(geom)
     if hit is None:
-        empty = np.empty(0, dtype=np.float64)
-        hit = (empty, empty, empty, empty)
-    part.memo["segs"] = hit
+        hit = part.memo["segs"] = _geom_segments(part.whole) or _join_segments([])
     return hit
 
 
@@ -1249,34 +1193,11 @@ class _Face:
     def get_edges(self):
         """Cached polygon ring edge arrays ``(x0, y0, x1, y1)`` for C99 PIP."""
         if self.edges is False:
-            g = self.geom
-            if g.geom_type == "Polygon" and not shapely.get_num_interior_rings(g):
-                coords = shapely.get_coordinates(g)
-                if len(coords) >= 2 and np.isfinite(coords).all():
-                    self.edges = (
-                        np.ascontiguousarray(coords[:-1, 0], dtype=np.float64),
-                        np.ascontiguousarray(coords[:-1, 1], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 0], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 1], dtype=np.float64),
-                    )
-                else:
-                    self.edges = None
-            elif g.geom_type in ("Polygon", "MultiPolygon"):
-                coords, ring = shapely.get_coordinates(
-                    shapely.get_rings(shapely.get_parts(g)), return_index=True
-                )
-                if len(coords) >= 2 and np.isfinite(coords).all():
-                    same = ring[1:] == ring[:-1]
-                    self.edges = (
-                        np.ascontiguousarray(coords[:-1, 0][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[:-1, 1][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 0][same], dtype=np.float64),
-                        np.ascontiguousarray(coords[1:, 1][same], dtype=np.float64),
-                    )
-                else:
-                    self.edges = None
-            else:
-                self.edges = None
+            self.edges = None
+            if self.geom.geom_type in ("Polygon", "MultiPolygon"):
+                corners, *edges = polygon_edges(self.geom)
+                if len(corners) >= 2 and np.isfinite(corners).all():
+                    self.edges = edges
         return self.edges
 
     def find_cells(self, st: "_PieceState", claimed: np.ndarray) -> None:
@@ -1287,7 +1208,7 @@ class _Face:
         out changes nothing, whichever of the other faces were looked at.
         """
         _, _, cells_x, cells_y, cells_hi, cells_lo = st.given
-        idx = st.rows.inside(self.geom, claimed)
+        idx = st.cells.rows.inside(self.geom, claimed)
         if idx is None:
             idx = np.flatnonzero(_contains(self.geom, cells_x, cells_y, ~claimed))
         self.idx = idx
@@ -1310,53 +1231,50 @@ class _Region:
         self.stats = None  # (hi, lo, mid min, mid max, cells) of the cells inside
 
 
+class ZoneCells:
+    """Where an area's low-level cells lie in its zone, whatever the forecast.
+
+    A caller that draws several pieces of one area makes it once and passes
+    it to :func:`straight_piece` as ``cache["zone cells"]``.
+    """
+
+    def __init__(self, zone: BaseGeometry, x: np.ndarray, y: np.ndarray):
+        self.zone_wkb = zone.wkb
+        self.boundary = zone.boundary
+        self.rows = rows = _CellRows(x, y)
+        self.near = near = _near_lines(self.boundary, x, y, NEAR_LINE_DEG, rows)  # cells by the zone's edge
+        # For the C test before the zone is cut: the cell at each grid row and
+        # column (-1 for none, or one by the zone's edge) and the grid's steps.
+        self.cell_map = None
+        self.dx_min = self.dy_min = 0.0
+        if _fast is not None and rows.ok and x.size > 0:
+            ny, nx = rows.uy.size, rows.ux.size
+            if ny * nx <= 2_000_000:
+                self.cell_map = np.full((ny, nx), -1, dtype=np.int64)
+                self.cell_map[rows._row, rows._col] = np.arange(x.size, dtype=np.int64)
+                self.cell_map[rows._row[near], rows._col[near]] = -1
+                self.dx_min = float(np.diff(rows.ux).min()) if nx > 1 else 0.0
+                self.dy_min = float(np.diff(rows.uy).min()) if ny > 1 else 0.0
+
+
 class _PieceState:
     """What :func:`straight_piece` keeps between drawings of one piece."""
 
-    def __init__(self, area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo, grid_static=None):
+    def __init__(self, area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo, zone_cells: ZoneCells | None):
         self.given = (area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo)
         shapely.prepare(zone)
         shapely.prepare(area_polygon)
-        if grid_static is not None and grid_static.get("zone_wkb") == zone.wkb:
-            self.zone_boundary = grid_static["zone_boundary"]
-            self.rows = grid_static["rows"]
-            self.near_zone = grid_static["near_zone"]
-            self.cell_map = grid_static["cell_map"]
-            self.dx_min = grid_static["dx_min"]
-            self.dy_min = grid_static["dy_min"]
-        else:
-            self.zone_boundary = zone.boundary
-            self.rows = _CellRows(cells_x, cells_y)
-            self.near_zone = _near_lines(self.zone_boundary, cells_x, cells_y, NEAR_LINE_DEG, self.rows)
-            self.cell_map = None
-            self.dx_min = 0.0
-            self.dy_min = 0.0
-            if _fast is not None and self.rows.ok and cells_x.size > 0:
-                ny, nx = self.rows.uy.size, self.rows.ux.size
-                if ny * nx <= 2_000_000:
-                    cmap = np.full((ny, nx), -1, dtype=np.int64)
-                    cmap[self.rows._row, self.rows._col] = np.arange(cells_x.size, dtype=np.int64)
-                    if self.near_zone.size:
-                        cmap[self.rows._row[self.near_zone], self.rows._col[self.near_zone]] = -1
-                    self.cell_map = np.ascontiguousarray(cmap, dtype=np.int64)
-                    self.dx_min = float(np.diff(self.rows.ux).min()) if nx > 1 else 0.0
-                    self.dy_min = float(np.diff(self.rows.uy).min()) if ny > 1 else 0.0
-            if grid_static is not None:
-                grid_static["zone_wkb"] = zone.wkb
-                grid_static["zone_boundary"] = self.zone_boundary
-                grid_static["rows"] = self.rows
-                grid_static["near_zone"] = self.near_zone
-                grid_static["cell_map"] = self.cell_map
-                grid_static["dx_min"] = self.dx_min
-                grid_static["dy_min"] = self.dy_min
+        if zone_cells is None or zone_cells.zone_wkb != zone.wkb:
+            zone_cells = ZoneCells(zone, cells_x, cells_y)
+        self.cells = zone_cells
         self.mid = (cells_hi + cells_lo) / 2
         self.faces: dict = {}  # polygonized face (WKB) -> _Face, or None for one left out
         self.regions: dict = {}  # face ids -> _Region
         self.touch: dict = {}  # (region id, region id) -> the first, grown, meets the second
         self.keys: dict = {}  # small ints for (values, bands) and bands
         self.held: list = []  # objects whose ids are used as keys
-        self.hi_c = np.ascontiguousarray(cells_hi, dtype=np.float64) if self.cell_map is not None else None
-        self.lo_c = np.ascontiguousarray(cells_lo, dtype=np.float64) if self.cell_map is not None else None
+        self.hi_c = np.ascontiguousarray(cells_hi, dtype=np.float64)
+        self.lo_c = np.ascontiguousarray(cells_lo, dtype=np.float64)
 
     def same(self, area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo) -> bool:
         g = self.given
@@ -1375,14 +1293,13 @@ class _PieceState:
 
 
 def _cut_faces(st: _PieceState, zone: BaseGeometry, cutters: list[BaseGeometry]) -> list[_Face]:
-    """:func:`_faces` as :class:`_Face` records, reusing those met before.
+    """The faces that ``cutters`` cut the zone into, reusing those met before.
 
-    Each polygon that the noded lines make is looked up by its WKB. What
-    :func:`_faces` does with it (drop it, keep it, clip it to the zone)
-    depends on the polygon alone. A new face comes without its cells
-    (see :meth:`_Face.find_cells`).
+    Each polygon that the noded lines make is looked up by its WKB: whether
+    it is dropped, kept or clipped to the zone depends on the polygon alone.
+    A new face comes without its cells (see :meth:`_Face.find_cells`).
     """
-    noded = shapely.unary_union([st.zone_boundary, *cutters])
+    noded = shapely.unary_union([st.cells.boundary, *cutters])
     polys = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
     known = st.faces
     out: list[_Face] = []
@@ -1421,8 +1338,7 @@ def _pick_band(
     """The band ``face`` takes, or -1: the first in the face order that every cell allows.
 
     The face order is: bands that overlap the face, largest overlap first,
-    then the rest, nearest first, ties in index order (see
-    :func:`_face_order`). A value is allowed when every low-level cell in
+    then the rest, nearest first, ties in index order. A value is allowed when every low-level cell in
     the face is within the tolerance of it; the highest and lowest cell
     decide that (rounding keeps the order of ``hi - v`` over the cells).
     Only the allowed bands are compared, and their order among themselves
@@ -1521,7 +1437,6 @@ def straight_piece(
     parts: list[SplitPart],
     tol: float,
     max_diff: int,
-    radius_km: float,
     cache: dict | None = None,
 ) -> StraightPiece | None:
     """Bands drawn from straight split lines, or ``None`` when they break a rule.
@@ -1541,32 +1456,26 @@ def straight_piece(
     """
     st = None if cache is None else cache.get("state")
     if st is None or not st.same(area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo):
-        grid_static = None if cache is None else cache.get("grid_static")
-        st = _PieceState(area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo, grid_static)
+        zone_cells = None if cache is None else cache.get("zone cells")
+        st = _PieceState(area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo, zone_cells)
         if cache is not None:
             cache["state"] = st
     disjoint = bool(cache is not None and cache.get("disjoint_bands"))
     limit = tol + 1e-9
     # Sound C99 pre-filter: if any connected component of uncrossed adjacent
     # grid cells admits no value in ``values``, no GEOS polygonization is needed.
-    if _fast is not None and st.cell_map is not None and values and parts:
-        segs = [_part_segments(p) for p in parts]
-        if len(segs) == 1:
-            sx0, sy0, sx1, sy1 = segs[0]
-        else:
-            sx0 = np.ascontiguousarray(np.concatenate([s[0] for s in segs]), dtype=np.float64)
-            sy0 = np.ascontiguousarray(np.concatenate([s[1] for s in segs]), dtype=np.float64)
-            sx1 = np.ascontiguousarray(np.concatenate([s[2] for s in segs]), dtype=np.float64)
-            sy1 = np.ascontiguousarray(np.concatenate([s[3] for s in segs]), dtype=np.float64)
+    zc = st.cells
+    if _fast is not None and zc.cell_map is not None and values and parts:
+        sx0, sy0, sx1, sy1 = _join_segments([_part_segments(p) for p in parts])
         vals_arr = np.asarray(values, dtype=np.int64)
-        max_dx = min(st.dx_min * 1.01, 0.49 * cell_size) if st.dx_min > 0.0 else 0.0
-        max_dy = min(st.dy_min * 1.01, 0.49 * cell_size) if st.dy_min > 0.0 else 0.0
+        max_dx = min(zc.dx_min * 1.01, 0.49 * cell_size) if zc.dx_min > 0.0 else 0.0
+        max_dy = min(zc.dy_min * 1.01, 0.49 * cell_size) if zc.dy_min > 0.0 else 0.0
         if not _fast.snap_grid_prefilter(
-            st.rows.ux,
-            st.rows.uy,
-            st.cell_map,
-            int(st.rows.uy.size),
-            int(st.rows.ux.size),
+            zc.rows.ux,
+            zc.rows.uy,
+            zc.cell_map,
+            int(zc.rows.uy.size),
+            int(zc.rows.ux.size),
             st.hi_c,
             st.lo_c,
             vals_arr,
@@ -1582,7 +1491,7 @@ def straight_piece(
             float(max_dy),
         ):
             return None
-    faces = _cut_faces(st, zone, [p.noding if p.noding is not None else p.cutter for p in parts])
+    faces = _cut_faces(st, zone, [p.whole for p in parts])
     if not faces:
         return None
     k = len(values)
@@ -1602,7 +1511,6 @@ def straight_piece(
         st.keys[("bands", ids)] = (len(st.keys), pbounds)
     pkey, pbounds = st.keys[("bands", ids)]
     key = st.key(("values", tuple(values), pkey))
-    limit = tol + 1e-9
     # The cells of faces not met before are looked for only once the
     # cheaper tests on the faces already known have passed.
     claimed = None
@@ -1842,12 +1750,11 @@ def straight_piece(
     for face, fv in zip(faces, face_val):
         band_of[face.idx] = fv
         held_cells += face.idx.size
-    near = [st.near_zone] if st.near_zone.size else []
+    near = [zc.near] if zc.near.size else []
     for part in parts:
         idx = part.memo.get(st)
         if idx is None:
-            line = part.noding if part.noding is not None else part.cutter
-            idx = part.memo[st] = _near_lines(line, cells_x, cells_y, NEAR_LINE_DEG, st.rows)
+            idx = part.memo[st] = _near_lines(part.whole, cells_x, cells_y, NEAR_LINE_DEG, zc.rows)
         if idx.size:
             near.append(idx)
     free = band_of < 0
@@ -1936,5 +1843,5 @@ def straight_piece(
     cell_band = remap[band_of]
     return StraightPiece(
         [values[j] for j in keep], bands, [regions[j].final for j in keep], out_lines, kept_parts,
-        cell_band, radius_km, [regions[j] for j in keep] if plain else None,
+        cell_band, [regions[j] for j in keep] if plain else None,
     )

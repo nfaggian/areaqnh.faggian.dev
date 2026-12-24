@@ -68,7 +68,7 @@ static inline void tls_trim(TlsBuf *b, size_t max_keep) {
 
 
 /* -------------------------------------------------------------------------
- * 1. Exact 8-neighbour chamfer distance (bit-for-bit identical to full sweeps)
+ * Exact 8-neighbour chamfer distance (bit-for-bit identical to full sweeps)
  * ------------------------------------------------------------------------- */
 static PyObject *py_chamfer_distance(PyObject *self, PyObject *args) {
     PyObject *mask_obj, *out_obj;
@@ -174,7 +174,7 @@ static PyObject *py_chamfer_distance(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 2. 4-neighbour connected components (id = smallest flat index, -1 for < 0)
+ * 4-neighbour connected components (id = smallest flat index, -1 for < 0)
  * ------------------------------------------------------------------------- */
 static inline int64_t uf_find(int64_t *par, int64_t x) {
     int64_t r = x;
@@ -243,7 +243,7 @@ static PyObject *py_connected_components(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 3. bin_value_costs: exact O(n_cells * nt + nb * nv) single-pass accumulator
+ * bin_value_costs: exact O(n_cells * nt + nb * nv) single-pass accumulator
  * ------------------------------------------------------------------------- */
 static PyObject *py_bin_value_costs(PyObject *self, PyObject *args) {
     PyObject *samples_obj, *inv_obj, *out_obj;
@@ -338,7 +338,7 @@ static PyObject *py_bin_value_costs(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 4. banding_dp: exact C99 DP for bands.banding_options
+ * banding_dp: exact C99 DP for bands.banding_options
  * ------------------------------------------------------------------------- */
 static PyObject *py_banding_dp(PyObject *self, PyObject *args) {
     PyObject *bhi_obj, *blo_obj, *pref_obj;
@@ -621,257 +621,7 @@ static PyObject *py_banding_dp(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 5. slab_stats: single-pass O(N) slab extrema + margin dilation for strips.py
- * ------------------------------------------------------------------------- */
-static PyObject *py_slab_stats(PyObject *self, PyObject *args) {
-    PyObject *f_obj, *hi_obj, *lo_obj, *mid_obj, *H_obj, *L_obj, *cnt_obj, *tot_obj;
-    Py_ssize_t n_cells, n_slabs;
-    double level0, width, margin;
-    if (!PyArg_ParseTuple(args, "OOOOnndddOOOO",
-                          &f_obj, &hi_obj, &lo_obj, &mid_obj, &n_cells, &n_slabs,
-                          &level0, &width, &margin,
-                          &H_obj, &L_obj, &cnt_obj, &tot_obj))
-        return NULL;
-
-    Py_buffer bf, bhi, blo, bmid, bH, bL, bcnt, btot;
-    if (get_buf(f_obj, &bf, 0) < 0) return NULL;
-    if (get_buf(hi_obj, &bhi, 0) < 0) { PyBuffer_Release(&bf); return NULL; }
-    if (get_buf(lo_obj, &blo, 0) < 0) { PyBuffer_Release(&bf); PyBuffer_Release(&bhi); return NULL; }
-    if (get_buf(mid_obj, &bmid, 0) < 0) {
-        PyBuffer_Release(&bf); PyBuffer_Release(&bhi); PyBuffer_Release(&blo); return NULL;
-    }
-    if (get_buf(H_obj, &bH, 1) < 0 || get_buf(L_obj, &bL, 1) < 0 ||
-        get_buf(cnt_obj, &bcnt, 1) < 0 || get_buf(tot_obj, &btot, 1) < 0) {
-        PyBuffer_Release(&bf); PyBuffer_Release(&bhi); PyBuffer_Release(&blo); PyBuffer_Release(&bmid);
-        return NULL;
-    }
-
-    const double *f = (const double *)bf.buf;
-    const double *hi = (const double *)bhi.buf;
-    const double *lo = (const double *)blo.buf;
-    const double *mid = (const double *)bmid.buf;
-    double *H = (double *)bH.buf;
-    double *L = (double *)bL.buf;
-    double *cnt = (double *)bcnt.buf;
-    double *tot = (double *)btot.buf;
-
-    Py_BEGIN_ALLOW_THREADS
-    for (Py_ssize_t s = 0; s < n_slabs; s++) {
-        H[s] = -INFINITY;
-        L[s] = INFINITY;
-        cnt[s] = 0.0;
-        tot[s] = 0.0;
-    }
-    if (n_slabs == 1) {
-        double h = -INFINITY, l = INFINITY, tsum = 0.0;
-        for (Py_ssize_t i = 0; i < n_cells; i++) {
-            if (hi[i] > h) h = hi[i];
-            if (lo[i] < l) l = lo[i];
-            tsum += mid[i];
-        }
-        H[0] = h; L[0] = l; cnt[0] = (double)n_cells; tot[0] = tsum;
-    } else {
-        double inv_w = 1.0 / width;
-        Py_ssize_t last = n_slabs - 1;
-        for (Py_ssize_t i = 0; i < n_cells; i++) {
-            double fv = f[i];
-            double hv = hi[i], lv = lo[i];
-            Py_ssize_t s = (Py_ssize_t)floor((fv - level0) * inv_w) + 1;
-            if (s < 0) s = 0; else if (s > last) s = last;
-            cnt[s] += 1.0;
-            tot[s] += mid[i];
-
-            Py_ssize_t s0 = (Py_ssize_t)floor((fv - margin - level0) * inv_w) + 1;
-            if (s0 < 0) s0 = 0; else if (s0 > last) s0 = last;
-            Py_ssize_t s1 = (Py_ssize_t)floor((fv + margin - level0) * inv_w) + 1;
-            if (s1 < 0) s1 = 0; else if (s1 > last) s1 = last;
-            for (Py_ssize_t t = s0; t <= s1; t++) {
-                if (hv > H[t]) H[t] = hv;
-                if (lv < L[t]) L[t] = lv;
-            }
-        }
-    }
-    Py_END_ALLOW_THREADS
-
-    PyBuffer_Release(&bf); PyBuffer_Release(&bhi); PyBuffer_Release(&blo); PyBuffer_Release(&bmid);
-    PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-    Py_RETURN_NONE;
-}
-
-/* -------------------------------------------------------------------------
- * 6. strip_table: exact C99 DP for strips._strip_table with early i-break
- * ------------------------------------------------------------------------- */
-static PyObject *py_strip_table(PyObject *self, PyObject *args) {
-    PyObject *H_obj, *L_obj, *cnt_obj, *tot_obj, *nblo_obj, *nbhi_obj, *V_obj;
-    PyObject *bonus_obj, *dp_obj, *arg_obj;
-    Py_ssize_t S, nV, block_a, block_b;
-    double tol, n_all, value_cost;
-    int max_diff, mode_kind, mode_step;
-
-    if (!PyArg_ParseTuple(args, "OOOOOOOnndiiidnnOOO",
-                          &H_obj, &L_obj, &cnt_obj, &tot_obj, &nblo_obj, &nbhi_obj, &V_obj,
-                          &S, &nV, &tol, &max_diff, &mode_kind, &mode_step, &n_all,
-                          &block_a, &block_b, &bonus_obj, &dp_obj, &arg_obj))
-        return NULL;
-    value_cost = 0.02;
-
-    Py_buffer bH, bL, bcnt, btot, bnblo, bnbhi, bV, bdp, barg, bbon;
-    int has_block = (block_a >= 0 && bonus_obj != Py_None);
-    if (get_buf(H_obj, &bH, 0) < 0) return NULL;
-    if (get_buf(L_obj, &bL, 0) < 0) { PyBuffer_Release(&bH); return NULL; }
-    if (get_buf(cnt_obj, &bcnt, 0) < 0) { PyBuffer_Release(&bH); PyBuffer_Release(&bL); return NULL; }
-    if (get_buf(tot_obj, &btot, 0) < 0) {
-        PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); return NULL;
-    }
-    if (get_buf(nblo_obj, &bnblo, 0) < 0 || get_buf(nbhi_obj, &bnbhi, 0) < 0 ||
-        get_buf(V_obj, &bV, 0) < 0 || get_buf(dp_obj, &bdp, 1) < 0 ||
-        get_buf(arg_obj, &barg, 1) < 0) {
-        PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-        return NULL;
-    }
-    const double *bonus = NULL;
-    if (has_block) {
-        if (get_buf(bonus_obj, &bbon, 0) < 0) {
-            PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-            PyBuffer_Release(&bnblo); PyBuffer_Release(&bnbhi); PyBuffer_Release(&bV);
-            PyBuffer_Release(&bdp); PyBuffer_Release(&barg);
-            return NULL;
-        }
-        bonus = (const double *)bbon.buf;
-    }
-
-    const double *H = (const double *)bH.buf;
-    const double *L = (const double *)bL.buf;
-    const double *count = (const double *)bcnt.buf;
-    const double *total = (const double *)btot.buf;
-    const double *nb_lo = (const double *)bnblo.buf;
-    const double *nb_hi = (const double *)bnbhi.buf;
-    const int64_t *V = (const int64_t *)bV.buf;
-    double *dp = (double *)bdp.buf;
-    int64_t *arg = (int64_t *)barg.buf;
-
-    static FAST_TLS TlsBuf tls_st = {NULL, 0};
-    size_t st_doubles = 2 * (size_t)(S + 1) + (size_t)(S + 1) * (size_t)nV;
-    double *st_buf = (double *)tls_ensure(&tls_st, st_doubles * sizeof(double));
-    if (!st_buf) {
-        if (has_block) PyBuffer_Release(&bbon);
-        PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-        PyBuffer_Release(&bnblo); PyBuffer_Release(&bnbhi); PyBuffer_Release(&bV);
-        PyBuffer_Release(&bdp); PyBuffer_Release(&barg);
-        return PyErr_NoMemory();
-    }
-    double *cn = st_buf;
-    double *cm = cn + (S + 1);
-    double *W = cm + (S + 1);
-
-    Py_BEGIN_ALLOW_THREADS
-    cn[0] = 0.0;
-    cm[0] = 0.0;
-    for (Py_ssize_t s = 0; s < S; s++) {
-        cn[s + 1] = cn[s] + count[s];
-        cm[s + 1] = cm[s] + total[s];
-    }
-
-    size_t mat_sz = (size_t)(S + 1) * (size_t)nV;
-    for (size_t i = 0; i < mat_sz; i++) {
-        dp[i] = INFINITY;
-        arg[i] = -1;
-        W[i] = INFINITY;
-    }
-    for (Py_ssize_t v = 0; v < nV; v++) W[v] = 0.0;
-
-    int steps[16];
-    int n_steps = 0;
-    if (mode_kind == 0) {
-        for (int d = 1; d <= max_diff; d++) steps[n_steps++] = -d;
-    } else if (mode_kind == 1) {
-        for (int d = 1; d <= max_diff; d++) steps[n_steps++] = d;
-    } else {
-        steps[n_steps++] = -mode_step;
-        steps[n_steps++] = mode_step;
-    }
-
-    int64_t v0 = nV > 0 ? V[0] : 0;
-    double inv_nall = value_cost / n_all;
-
-    for (Py_ssize_t j = 1; j <= S; j++) {
-        if (has_block && block_a < j && j <= block_b) continue;
-        double *dpj = dp + j * nV;
-        int64_t *argj = arg + j * nV;
-
-        double hmax = -INFINITY, lmin = INFINITY;
-        double nlo = -INFINITY, nhi = INFINITY;
-        for (Py_ssize_t i = j - 1; i >= 0; i--) {
-            if (H[i] > hmax) hmax = H[i];
-            if (L[i] < lmin) lmin = L[i];
-            if (nb_lo[i] > nlo) nlo = nb_lo[i];
-            if (nb_hi[i] < nhi) nhi = nb_hi[i];
-
-            double lo_d = ceil(hmax - tol - 1e-9);
-            if (nlo > lo_d) lo_d = nlo;
-            double hi_d = floor(lmin + tol + 1e-9);
-            if (nhi < hi_d) hi_d = nhi;
-            if (lo_d > hi_d) break; /* monotone: smaller i only shrinks interval */
-
-            Py_ssize_t vi0 = isfinite(lo_d) ? (Py_ssize_t)((int64_t)ceil(lo_d) - v0) : 0;
-            Py_ssize_t vi1 = isfinite(hi_d) ? (Py_ssize_t)((int64_t)floor(hi_d) - v0) : nV - 1;
-            if (vi0 < 0) vi0 = 0;
-            if (vi1 >= nV) vi1 = nV - 1;
-            if (vi0 > vi1) continue;
-
-            double n = cn[j] - cn[i];
-            double mean = n > 0.0 ? (cm[j] - cm[i]) / n : 0.0;
-            double wscale = inv_nall * n;
-            const double *Wi = W + i * nV;
-            int add_bon = (has_block && j > block_b && i <= block_a);
-
-            /* Note: iterate i downward; break ties by smaller i (matching np.argmin on i ascending) */
-            for (Py_ssize_t vi = vi0; vi <= vi1; vi++) {
-                double wi = Wi[vi];
-                if (!isfinite(wi)) continue;
-                double c = wi + 1.0 + wscale * fabs((double)V[vi] - mean);
-                if (add_bon) c += bonus[vi];
-                if (c <= dpj[vi]) {
-                    /* <= because i decreases, so smaller i wins exact ties */
-                    dpj[vi] = c;
-                    argj[vi] = (int64_t)i;
-                }
-            }
-        }
-        /* For any column with all INF, argj stays -1 (matching Python when ok_i is false;
-           Python sets arg[j, v] = first when all costs are inf, which is never traced since dp[j, v] == inf) */
-
-        if (j < S) {
-            double *Wj = W + j * nV;
-            for (int si = 0; si < n_steps; si++) {
-                int d = steps[si];
-                if (d < 0) {
-                    int off = -d;
-                    for (Py_ssize_t v = off; v < nV; v++) {
-                        double c = dpj[v - off];
-                        if (c < Wj[v]) Wj[v] = c;
-                    }
-                } else {
-                    for (Py_ssize_t v = 0; v < nV - d; v++) {
-                        double c = dpj[v + d];
-                        if (c < Wj[v]) Wj[v] = c;
-                    }
-                }
-            }
-        }
-    }
-    Py_END_ALLOW_THREADS
-
-    tls_trim(&tls_st, TLS_MAX_KEEP);
-    if (has_block) PyBuffer_Release(&bbon);
-    PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-    PyBuffer_Release(&bnblo); PyBuffer_Release(&bnbhi); PyBuffer_Release(&bV);
-    PyBuffer_Release(&bdp); PyBuffer_Release(&barg);
-    Py_RETURN_NONE;
-}
-
-/* -------------------------------------------------------------------------
- * 7. low_centres_min: O(ny * nx) separable 1D sliding-window min filter
+ * low_centres_min: O(ny * nx) separable 1D sliding-window min filter
  * ------------------------------------------------------------------------- */
 static PyObject *py_low_centres_min(PyObject *self, PyObject *args) {
     PyObject *q_obj, *out_obj;
@@ -950,7 +700,7 @@ static PyObject *py_low_centres_min(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 8. tuned_centres_score: batch score candidate centres in C99 + OpenMP
+ * tuned_centres_score: batch score candidate centres in C99 + OpenMP
  * ------------------------------------------------------------------------- */
 static PyObject *py_tuned_centres_score(PyObject *self, PyObject *args) {
     PyObject *cx_obj, *cy_obj, *x_obj, *y_obj, *hi_obj, *lo_obj;
@@ -1053,7 +803,7 @@ static PyObject *py_tuned_centres_score(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 9. poly_inside_rows: C99 scanline point-in-polygon over _CellRows
+ * poly_inside_rows: C99 scanline point-in-polygon over _CellRows
  *    Returns (inside_indices_bytes_i64, doubt_indices_bytes_i64)
  * ------------------------------------------------------------------------- */
 
@@ -1285,7 +1035,7 @@ static PyObject *py_poly_inside_rows(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 10. snap_grid_prefilter: 100% sound C99 feasibility pre-filter before GEOS
+ * snap_grid_prefilter: 100% sound C99 feasibility pre-filter before GEOS
  *
  * Every 4-neighbour grid edge inside the cell grid not crossed by any
  * split-line segment (and whose endpoints are > near_deg from all segments)
@@ -1622,7 +1372,7 @@ static PyObject *py_snap_grid_prefilter(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 11. fit_circles_chain: exact C99 DP for snapping.fit_circles chain_of()
+ * fit_circles_chain: exact C99 DP for snapping.fit_circles chain_of()
  * ------------------------------------------------------------------------- */
 static PyObject *py_fit_circles_chain(PyObject *self, PyObject *args) {
     PyObject *bhi_obj, *blo_obj, *rad_obj, *tgt_obj, *within_obj, *cross_obj;
@@ -1797,9 +1547,8 @@ static PyObject *py_fit_circles_chain(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 12. cutter_edge_check: fast bilinear edge sampling along split-line cutters
- *     directly in C99 (no polygon.buffer(-1e-6), no line_interpolate_point,
- *     no shapely.dwithin).
+ * bilinear_uniform: value of a (ny, nx) grid with even axes at points, held at
+ *     the edge value outside it.
  * ------------------------------------------------------------------------- */
 static inline double bilinear_at(const double *arr, Py_ssize_t ny, Py_ssize_t nx,
                                  double x0, double inv_dx, double y0, double inv_dy,
@@ -1851,7 +1600,7 @@ static PyObject *py_bilinear_uniform(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 13. points_in_poly: exact ray-casting PIP with boundary doubt flag
+ * points_in_poly: exact ray-casting PIP with boundary doubt flag
  *     out_state[k] = 1 (inside), 0 (outside), -1 (within eps of edge/vertex)
  * ------------------------------------------------------------------------- */
 static PyObject *py_points_in_poly(PyObject *self, PyObject *args) {
@@ -1923,7 +1672,7 @@ static PyObject *py_points_in_poly(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 14. points_within_segments / any_point_within_segments: exact C99 dwithin
+ * points_within_segments / any_point_within_segments: exact C99 dwithin
  * ------------------------------------------------------------------------- */
 static PyObject *py_points_within_segments(PyObject *self, PyObject *args) {
     PyObject *px_obj, *py_obj, *sx0_obj, *sy0_obj, *sx1_obj, *sy1_obj, *out_obj;
@@ -2060,7 +1809,7 @@ static PyObject *py_any_point_within_segments(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 15. near_lines_rows: exact C99 replacement for _near_lines with _CellRows
+ * near_lines_rows: exact C99 replacement for _near_lines with _CellRows
  *     Uses TLS seen[] cleared in O(hits) via the hits list.
  * ------------------------------------------------------------------------- */
 static int cmp_i64(const void *a, const void *b) {
@@ -2201,7 +1950,7 @@ static PyObject *py_near_lines_rows(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 16. piece_error_stats / band_error_stats: zero-alloc C99 ErrorStats
+ * piece_error_stats / band_error_stats: zero-alloc C99 ErrorStats
  * ------------------------------------------------------------------------- */
 static PyObject *py_piece_error_stats(PyObject *self, PyObject *args) {
     PyObject *vals_obj, *cb_obj, *samp_obj;
@@ -2281,7 +2030,7 @@ static PyObject *py_band_error_stats(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 17. poly_mask_grid: exact scanline PIP over a dense increasing (ny, nx) grid
+ * poly_mask_grid: exact scanline PIP over a dense increasing (ny, nx) grid
  *     out_mask[r * nx + c]: 0 = outside, 1 = inside, 2 = doubt (ask GEOS)
  * ------------------------------------------------------------------------- */
 static PyObject *py_poly_mask_grid(PyObject *self, PyObject *args) {
@@ -2406,7 +2155,7 @@ static PyObject *py_poly_mask_grid(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 18. bilinear_refine: single-pass C99 bilinear supersampling of (ny, nx)
+ * bilinear_refine: single-pass C99 bilinear supersampling of (ny, nx)
  *     into ((ny-1)*factor+1, (nx-1)*factor+1) with zero temporaries
  * ------------------------------------------------------------------------- */
 static PyObject *py_bilinear_refine(PyObject *self, PyObject *args) {
@@ -2460,128 +2209,7 @@ static PyObject *py_bilinear_refine(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 19. min_error_lower_bound: exact lower bound (min_mae, min_worst) for any
- *     assignment of cells to values in `vals` (sound pruning in _snap_parts).
- * ------------------------------------------------------------------------- */
-static PyObject *py_min_error_lower_bound(PyObject *self, PyObject *args) {
-    PyObject *vals_obj, *samp_obj;
-    Py_ssize_t n_vals, n_cells, n_times;
-    if (!PyArg_ParseTuple(args, "OnOnn", &vals_obj, &n_vals, &samp_obj, &n_cells, &n_times))
-        return NULL;
-
-    Py_buffer bval, bsamp;
-    if (get_buf(vals_obj, &bval, 0) < 0 || get_buf(samp_obj, &bsamp, 0) < 0)
-        return NULL;
-
-    const int64_t *vals = (const int64_t *)bval.buf;
-    const double *samp = (const double *)bsamp.buf;
-
-    double abs_sum = 0.0;
-    double worst = 0.0;
-    Py_ssize_t total = n_cells * n_times;
-
-    Py_BEGIN_ALLOW_THREADS
-    if (n_vals > 0 && total > 0) {
-        for (Py_ssize_t i = 0; i < total; i++) {
-            double q = samp[i];
-            double best = fabs((double)vals[0] - q);
-            for (Py_ssize_t k = 1; k < n_vals; k++) {
-                double d = fabs((double)vals[k] - q);
-                if (d < best) best = d;
-            }
-            abs_sum += best;
-            if (best > worst) worst = best;
-        }
-    }
-    Py_END_ALLOW_THREADS
-
-    PyBuffer_Release(&bval);
-    PyBuffer_Release(&bsamp);
-    double min_mae = total > 0 ? (abs_sum / (double)total) : 0.0;
-    return Py_BuildValue("(dd)", min_mae, worst);
-}
-
-/* -------------------------------------------------------------------------
- * 20. slab_stats_masked: single-pass slab_stats filtering mask_f[i] > cutoff
- *     (eliminates array copies in strips.nested()).
- * ------------------------------------------------------------------------- */
-static PyObject *py_slab_stats_masked(PyObject *self, PyObject *args) {
-    PyObject *f_obj, *mf_obj, *hi_obj, *lo_obj, *mid_obj, *H_obj, *L_obj, *cnt_obj, *tot_obj;
-    Py_ssize_t n_cells, n_slabs;
-    double cutoff, level0, width, margin;
-    if (!PyArg_ParseTuple(args, "OOdOOOnndddOOOO",
-                          &f_obj, &mf_obj, &cutoff, &hi_obj, &lo_obj, &mid_obj,
-                          &n_cells, &n_slabs, &level0, &width, &margin,
-                          &H_obj, &L_obj, &cnt_obj, &tot_obj))
-        return NULL;
-
-    Py_buffer bf, bmf, bhi, blo, bmid, bH, bL, bcnt, btot;
-    if (get_buf(f_obj, &bf, 0) < 0 || get_buf(mf_obj, &bmf, 0) < 0 ||
-        get_buf(hi_obj, &bhi, 0) < 0 || get_buf(lo_obj, &blo, 0) < 0 ||
-        get_buf(mid_obj, &bmid, 0) < 0 || get_buf(H_obj, &bH, 1) < 0 ||
-        get_buf(L_obj, &bL, 1) < 0 || get_buf(cnt_obj, &bcnt, 1) < 0 ||
-        get_buf(tot_obj, &btot, 1) < 0)
-        return NULL;
-
-    const double *f = (const double *)bf.buf;
-    const double *mf = (const double *)bmf.buf;
-    const double *hi = (const double *)bhi.buf;
-    const double *lo = (const double *)blo.buf;
-    const double *mid = (const double *)bmid.buf;
-    double *H = (double *)bH.buf;
-    double *L = (double *)bL.buf;
-    double *cnt = (double *)bcnt.buf;
-    double *tot = (double *)btot.buf;
-
-    Py_BEGIN_ALLOW_THREADS
-    for (Py_ssize_t s = 0; s < n_slabs; s++) {
-        H[s] = -INFINITY;
-        L[s] = INFINITY;
-        cnt[s] = 0.0;
-        tot[s] = 0.0;
-    }
-    if (n_slabs == 1) {
-        double h = -INFINITY, l = INFINITY, tsum = 0.0, csum = 0.0;
-        for (Py_ssize_t i = 0; i < n_cells; i++) {
-            if (!(mf[i] > cutoff)) continue;
-            if (hi[i] > h) h = hi[i];
-            if (lo[i] < l) l = lo[i];
-            tsum += mid[i];
-            csum += 1.0;
-        }
-        H[0] = h; L[0] = l; cnt[0] = csum; tot[0] = tsum;
-    } else {
-        double inv_w = 1.0 / width;
-        Py_ssize_t last = n_slabs - 1;
-        for (Py_ssize_t i = 0; i < n_cells; i++) {
-            if (!(mf[i] > cutoff)) continue;
-            double fv = f[i];
-            double hv = hi[i], lv = lo[i];
-            Py_ssize_t s = (Py_ssize_t)floor((fv - level0) * inv_w) + 1;
-            if (s < 0) s = 0; else if (s > last) s = last;
-            cnt[s] += 1.0;
-            tot[s] += mid[i];
-
-            Py_ssize_t s0 = (Py_ssize_t)floor((fv - margin - level0) * inv_w) + 1;
-            if (s0 < 0) s0 = 0; else if (s0 > last) s0 = last;
-            Py_ssize_t s1 = (Py_ssize_t)floor((fv + margin - level0) * inv_w) + 1;
-            if (s1 < 0) s1 = 0; else if (s1 > last) s1 = last;
-            for (Py_ssize_t t = s0; t <= s1; t++) {
-                if (hv > H[t]) H[t] = hv;
-                if (lv < L[t]) L[t] = lv;
-            }
-        }
-    }
-    Py_END_ALLOW_THREADS
-
-    PyBuffer_Release(&bf); PyBuffer_Release(&bmf);
-    PyBuffer_Release(&bhi); PyBuffer_Release(&blo); PyBuffer_Release(&bmid);
-    PyBuffer_Release(&bH); PyBuffer_Release(&bL); PyBuffer_Release(&bcnt); PyBuffer_Release(&btot);
-    Py_RETURN_NONE;
-}
-
-/* -------------------------------------------------------------------------
- * 21. tidy_regions_step: single-pass C99 round of solver._tidy_regions()
+ * tidy_regions_step: single-pass C99 round of solver._tidy_regions()
  * ------------------------------------------------------------------------- */
 typedef struct {
     int64_t cid;
@@ -2865,7 +2493,7 @@ static PyObject *py_tidy_regions_step(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 22. edge_worst_along_uniform: fused ring sampling + bbox segment pruning +
+ * edge_worst_along_uniform: fused ring sampling + bbox segment pruning +
  *     segment dwithin + uniform bilinear elev/hi/lo worst-error evaluation.
  * ------------------------------------------------------------------------- */
 static PyObject *py_edge_worst_along_uniform(PyObject *self, PyObject *args) {
@@ -3032,7 +2660,7 @@ static PyObject *py_edge_worst_along_uniform(PyObject *self, PyObject *args) {
 }
 
 /* -------------------------------------------------------------------------
- * 23. edge_beyond_uniform: fused ring sampling + uniform bilinear elev/hi/lo
+ * edge_beyond_uniform: fused ring sampling + uniform bilinear elev/hi/lo
  *     Returning (ex_bytes_f64, ey_bytes_f64) for points exceeding `limit`,
  *     or None if any low point evaluates to NaN.
  * ------------------------------------------------------------------------- */
@@ -3198,9 +2826,6 @@ static PyMethodDef FastMethods[] = {
     {"connected_components", py_connected_components, METH_VARARGS, "4-neighbour connected components."},
     {"bin_value_costs", py_bin_value_costs, METH_VARARGS, "Per-bin MAE costs over integer values."},
     {"banding_dp", py_banding_dp, METH_VARARGS, "Exact banding dynamic programme."},
-    {"slab_stats", py_slab_stats, METH_VARARGS, "Per-slab extrema and sums with margin dilation."},
-    {"slab_stats_masked", py_slab_stats_masked, METH_VARARGS, "Masked per-slab extrema and sums."},
-    {"strip_table", py_strip_table, METH_VARARGS, "Exact strip dynamic programme."},
     {"low_centres_min", py_low_centres_min, METH_VARARGS, "Separable 2D sliding-window min test."},
     {"tuned_centres_score", py_tuned_centres_score, METH_VARARGS, "Batch score circle centres."},
     {"poly_inside_rows", py_poly_inside_rows, METH_VARARGS, "Scanline point-in-polygon over _CellRows."},
@@ -3213,7 +2838,6 @@ static PyMethodDef FastMethods[] = {
     {"near_lines_rows", py_near_lines_rows, METH_VARARGS, "Cells near line segments using _CellRows."},
     {"piece_error_stats", py_piece_error_stats, METH_VARARGS, "Zero-alloc piece error statistics."},
     {"band_error_stats", py_band_error_stats, METH_VARARGS, "Zero-alloc single-band error statistics."},
-    {"min_error_lower_bound", py_min_error_lower_bound, METH_VARARGS, "Exact per-sample min error lower bound."},
     {"poly_mask_grid", py_poly_mask_grid, METH_VARARGS, "Exact scanline PIP over a dense rectangular grid."},
     {"bilinear_refine", py_bilinear_refine, METH_VARARGS, "Single-pass bilinear grid supersampling."},
     {"tidy_regions_step", py_tidy_regions_step, METH_VARARGS, "Single-pass C99 round of _tidy_regions."},

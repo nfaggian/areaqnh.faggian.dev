@@ -12,7 +12,7 @@ import numpy as np
 
 from . import synthetic
 from .geometry import Gazetteer
-from .labels import add_label_points
+from .labels import add_label_points, areas_geojson
 from .solver import Field, load_areas, solve
 from .verify import verify, verify_files
 
@@ -23,22 +23,6 @@ def _write_obs(path: Path, obs) -> None:
         w.writerow(["station", "time", "lon", "lat", "elev_ft", "qnh"])
         for o in obs:
             w.writerow([o.station, str(o.time) + "Z", o.lon, o.lat, round(o.elev_ft), o.qnh])
-
-
-def _areas_geojson(areas) -> dict:
-    from shapely.geometry import mapping
-
-    from .labels import add_label_points
-
-    return add_label_points(
-        {
-            "type": "FeatureCollection",
-            "features": [
-                {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
-                for a in areas
-            ],
-        }
-    )
 
 
 def cmd_solve(args) -> int:
@@ -85,7 +69,7 @@ def cmd_demo(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     areas = synthetic.areas()
-    (out / "areas.geojson").write_text(json.dumps(_areas_geojson(areas)))
+    (out / "areas.geojson").write_text(json.dumps(areas_geojson(areas)))
     window = synthetic.DAY + np.timedelta64(1, "h")
     from .zones import load_points
 

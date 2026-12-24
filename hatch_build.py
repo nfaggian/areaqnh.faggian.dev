@@ -29,6 +29,9 @@ _works: dict[str, Path] = {}  # the older macOS SDK that linked, kept for the se
 
 
 def _find_compiler() -> list[str]:
+    """The C compiler's command; empty when there is none, or the C code isn't wanted."""
+    if os.environ.get("AREAQNH_NATIVE", "1") == "0" or sys.platform == "win32":
+        return []
     return shlex.split(os.environ.get("CC", "")) or [c for c in ("cc", "gcc", "clang") if shutil.which(c)][:1]
 
 
@@ -124,8 +127,6 @@ def compile_kernels(root: Path) -> Path | None:
     source = root / SOURCE
     target = source.with_name("_kernels.so")  # not _native.so, which Python would import
     target.unlink(missing_ok=True)
-    if os.environ.get("AREAQNH_NATIVE", "1") == "0" or sys.platform == "win32":
-        return None
     compiler = _find_compiler()
     if not compiler:
         return None
@@ -149,8 +150,6 @@ def compile_fast(root: Path) -> Path | None:
     target = source.with_name(f"_fast{ext_suffix}")
     for old in source.parent.glob("_fast*.so"):
         old.unlink(missing_ok=True)
-    if os.environ.get("AREAQNH_NATIVE", "1") == "0" or sys.platform == "win32":
-        return None
     compiler = _find_compiler()
     if not compiler:
         return None
