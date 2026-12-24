@@ -1,5 +1,8 @@
 """The fast paths give the answers of the plain ones."""
 
+import shutil
+import sys
+
 import numpy as np
 import pytest
 import shapely
@@ -11,6 +14,14 @@ from areaqnh.snapping import _CellRows, _near_lines
 from areaqnh.solver import _AreaGrid, _distance_to, solve
 
 WINDOW = synthetic.DAY + np.timedelta64(1, "h")
+
+
+def test_c_extension_loaded():
+    """The C99 acceleration extension compiles and loads when a C compiler is present."""
+    if sys.platform.startswith("linux") and (shutil.which("cc") or shutil.which("gcc")):
+        from areaqnh import _fast
+
+        assert _fast is not None
 
 
 def _grid(rng, step):

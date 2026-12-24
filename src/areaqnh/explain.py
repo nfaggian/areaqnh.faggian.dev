@@ -117,7 +117,7 @@ def _snap_summary(snaps: list[dict]) -> dict | None:
     return {"attempts": out, "won": next((i for i, a in enumerate(out) if a["chosen"]), None)}
 
 
-def _neighbours(sol: Solution, aid: str, max_diff: int) -> list[dict]:
+def _neighbours(sol: Solution, aid: str, max_diff: int, grown_cache: dict | None = None) -> list[dict]:
     mine = [p for p in sol.pieces if p.area_id == aid and p.bands]
     others = [p for p in sol.pieces if p.area_id != aid and p.bands]
     out = []
@@ -125,12 +125,26 @@ def _neighbours(sol: Solution, aid: str, max_diff: int) -> list[dict]:
         for b in p.bands:
             if b.polygon.is_empty:
                 continue
-            grown = b.polygon.buffer(1e-6)
+            bb = b.polygon.bounds
+            grown = None
             for q in others:
                 if not (q.start < p.end and p.start < q.end):
                     continue
                 for c in q.bands:
-                    if c.polygon.is_empty or not shapely.intersects(grown, c.polygon):
+                    if c.polygon.is_empty:
+                        continue
+                    cb = c.polygon.bounds
+                    if cb[0] > bb[2] + 2e-6 or cb[2] < bb[0] - 2e-6 or cb[1] > bb[3] + 2e-6 or cb[3] < bb[1] - 2e-6:
+                        continue
+                    if grown is None:
+                        if grown_cache is not None and id(b.polygon) in grown_cache:
+                            grown = grown_cache[id(b.polygon)]
+                        else:
+                            grown = b.polygon.buffer(1e-6, quad_segs=2)
+                            shapely.prepare(grown)
+                            if grown_cache is not None:
+                                grown_cache[id(b.polygon)] = grown
+                    if not shapely.intersects(grown, c.polygon):
                         continue
                     diff = abs(int(b.value) - int(c.value))
                     out.append({
@@ -165,10 +179,11 @@ def explain(
     record = record or Trace()
     start, end = sol.window_start, sol.window_end
     out = {}
+    grown_cache: dict = {}
     conflict_areas = {c.split()[1] for c in sol.conflicts if c.startswith("area ")}
     for area in areas:
         grid = _AreaGrid(fld, area, low_level_ft, refine_factor)
-        clip = area.polygon.buffer(0.02)
+        clip = area.polygon.buffer(0.02, quad_segs=2)
         points, one = _points(grid, start, end, tol)
         info = record.areas.get(area.id, {})
         pieces = []
@@ -202,7 +217,7 @@ def explain(
             })
         issued = [pc for pc in pieces if pc["bands"]]
         worst = max((pc["worst"] for pc in issued), default=0.0)
-        neighbours = _neighbours(sol, area.id, max_diff)
+        neighbours = _neighbours(sol, area.id, max_diff, grown_cache)
         out[area.id] = {
             "area": area.id,
             "tolerance": tol,
