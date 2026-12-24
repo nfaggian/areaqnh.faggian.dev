@@ -80,6 +80,8 @@
   map.createPane('leaders'); map.getPane('leaders').style.zIndex = 630; map.getPane('leaders').style.pointerEvents = 'none';
   map.createPane('labels'); map.getPane('labels').style.zIndex = 640; map.getPane('labels').style.pointerEvents = 'none';
   // The solver view's marks: above the bands and stations, below the labels.
+  // Regions filling in while a solve runs.
+  map.createPane('progress'); map.getPane('progress').style.zIndex = 615; map.getPane('progress').style.pointerEvents = 'none';
   map.createPane('solver'); map.getPane('solver').style.zIndex = 620; map.getPane('solver').style.pointerEvents = 'none';
   const leaderRenderer = L.svg({ pane: 'leaders', padding: 0.3 });
   map.attributionControl.addAttribution('Coastline and borders: <a href="https://www.naturalearthdata.com">Natural Earth</a>');
@@ -196,7 +198,203 @@
     example: 'Past events, not the live forecast: the ECMWF forecast a forecaster had at the time (CC BY 4.0, © ECMWF), saved with the page.',
   };
 
+  // ---- progress ---------------------------------------------------------------
+  // What the server is doing, as it reports it (areaqnh/progress.py): every
+  // mark here comes from an event sent by the code doing the work.
+  const STAGES = {
+    forecast: { label: 'Forecast', say: 'Getting the forecast', short: 'Forecast' },
+    stations: { label: 'Station observations', say: 'Fetching station observations', short: 'Observations' },
+    values: { label: 'Values for each region', say: 'Finding values for each region', short: 'Values' },
+    lines: { label: 'Split lines and neighbours', say: 'Drawing split lines and checking neighbours', short: 'Lines' },
+    checks: { label: 'Final checks', say: 'Checking every region', short: 'Checks' },
+    page: { label: 'Map and verification', say: 'Preparing the map', short: 'Drawing' },
+  };
+  const LEVEL = { values: 1, lines: 2, strips: 2, checks: 3 };
+  const secs = (ms) => (ms < 9950 ? `${(ms / 1000).toFixed(1)} s` : ms < 60e3 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60e3)} min ${Math.round((ms % 60e3) / 1000)} s`);
+  const mb = (n) => (n / 1e6).toFixed(1);
+  const announce = (t) => { $('#announce').textContent = t; };
+  let job = null; // the solve under way: its request, what it has reported and how to stop it
+  let progLayer = null, progPaths = {};
+
+  const newJob = (opts) => ({
+    opts, abort: new AbortController(), t0: performance.now(), stage: null, stages: [], regions: new Map(), bytes: null, shown: false, dirty: false,
+  });
+  const stageNow = (j) => j.stages[j.stages.length - 1];
+  const count = (j, name) => [...j.regions.values()].filter((r) => r.level >= LEVEL[name]).length;
+  const working = (j) => [...j.regions].filter(([, r]) => r.on.size);
+
+  function onEvent(j, e) {
+    if (j !== job) return; // the last lines of a solve that was stopped
+    const st = stageNow(j), now = performance.now();
+    if (e.event === 'stage') {
+      if (st) { st.ms = now - st.t0; st.detail = ''; }
+      // Leaving a stage finishes it: a region whose lines needed no redrawing has no event of its own.
+      if (st && LEVEL[st.name]) j.regions.forEach((r) => { r.level = Math.max(r.level, LEVEL[st.name]); r.on.clear(); });
+      const seen = j.stages.findIndex((x) => x.name === e.stage);
+      if (seen >= 0) { // solving again from the start: a coarse solve that was out on the full grid
+        j.stages.length = seen;
+        j.regions.forEach((r) => { r.level = Math.min(r.level, (LEVEL[e.stage] || 1) - 1); });
+      }
+      j.stages.push({ name: e.stage, t0: now, ms: null, detail: '', notes: [], bytes: null });
+      announce(STAGES[e.stage] ? STAGES[e.stage].say : e.stage);
+    } else if (e.event === 'regions') {
+      for (const f of e.areas.features) j.regions.set(String(f.properties.id), { level: 0, on: new Map() });
+      j.areas = e.areas;
+    } else if (e.event === 'region') {
+      const r = j.regions.get(String(e.id)); if (!r) return;
+      const n = (r.on.get(e.step) || 0) + (e.state === 'start' ? 1 : -1);
+      if (n > 0) r.on.set(e.step, n); else r.on.delete(e.step);
+      if (e.state === 'done') r.level = Math.max(r.level, LEVEL[e.step] || 0);
+    } else if (st && e.event === 'detail') st.detail = e.text;
+    else if (st && e.event === 'note') st.notes.push(e.text);
+    else if (st && e.event === 'bytes') st.bytes = e;
+    j.dirty = true;
+  }
+
+  // What the current stage is doing, in words.
+  function detailOf(j, st) {
+    if (LEVEL[st.name]) {
+      const on = working(j), strips = on.filter(([, r]) => r.on.has('strips')).map(([id]) => id);
+      if (strips.length) return `Area ${strips.join(', ')}: trying strips between parallel lines or circles`;
+      if (on.length) return `Working on ${on.map(([id]) => id).join(', ')}`;
+      return st.name === 'lines' ? 'Holding neighbours within 5 hPa' : '';
+    }
+    return st.detail;
+  }
+  function amountOf(j, st) {
+    if (st.name === 'forecast' && st.bytes) {
+      const { done, total } = st.bytes;
+      return total == null || done >= total ? `${mb(done)} MB` : `${mb(done)} of ${mb(total)} MB`;
+    }
+    return LEVEL[st.name] ? `${count(j, st.name)} of ${j.regions.size}` : '';
+  }
+
+  function drawProgress(j) {
+    const st = stageNow(j), now = performance.now();
+    $('#prog-time').textContent = secs((j.ms == null ? now - j.t0 : j.ms));
+    if (!j.dirty) return;
+    j.dirty = false;
+    // Stages still to come are listed too, so it is clear how much is left.
+    const has = new Set(j.stages.map((x) => x.name));
+    const later = j.ms != null && !j.failed ? [] : Object.keys(STAGES).filter((k) => !has.has(k) && (k !== 'stations' || (j.body.refresh_obs && !has.has('values'))));
+    // Rows stay in place and only their text changes, so the spinner turns smoothly.
+    const list = $('#prog-steps'), want = [...j.stages.map((x) => x.name), ...later];
+    if (list.dataset.rows !== want.join()) {
+      list.dataset.rows = want.join();
+      list.innerHTML = want.map((k) => `<li><i aria-hidden="true"></i><span class="t">${esc((STAGES[k] || { label: k }).label)}<span class="sr-only"></span></span><span class="n"></span><div class="x"></div></li>`).join('');
+    }
+    const row = (i, cls, amount, extra) => {
+      const li = list.children[i], set = (el, k, v) => { if (el[k] !== v) el[k] = v; };
+      set(li, 'className', cls);
+      set(li.querySelector('.sr-only'), 'textContent', { now: ', under way', done: ', done', bad: ', failed' }[cls] || ', to do');
+      set(li.querySelector('.n'), 'textContent', amount);
+      if (li.dataset.x !== extra) { li.dataset.x = extra; li.querySelector('.x').innerHTML = extra; }
+    };
+    j.stages.forEach((x, i) => {
+      const cur = x === st && j.ms == null, bad = x === st && !!j.failed;
+      const b = x.bytes, detail = bad ? j.failed : cur ? detailOf(j, x) : '';
+      const keep = j.ms != null ? 12 : cur ? 3 : 1, more = x.notes.length - keep;
+      const extra = (cur && b && b.total ? `<span class="meter"><i style="width:${((b.done / b.total) * 100).toFixed(1)}%"></i></span>` : '')
+        + (detail || cur ? `<span class="d${bad ? ' err' : ''}">${esc(detail)}</span>` : '')
+        + (more > 0 && (cur || j.ms != null) ? `<span class="d note">${more} earlier note${more > 1 ? 's' : ''}</span>` : '')
+        + x.notes.slice(-keep).map((t) => `<span class="d note">${esc(t)}</span>`).join('');
+      row(i, bad ? 'bad' : cur ? 'now' : 'done', [amountOf(j, x), x.ms != null ? secs(x.ms) : ''].filter(Boolean).join(' · '), extra);
+    });
+    later.forEach((k, i) => row(j.stages.length + i, 'todo', '', ''));
+    const tiles = $('#prog-regions');
+    if (tiles.childElementCount !== j.regions.size || tiles.dataset.job !== String(j.t0)) {
+      tiles.dataset.job = String(j.t0);
+      tiles.innerHTML = [...j.regions.keys()].map((id) => `<span>${esc(id)}</span>`).join('');
+    }
+    [...j.regions.values()].forEach((r, i) => { tiles.children[i].className = `l${r.level}${r.on.size && j.ms == null ? ' on' : ''}`; });
+    // Once every region is done, or when none was started, the tiles say nothing.
+    tiles.hidden = j.ms != null && (!j.failed || !count(j, 'values'));
+    $('#prog-key').hidden = tiles.hidden || !j.regions.size;
+    if (j.ms == null) { pill('busy', pillText(j, st)); if (j.shown) drawRegions(j); }
+  }
+  function pillText(j, st) {
+    if (!st) return 'Solving';
+    const s = (STAGES[st.name] || { short: 'Solving' }).short;
+    if (st.name === 'forecast' && st.bytes) return `Downloading ${amountOf(j, st)}`;
+    return LEVEL[st.name] ? `${s} ${count(j, st.name)}/${j.regions.size}` : s;
+  }
+
+  // The regions on the map, filling in as they get their values, lines and check.
+  function drawRegions(j) {
+    if (!j.areas) return;
+    if (!progLayer) {
+      progPaths = {};
+      progLayer = L.geoJSON(j.areas, { pane: 'progress', interactive: false, style: { weight: 1 }, onEachFeature: (f, l) => { progPaths[f.properties.id] = l; } }).addTo(map);
+      if (!data) { const b = progLayer.getBounds(); if (b.isValid()) map.fitBounds(b, { ...pads(), animate: false }); }
+    }
+    const acc = css('--accent'), muted = css('--muted');
+    j.regions.forEach((r, id) => {
+      const l = progPaths[id]; if (!l) return;
+      const key = `${r.level}${r.on.size ? 'on' : ''}${acc}`; if (l._key === key) return;
+      l._key = key;
+      l.setStyle({ color: r.on.size || r.level ? acc : muted, weight: r.on.size ? 2.5 : 1, opacity: r.on.size ? 1 : 0.6, fillColor: acc, fillOpacity: [0.02, 0.12, 0.26, 0.42][r.level] });
+      if (r.on.size) l.bringToFront();
+    });
+  }
+  function clearRegions() { if (progLayer) { map.removeLayer(progLayer); progLayer = null; progPaths = {}; } }
+
+  // Shown at once when there is nothing else to look at, and after a moment
+  // when there is, so a quick solve doesn't flash past.
+  function showProgress(j) {
+    if (j !== job || j.ms != null) return;
+    j.shown = true; j.dirty = true;
+    $('#prog').hidden = false; $('#prog').open = true; $('#prog').classList.remove('bad');
+    $('#prog-title').textContent = 'Solving';
+    document.body.classList.add('solving');
+    drawProgress(j);
+  }
+  function endProgress(j, failed = null) {
+    const st = stageNow(j);
+    j.ms = performance.now() - j.t0;
+    if (st) st.ms = j.ms + j.t0 - st.t0;
+    if (failed) { j.failed = failed; j.regions.forEach((r) => r.on.clear()); } else j.regions.forEach((r) => { r.level = 3; r.on.clear(); });
+    clearInterval(j.timer); clearTimeout(j.wait);
+    document.body.classList.remove('busy', 'solving');
+    clearRegions();
+    $('#prog').hidden = false; $('#prog').open = !!failed; $('#prog').classList.toggle('bad', !!failed);
+    $('#prog-title').textContent = failed ? `Stopped${st && STAGES[st.name] ? ` at “${STAGES[st.name].label}”` : ''}` : 'How this solve went';
+    j.dirty = true; drawProgress(j);
+  }
+
+  // Reads the reply line by line; resolves to the result or throws what went wrong.
+  async function readSolve(res, j) {
+    if (!(res.headers.get('Content-Type') || '').includes('ndjson')) {
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Something went wrong.');
+      return json;
+    }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let parts = [], out = null;
+    const line = (text) => {
+      if (!text.trim()) return;
+      const e = JSON.parse(text);
+      if (e.event === 'result') out = e.data;
+      else if (e.event === 'error') throw new Error(e.error);
+      else onEvent(j, e);
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const got = dec.decode(value, { stream: true }).split('\n');
+      parts.push(got[0]);
+      for (const next of got.slice(1)) { line(parts.join('')); parts = [next]; }
+    }
+    if (!out) throw new Error('The connection to the solver closed before it finished.');
+    return out;
+  }
+
   async function solve(opts = {}) {
+    if (job) {
+      // Asked for something else meanwhile: stop that solve and carry over
+      // what it was still to do.
+      if (!opts.newSource) opts = { ...job.opts, ...opts, refreshObs: opts.refreshObs || (job.opts.refreshObs && !job.stages.some((x) => x.name === 'values')) };
+      job.abort.abort(); clearInterval(job.timer); clearTimeout(job.wait); clearRegions();
+    }
     const body = { margin: Number($('#margin').value), amendment: $('#amd').checked };
     if (opts.window) body.window = opts.window;
     else if (data && !opts.newSource) body.window = data.window;
@@ -205,27 +403,36 @@
       if (opts.refreshObs) body.refresh_obs = true;
     } else if (source === 'example') body.example = exampleName;
     else body.scenario = source;
-    if (!opts.keepStatus) status(source === 'live' ? 'Fetching the ECMWF forecast and solving…' : 'Solving…');
+    const j = job = newJob(opts);
+    j.body = body;
+    status('Solving…');
     document.body.classList.add('busy');
     pill('busy', 'Solving');
+    if (!data || document.body.classList.contains('solving')) showProgress(j); else j.wait = setTimeout(() => showProgress(j), 300);
+    j.timer = setInterval(() => drawProgress(j), 80);
     try {
-      const res = await fetch('/api/solve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const json = await res.json();
-      if (!res.ok) {
-        status(json.error || 'Something went wrong.', true);
-        pill('bad', 'Not solved');
-        return;
-      }
+      const res = await fetch('/api/solve', {
+        method: 'POST', signal: j.abort.signal, body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+      }).catch((e) => { throw j.abort.signal.aborted ? e : Object.assign(new Error('Could not reach the solver: ' + e.message), { offline: true }); });
+      const json = await readSolve(res, j);
+      if (job !== j) return;
       data = json;
       if (opts.hour != null) hour = opts.hour; else if (opts.newSource) hour = 0;
-      renderAll();
+      renderAll(); // drawing the map is the last step, so its time counts too
+      job = null;
+      endProgress(j);
       const fails = json.conflicts.length;
-      pill(fails ? 'warn' : 'ok', fails ? `${fails} area${fails > 1 ? 's' : ''} flagged` : 'All areas issued');
-      if (!opts.keepStatus) {
-        status((json.obs_note ? json.obs_note + ' ' : '') + (fails ? `${fails} issue${fails > 1 ? 's' : ''}: see the Message tab.` : `Solved the ${json.window.slice(11, 13)}Z window.`), fails > 0);
-      }
-    } catch (e) { status('Could not reach the solver: ' + e.message, true); pill('bad', 'Offline'); }
-    finally { document.body.classList.remove('busy'); }
+      const sum = fails ? `${fails} area${fails > 1 ? 's' : ''} flagged` : 'All areas issued';
+      pill(fails ? 'warn' : 'ok', sum); announce(sum);
+      status((json.obs_note ? json.obs_note + ' ' : '') + (fails ? `${fails} issue${fails > 1 ? 's' : ''}: see the Message tab.` : `Solved the ${json.window.slice(11, 13)}Z window.`), fails > 0);
+    } catch (e) {
+      if (job !== j) return; // stopped for a newer solve
+      job = null;
+      endProgress(j, e.message);
+      status(e.message, true); announce('Not solved. ' + e.message);
+      pill('bad', e.offline ? 'Offline' : 'Not solved');
+    }
   }
 
   function pick(src, run = true) {
@@ -292,7 +499,7 @@
     if (playing) { stop(); return; }
     $('#play').setAttribute('aria-pressed', 'true');
     playing = setInterval(() => {
-      if (!data) return;
+      if (!data || job) return; // wait for the next window's solve
       if (hour < 2) { hour += 1; renderTimeline(); redraw(); return; }
       const i = data.windows.indexOf(data.window);
       if (i >= 0 && i < data.windows.length - 1) solve({ window: data.windows[i + 1], hour: 0 });
@@ -665,7 +872,7 @@
     const lo = Math.min(...vals), hi = Math.max(...vals);
     const bg = css('--bg'), text = css('--text'), muted = css('--muted'), cell = css('--cell');
 
-    if (data.error_grid) drawError();
+    if (shown.error && data.error_grid) drawError(); // a large picture: only when it is on
     if (shown.qnh && data.qnh_grid) drawQnh();
 
     // isobars for this hour (falls back to the window mean)

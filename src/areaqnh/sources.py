@@ -41,11 +41,15 @@ Station observations
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import csv
 import hashlib
 import json
 import math
+import os
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -54,6 +58,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import progress
 from .solver import Field
 from .verify import Observation
 
@@ -389,7 +394,97 @@ def _default_client(source: str):
 
     # Few, short retries: a run that isn't published yet should fall back
     # to the previous run quickly rather than wait for minutes.
-    return Client(source=source, model="ifs", resol="0p25", maximum_retries=2, retry_after=5)
+    kwargs = {"source": source, "model": "ifs", "resol": "0p25", "maximum_retries": 2, "retry_after": 5}
+    if not progress.active():
+        return Client(**kwargs)
+
+    from requests import RequestException
+    from requests.adapters import HTTPAdapter
+
+    class ReportingClient(Client):
+        expected_bytes = 0
+
+        # The index says how many bytes are wanted before any are fetched.
+        # Added up: at 0.1 degree the terrain is a second, small request.
+        def _get_urls(self, *args, **kw):
+            result = super()._get_urls(*args, **kw)
+            with contextlib.suppress(TypeError, ValueError):
+                self.expected_bytes += sum(length for _, parts in result.urls for _, length in parts)
+            return result
+
+    class ReportingAdapter(HTTPAdapter):
+        def send(self, request, **kw):
+            try:
+                return super().send(request, **kw)
+            except RequestException:
+                # The client waits a few seconds and tries once more.
+                progress.emit("detail", text=f"No answer yet from {ECMWF_SOURCE_NAMES[source]}")
+                raise
+
+    client = ReportingClient(**kwargs)
+    client.session.hooks["response"].append(_report_response)
+    client.session.mount("https://", ReportingAdapter())
+    return client
+
+
+def _report_response(r, *args, **kwargs):
+    """Say what an ``ecmwf-opendata`` request is for, from the file it names."""
+    name = urllib.parse.urlsplit(r.url).path.rsplit("/", 1)[-1]
+    step = re.search(r"-(\d+)h-", name)
+    ahead = ""
+    if step:
+        ahead = f" for {int(step[1])} hours ahead" if int(step[1]) else " for the start of the run"
+    if r.status_code == 429 or r.status_code >= 500:
+        progress.emit("note", text=f"The server answered {r.status_code}{ahead}; the download tries again.")
+    elif r.ok and name.endswith(".index"):
+        progress.emit("detail", text=f"Reading the list of fields{ahead}")
+    elif r.ok and r.request.method == "GET":
+        progress.emit("detail", text=f"Downloading the forecast{ahead}")
+    return r
+
+
+@contextlib.contextmanager
+def _counting_bytes(client, target: Path):
+    """Report how much of a download has arrived, from the size of its file.
+
+    Read off the disk because the client doesn't say: it fetches the parts
+    of a file in several requests, some outside its own HTTP session.
+    """
+    if not progress.active():
+        yield
+        return
+    last, done_with_it = 0, threading.Event()
+
+    def report() -> None:
+        nonlocal last
+        got = 0
+        for path in (target, _orography_path(target)):
+            with contextlib.suppress(OSError):
+                got += path.stat().st_size
+        total = getattr(client, "expected_bytes", 0) or None
+        if total is not None:
+            got = min(got, total)  # the terrain is in both files while it is added
+        if got > last:
+            last = got
+            progress.emit("bytes", done=got, total=total)
+
+    def watch() -> None:
+        with contextlib.suppress(progress.Cancelled):  # the download itself stops at its own next event
+            while not done_with_it.wait(0.1):
+                report()
+
+    watcher = threading.Thread(target=contextvars.copy_context().run, args=(watch,), daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done_with_it.set()
+        watcher.join()
+    report()
+
+
+def _orography_path(target: Path) -> Path:
+    return target.with_name(target.stem + "-z.grib2")
 
 
 def fetch_ecmwf_field(
@@ -441,6 +536,7 @@ def fetch_ecmwf_field(
         if cache is not None and cache.exists():
             fld = field_from_ecmwf(read_grib_fields(cache, bbox), run, start, end)
             fld.provenance = {"source": "cache", "run": str(run) + "Z", "grid": grid, "failed": []}
+            progress.emit("detail", text=f"Using the {_run_name(run)} run already saved on this machine")
             return fld
 
     failed = []
@@ -449,12 +545,14 @@ def fetch_ecmwf_field(
             fld = _fetch_from(make_client(name), name, runs, bbox, start, end, cache_dir, resol)
         except SourceUnavailable as exc:
             failed.append(f"{ECMWF_SOURCE_NAMES[name]}: {exc}")
+            progress.emit("note", text=_sentence(failed[-1]))
             continue
         fld.provenance["failed"] = failed
         fld.provenance["grid"] = grid
         return fld
     if grid != "0.25":
         # The finer grid comes later and from fewer copies: fall back.
+        progress.emit("note", text=f"No source has the {grid}° grid for this window, so using the 0.25° grid.")
         fld = fetch_ecmwf_field(
             bbox, start, end, source=source, cache_dir=cache_dir, now=now,
             make_client=make_client, grid="0.25",
@@ -462,6 +560,16 @@ def fetch_ecmwf_field(
         fld.provenance["failed"] = [f"{grid}° grid: " + "; ".join(failed)] + fld.provenance["failed"]
         return fld
     raise RuntimeError("could not reach ECMWF open data from any source (" + "; ".join(failed) + ")")
+
+
+def _run_name(run) -> str:
+    """``00Z 24 Dec`` for a run's base time."""
+    when = np.datetime64(run, "m").astype(object)
+    return f"{when:%H}Z {when.day} {when:%b}"
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:].rstrip(".") + "."
 
 
 def _cache_path(cache_dir, run, steps, resol="0p25"):
@@ -479,36 +587,44 @@ def _fetch_from(client, name, runs, bbox, start, end, cache_dir, resol="0p25") -
     extra = {} if resol == "0p25" else {"resol": resol, "levtype": "sfc"}
     for run, steps in runs:
         cache = _cache_path(cache_dir, run, steps, resol)
-        target = cache or Path(tempfile_name(f"ecmwf-{resol}-{str(run).replace(':', '')}"))
+        # Downloaded under a name of its own and moved into the cache once
+        # it is complete and readable: another solve may look for the same
+        # file meanwhile, and this one may be cancelled part-way.
+        whole = cache or Path(tempfile_name(f"ecmwf-{resol}-{str(run).replace(':', '')}"))
+        target = whole.with_name(f"{whole.stem}.{os.getpid()}-{threading.get_ident()}.part")
         target.parent.mkdir(parents=True, exist_ok=True)
         when = run.astype(object)
+        progress.emit("detail", text=f"Asking {ECMWF_SOURCE_NAMES.get(name, name)} for the {_run_name(run)} run")
         try:
-            client.retrieve(
-                date=when.strftime("%Y%m%d"),
-                time=when.hour,
-                type="fc",
-                step=steps,
-                param=ECMWF_PARAMS,
-                target=str(target),
-                **extra,
-            )
-            if resol != "0p25":
-                _append_orography(client, when, target, extra)
-        except Exception as exc:  # noqa: BLE001 - classify, then move on
-            if target.exists():
-                target.unlink()
-            if _is_network_failure(exc):
-                raise SourceUnavailable("could not connect") from exc
-            if _is_server_failure(exc):
-                raise SourceUnavailable(f"server error ({_short(exc)})") from exc
-            errors.append(f"{run}Z: {_short(exc)}")  # not published yet: older run
-            continue
-        try:
-            fld = field_from_ecmwf(read_grib_fields(target, bbox), run, start, end)
-        except Exception as exc:  # noqa: BLE001 - a broken file is the source's fault
-            target.unlink(missing_ok=True)
-            raise SourceUnavailable(f"unreadable file for {run}Z ({_short(exc)})") from exc
-        if cache is None:
+            try:
+                with _counting_bytes(client, target):
+                    client.retrieve(
+                        date=when.strftime("%Y%m%d"),
+                        time=when.hour,
+                        type="fc",
+                        step=steps,
+                        param=ECMWF_PARAMS,
+                        target=str(target),
+                        **extra,
+                    )
+                    if resol != "0p25":
+                        _append_orography(client, when, target, extra)
+            except Exception as exc:  # noqa: BLE001 - classify, then move on
+                if _is_network_failure(exc):
+                    raise SourceUnavailable("could not connect") from exc
+                if _is_server_failure(exc):
+                    raise SourceUnavailable(f"server error ({_short(exc)})") from exc
+                errors.append(f"{run}Z: {_short(exc)}")  # not published yet: older run
+                progress.emit("note", text=f"The {_run_name(run)} run isn't there yet, so trying the one before it.")
+                continue
+            progress.emit("detail", text="Reading the pressure fields")
+            try:
+                fld = field_from_ecmwf(read_grib_fields(target, bbox), run, start, end)
+            except Exception as exc:  # noqa: BLE001 - a broken file is the source's fault
+                raise SourceUnavailable(f"unreadable file for {run}Z ({_short(exc)})") from exc
+            if cache is not None:
+                os.replace(target, cache)
+        finally:
             target.unlink(missing_ok=True)
         fld.provenance = {"source": name, "run": str(run) + "Z", "failed": []}
         return fld
@@ -517,7 +633,7 @@ def _fetch_from(client, name, runs, bbox, start, end, cache_dir, resol="0p25") -
 
 def _append_orography(client, when, target: Path, extra: dict) -> None:
     """Add the run's surface geopotential (step 0 only) to ``target``."""
-    orog = target.with_name(target.stem + "-z.grib2")
+    orog = _orography_path(target)
     try:
         client.retrieve(
             date=when.strftime("%Y%m%d"), time=when.hour, type="fc", step=0,
@@ -788,7 +904,9 @@ def fetch_bom_observations(states=ALL_STATES, fetch=_ftp_bytes, tries: int = 2):
     products = sorted({BOM_STATES[s.upper()] for s in states})
     obs = Observations()
     obs.failed = []
-    for pid in products:
+    for i, pid in enumerate(products, 1):
+        where = " and ".join(s for s, p in BOM_STATES.items() if p == pid)
+        progress.emit("detail", text=f"Fetching the Bureau's latest observations for {where} ({i} of {len(products)})")
         for attempt in range(tries):
             try:
                 obs.extend(parse_bom_observations(fetch(f"{BOM_FTP}{pid}.xml")))
@@ -796,6 +914,7 @@ def fetch_bom_observations(states=ALL_STATES, fetch=_ftp_bytes, tries: int = 2):
             except Exception as exc:  # noqa: BLE001 - keep the other states
                 if attempt == tries - 1:
                     obs.failed.append(f"{pid}: {_short(exc)}")
+                    progress.emit("note", text=f"The Bureau's file for {where} didn't come through.")
     if products and len(obs.failed) == len(products):
         raise RuntimeError("could not fetch BoM observations (" + "; ".join(obs.failed) + ")")
     return obs
