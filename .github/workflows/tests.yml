@@ -21,6 +21,9 @@ jobs:
       # Everything but the 0.1 degree hard cases, which run below.
       - run: pytest -q -rx -m "not slow"
       - run: areaqnh demo --out /tmp/demo
+      # The C kernels were built by the install, and the solver runs without them.
+      - run: python -c "from areaqnh import _native; assert _native.lib is not None"
+      - run: AREAQNH_NATIVE=0 pytest -q -m "not slow" tests/test_solver.py tests/test_strips.py tests/test_hard_cases.py
 
   # The hard-case test set on the 0.1 degree grid, one job per case so
   # they run side by side. Every pull request runs these too.

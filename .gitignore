@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 dist/
 examples/output/
+src/areaqnh/_kernels.so
