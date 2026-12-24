@@ -698,7 +698,7 @@ def strip_piece(
             return None
         one = (rcuts if line_fam is None else cuts) if (ring_fam is None or line_fam is None) else None
         layout = _Layout(ring_fam, rings, rvalues, line_fam, lines, values, host, one)
-        return _build(grid, layout, start, end, tol, max_diff, zone, fixed, make_piece)
+        return _build(grid, layout, start, end, tol, max_diff, fixed, make_piece)
 
     def first_drawn(plans):
         """The first of ``plans`` (cheapest first) that can be drawn within every rule."""
@@ -1078,7 +1078,7 @@ def _clean_poly(geom: BaseGeometry) -> BaseGeometry:
     return polygonal(geom)
 
 
-def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_piece):
+def _build(grid, layout: _Layout, start, end, tol, max_diff, fixed, make_piece):
     """Bands, lines and text for the strips of ``layout``; ``None`` when a rule breaks."""
     from .solver import IssuedBand, _touches  # solver imports this module
 
