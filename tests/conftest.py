@@ -4,6 +4,15 @@ import os
 
 
 def pytest_terminal_summary(terminalreporter):
+    if os.environ.get("GITHUB_ACTIONS"):
+        for rep in terminalreporter.stats.get("failed", []):
+            msg = str(rep.longrepr).splitlines()[-1] if rep.longrepr else "failed"
+            loc = getattr(rep, "location", None)
+            if loc:
+                file_path, lineno, _ = loc
+                print(f"::error file={file_path},line={(lineno or 0) + 1}::{rep.nodeid}: {msg}")
+            else:
+                print(f"::error::{rep.nodeid}: {msg}")
     try:
         from hardcases import run
     except ImportError:  # pragma: no cover

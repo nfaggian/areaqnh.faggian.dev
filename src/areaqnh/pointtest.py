@@ -88,8 +88,10 @@ class _Shape:
     """What the tests of one area share: the zone's runs, and the counts of its low points."""
 
     def __init__(self, grid, zone):
+        from .geometry import poly_mask_grid
+
         cells = grid.cells
-        inside = shapely.contains_xy(zone, grid.xx, grid.yy)
+        inside = poly_mask_grid(zone, grid.x, grid.y)
         self.usable = _even(grid.x) and _even(grid.y) and not (cells & ~inside).any()
         if not self.usable:
             return
@@ -113,8 +115,7 @@ class _Shape:
                 out[r + dr, c + dc] = ~shapely.covers(zone, shapely.linestrings(ends))
         self.zone, self.zone_at = _runs(inside, split)
         self.cut = np.ascontiguousarray(cut, dtype=np.uint8) if cut.any() else None
-        within = np.zeros_like(cells)
-        within[cells] = shapely.contains_xy(grid.area.polygon, grid.xx[cells], grid.yy[cells])
+        within = cells & poly_mask_grid(grid.area.polygon, grid.x, grid.y)
         self.n, self.n_in = _along(cells.astype(np.int32)), _along(within.astype(np.int32))
         self.points = int(cells.sum())
 
@@ -163,15 +164,19 @@ class PointTest:
         self.ready = False
         if _native.lib is None or len(values) > MAX_VALUES:
             return
-        kept = grid.__dict__.setdefault("_point_tests", {})
-        shape = kept.get("shape")
-        if shape is None:
-            shape = kept["shape"] = _Shape(grid, zone)
-        if not shape.usable:
-            return
-        period = kept.get((start, end))
-        if period is None:
-            period = kept[(start, end)] = _Period(grid, start, end)
+        with grid._lock:
+            kept = grid.__dict__.setdefault("_point_tests", {})
+            shape_key = ("shape", zone.wkb)
+            shape = kept.get(shape_key)
+            if shape is None:
+                shape = kept[shape_key] = _Shape(grid, zone)
+            if not shape.usable:
+                return
+            period = kept.get((start, end))
+            if period is None:
+                period = kept[(start, end)] = _Period(grid, start, end)
+            scored_data = period.for_scores() if scores else None
+            sums = [period.abs_sum(v) for v in values] if scores else None
         self.tol, self.w = float(tol), weights
         self.samples = shape.points * period.samples.shape[1]
         parts = {
@@ -181,8 +186,7 @@ class PointTest:
         parts["hi"], parts["hi_b"] = period.hi
         parts["lo"], parts["lo_b"] = period.lo
         if scores:
-            (parts["shi"], parts["shi_b"]), (parts["slo"], parts["slo_b"]), parts["q_sum"] = period.for_scores()
-            sums = [period.abs_sum(v) for v in values]
+            (parts["shi"], parts["shi_b"]), (parts["slo"], parts["slo_b"]), parts["q_sum"] = scored_data
             parts["abs_sum"] = np.array([_native.address(a) for a in sums], dtype=np.uintp)
             self._sums = sums
         self._parts = parts  # keeps the arrays alive while the struct points at them
