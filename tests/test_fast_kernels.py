@@ -403,7 +403,7 @@ def test_edge_worst_and_beyond_uniform_match_python(monkeypatch):
         assert b_py[1] is None
     else:
         assert b_py[1] is not None
-        assert b_c[1].size == b_py[1].size
+        assert b_c[1][0].size == b_py[1][0].size
 
 
 @fast_only

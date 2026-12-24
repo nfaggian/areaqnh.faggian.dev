@@ -526,8 +526,16 @@ class _AreaGrid:
             np.asarray(offs, dtype=np.int64),
         )
 
-    def _beyond_xy(self, polygon: BaseGeometry, value: float, start, end, limit: float):
-        """Like :meth:`beyond`, returning raw ``(x, y)`` arrays instead of Shapely points."""
+    def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
+        """What ``worst(polygon, value, start, end, along) > limit`` comes to, apart from ``along``.
+
+        ``(True, None)`` when a sample point inside is out by more than
+        ``limit``; otherwise ``(False, (x, y))`` with the low-level points
+        just inside the edges that are out by more than ``limit`` (``None``
+        for none): the answer is then whether one of them is within 1e-4 of
+        the lines. Each point is tested as :meth:`worst` tests it. ``None``
+        when a value is not a number (use :meth:`worst`).
+        """
         if polygon.is_empty:
             return False, None
         worst = self.worst(polygon, value, start, end)
@@ -574,21 +582,6 @@ class _AreaGrid:
             np.ascontiguousarray(x[out], dtype=np.float64),
             np.ascontiguousarray(y[out], dtype=np.float64),
         )
-
-    def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
-        """What ``worst(polygon, value, start, end, along) > limit`` comes to, apart from ``along``.
-
-        ``(True, None)`` when a sample point inside is out by more than
-        ``limit``; otherwise ``(False, points)`` with the low-level points
-        just inside the edges that are out by more than ``limit`` (``None``
-        for none): the answer is then whether one of them is within 1e-4 of
-        the lines. Each point is tested as :meth:`worst` tests it. ``None``
-        when a value is not a number (use :meth:`worst`).
-        """
-        got = self._beyond_xy(polygon, value, start, end, limit)
-        if got is None or got[1] is None:
-            return got
-        return False, shapely.points(got[1][0], got[1][1])
 
     def _edge_points(self, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
         """Points just inside ``polygon``'s edges, ``EDGE_SAMPLES`` per grid step."""
@@ -1633,7 +1626,7 @@ def _snap_parts(
             for poly, v in zip(out.polygons, out.values):
                 key = (id(poly), v)
                 if key not in edge_cache:
-                    edge_cache[key] = (poly, grid._beyond_xy(poly, v, piece.start, piece.end, tol + 1e-9))
+                    edge_cache[key] = (poly, grid.beyond(poly, v, piece.start, piece.end, tol + 1e-9))
                 got = edge_cache[key][1]
                 if got is not None and got[1] is None:
                     if got[0]:

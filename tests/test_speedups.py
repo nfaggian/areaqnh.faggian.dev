@@ -206,7 +206,7 @@ def test_check_between_points_matches_worst(monkeypatch):
             assert got is not None
             over, points = got
             if not over and points is not None:
-                over = bool(shapely.dwithin(points, along, 1e-4).any())
+                over = bool(shapely.dwithin(shapely.points(*points), along, 1e-4).any())
                 seen.add(("edge", over))
             assert over == (want > limit)
             seen.add(over)
