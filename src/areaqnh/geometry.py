@@ -214,6 +214,10 @@ def refine(arr: np.ndarray, factor: int) -> np.ndarray:
         raise ValueError("refine needs at least a 2 x 2 grid")
     if factor == 1:
         return np.asarray(arr, dtype=float).copy()
+    if _fast is not None:
+        out = np.empty(((ny - 1) * factor + 1, (nx - 1) * factor + 1), dtype=np.float64)
+        _fast.bilinear_refine(np.ascontiguousarray(arr, dtype=np.float64), int(ny), int(nx), int(factor), out)
+        return out
     # Separable 1D linear passes (x then y) cut temporary arrays and work ~3x.
     xi = np.arange((nx - 1) * factor + 1) / factor
     x0 = np.minimum(xi.astype(int), nx - 2)

@@ -1297,6 +1297,8 @@ class _PieceState:
 
     def __init__(self, area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo):
         self.given = (area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo)
+        shapely.prepare(zone)
+        shapely.prepare(area_polygon)
         self.zone_boundary = zone.boundary
         self.rows = _CellRows(cells_x, cells_y)
         self.near_zone = _near_lines(self.zone_boundary, cells_x, cells_y, NEAR_LINE_DEG, self.rows)
@@ -1381,7 +1383,7 @@ def _allowed(face: _Face, values, key, limit) -> tuple:
     return allowed
 
 
-def _pick_band(face: _Face, values, polys, parr, key, pkey, limit, without=None) -> int:
+def _pick_band(face: _Face, values, polys, pbounds, key, pkey, limit, without=None) -> int:
     """The band ``face`` takes, or -1: the first in the face order that every cell allows.
 
     The face order is: bands that overlap the face, largest overlap first,
@@ -1402,10 +1404,22 @@ def _pick_band(face: _Face, values, polys, parr, key, pkey, limit, without=None)
     if len(allowed) == 1:
         return allowed[0]
     geom = face.geom
+    fb = face.box
     meets = face.meets.get(pkey)
     if meets is None:
-        meets = face.meets[pkey] = shapely.intersects(parr, geom).tolist()
-    met = [j for j in allowed if meets[j]]
+        meets = face.meets[pkey] = {}
+    met = []
+    for j in allowed:
+        m = meets.get(j)
+        if m is None:
+            pb = pbounds[j]
+            if not pb or pb[0] > fb[2] or pb[2] < fb[0] or pb[1] > fb[3] or pb[3] < fb[1]:
+                m = False
+            else:
+                m = bool(polys[j].intersects(geom))
+            meets[j] = m
+        if m:
+            met.append(j)
     if len(met) == 1 and shapely.contains_properly(polys[met[0]], geom):
         # The face lies inside this band: the overlap is the face itself,
         # the only one above zero among the allowed bands.
@@ -1520,8 +1534,9 @@ def straight_piece(
         st.held.append(list(contour_polys))
         parr = np.array(list(contour_polys), dtype=object)
         shapely.prepare(parr)  # fast predicates; the geometry is unchanged
-        st.keys[("bands", ids)] = (len(st.keys), parr)
-    pkey, parr = st.keys[("bands", ids)]
+        pbounds = [None if poly.is_empty else poly.bounds for poly in contour_polys]
+        st.keys[("bands", ids)] = (len(st.keys), pbounds)
+    pkey, pbounds = st.keys[("bands", ids)]
     key = st.key(("values", tuple(values), pkey))
     limit = tol + 1e-9
     # The cells of faces not met before are looked for only once the
@@ -1553,7 +1568,7 @@ def straight_piece(
     def pick(face: _Face) -> int:
         got = face.picks.get(key)
         if got is None:
-            got = face.picks[key] = _pick_band(face, values, contour_polys, parr, key, pkey, limit)
+            got = face.picks[key] = _pick_band(face, values, contour_polys, pbounds, key, pkey, limit)
         return got
 
     # The value each face takes, worked out only when it is needed: most
@@ -1581,7 +1596,7 @@ def straight_piece(
                 j = face.picks.get(ringed_key)
                 if j is None:
                     j = face.picks[ringed_key] = _pick_band(
-                        face, values, contour_polys, parr, key, pkey, limit, ringed
+                        face, values, contour_polys, pbounds, key, pkey, limit, ringed
                     )
                 if j < 0:
                     return None
@@ -1753,7 +1768,9 @@ def straight_piece(
         rkey = tuple(f.fid for f in mine)
         region = st.regions.get(rkey)
         if region is None:
-            geom = shapely.unary_union([f.geom for f in mine]) if mine else Polygon()
+            geom = (
+                mine[0].geom if len(mine) == 1 else (shapely.unary_union([f.geom for f in mine]) if mine else Polygon())
+            )
             region = st.regions[rkey] = _Region(geom, len(st.regions))
         regions.append(region)
 
@@ -1787,7 +1804,8 @@ def straight_piece(
             if not todo.size:
                 continue
             if region.grown9 is None:
-                region.grown9 = region.geom.buffer(1e-9)
+                region.grown9 = region.geom.buffer(1e-9, quad_segs=2)
+                shapely.prepare(region.grown9)
             band_of[todo[shapely.contains_xy(region.grown9, cells_x[todo], cells_y[todo])]] = j
         if (band_of < 0).any():
             return None
@@ -1800,15 +1818,31 @@ def straight_piece(
             pair = (regions[a].rid, regions[b].rid)
             hit = st.touch.get(pair)
             if hit is None:
-                if regions[a].grown7 is None:
-                    regions[a].grown7 = regions[a].geom.buffer(1e-7)
-                hit = st.touch[pair] = bool(regions[a].grown7.intersects(regions[b].geom))
+                ab = regions[a].geom.bounds
+                bb = regions[b].geom.bounds
+                if (
+                    not ab
+                    or not bb
+                    or bb[0] > ab[2] + 2e-7
+                    or bb[2] < ab[0] - 2e-7
+                    or bb[1] > ab[3] + 2e-7
+                    or bb[3] < ab[1] - 2e-7
+                ):
+                    hit = st.touch[pair] = False
+                else:
+                    if regions[a].grown7 is None:
+                        regions[a].grown7 = regions[a].geom.buffer(1e-7, quad_segs=2)
+                        shapely.prepare(regions[a].grown7)
+                    hit = st.touch[pair] = bool(regions[a].grown7.intersects(regions[b].geom))
             if hit:
                 return None
 
     for region in regions:
         if region.final is None:
-            region.final = shapely.make_valid(region.geom.intersection(area_polygon))
+            inter = region.geom.intersection(area_polygon)
+            if not inter.is_valid:
+                inter = shapely.make_valid(inter)
+            region.final = inter
             region.kept = not region.final.is_empty and region.final.area > 1e-9
     keep = [j for j in range(k) if regions[j].kept]
     if not keep or any(b != a + 1 for a, b in zip(keep[:-1], keep[1:])):

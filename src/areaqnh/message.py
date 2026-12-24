@@ -90,7 +90,7 @@ def plan(
         else:
             near = near_box[0]
             if near is None:
-                near = near_box[0] = face.buffer(1e-6)
+                near = near_box[0] = face.buffer(1e-6, quad_segs=2)
             ok = near.intersection(cut).length > 0.5 * cut.length
         if cache is not None and cut is not ln:
             # The entry holds both objects, so their ids stay theirs.

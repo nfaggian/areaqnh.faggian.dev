@@ -46,7 +46,7 @@ from shapely.geometry.base import BaseGeometry
 
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, poly_mask_grid
-from .snapping import NM_KM, SplitPart, _faces, _km_to_deg, _open_cutter, circle_text
+from .snapping import NM_KM, SplitPart, _km_to_deg, _open_cutter, circle_text
 
 try:
     from . import _fast
@@ -976,6 +976,42 @@ def _tuned_centres(lon, lat, x, y, hi, lo, tol, step, keep: int = 2) -> list[tup
     return out
 
 
+def _half_plane(
+    line_fam: _Lines, part: SplitPart, positive: bool, bounds: tuple[float, float, float, float]
+) -> Polygon:
+    """Large 4-vertex polygon covering the positive (or negative) side of ``part.line`` over ``bounds``."""
+    (x0, y0), (x1, y1) = part.line.coords[0], part.line.coords[-1]
+    dx, dy = x1 - x0, y1 - y0
+    L = math.hypot(dx, dy) or 1.0
+    tx, ty = dx / L, dy / L
+    # Normal matching ``line_fam.side(part, x, y) > 0``.
+    nx, ny = -ty, tx
+    if dx * line_fam.ny - dy * line_fam.nx < 0.0:
+        nx, ny = -nx, -ny
+    if not positive:
+        nx, ny = -nx, -ny
+    minx, miny, maxx, maxy = bounds
+    cx, cy = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
+    proj = (cx - x0) * tx + (cy - y0) * ty
+    bx, by = x0 + proj * tx, y0 + proj * ty
+    reach = 2.0 * math.hypot(maxx - minx, maxy - miny) + 2.0
+    p0 = (bx - reach * tx, by - reach * ty)
+    p1 = (bx + reach * tx, by + reach * ty)
+    p2 = (p1[0] + reach * nx, p1[1] + reach * ny)
+    p3 = (p0[0] + reach * nx, p0[1] + reach * ny)
+    return Polygon([p0, p1, p2, p3])
+
+
+def _clean_poly(geom: BaseGeometry) -> BaseGeometry:
+    from .geometry import polygonal
+
+    if geom.is_empty:
+        return Polygon()
+    if not geom.is_valid:
+        geom = shapely.make_valid(geom)
+    return polygonal(geom)
+
+
 def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_piece):
     """Bands, lines and text for the strips of ``layout``; ``None`` when a rule breaks."""
     from .message import Clause
@@ -998,7 +1034,7 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
     if cells is None:
         # The sample points in the area itself (grid.cells reaches half a
         # grid step beyond it, where the strips of this area do not go).
-        cells = grid._strip_cells = grid.cells & shapely.contains_xy(area.buffer(1e-9), grid.xx, grid.yy)
+        cells = grid._strip_cells = grid.cells & poly_mask_grid(area.buffer(1e-9, quad_segs=2), grid.x, grid.y)
     hi_all, lo_all = grid.hi_lo(start, end)
     cx, cy, hi, lo = grid.xx[cells], grid.yy[cells], hi_all[cells], lo_all[cells]
     cell_strip = layout.strip_of(cx, cy)
@@ -1020,33 +1056,72 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
         bands.append(band)
     # The lines must not meet inside the zone: each strip lies between two.
     for i, a in enumerate(parts):
+        ab = a.cutter.bounds
         for b in parts[i + 1:]:
-            if a.cutter.intersects(b.cutter):
+            bb = b.cutter.bounds
+            if ab and bb and not (bb[0] > ab[2] or bb[2] < ab[0] or bb[1] > ab[3] or bb[3] < ab[1]):
+                if a.cutter.intersects(b.cutter):
+                    return None
+    # Construct each strip analytically (concentric annuli and/or half-plane
+    # slabs clipped to ``area``), avoiding GEOS unary_union + polygonize.
+    k = layout.k
+    n_lines = len(layout.lines)
+    area_bounds = area.bounds
+    strip_polys: list[BaseGeometry] = []
+    outer_ring_poly = None
+    if k:
+        ring_lines = [p.line for p in layout.rings]
+        for s in range(k):
+            ring_poly = Polygon(ring_lines[s]) if s == 0 else Polygon(ring_lines[s], [ring_lines[s - 1]])
+            poly = _clean_poly(area.intersection(ring_poly))
+            if poly.is_empty or poly.area <= 1e-9:
                 return None
-    faces = _faces(zone, [p.noding if p.noding is not None else p.cutter for p in parts])
-    if not faces:
+            strip_polys.append(poly)
+        outer_ring_poly = Polygon(ring_lines[-1])
+        if not n_lines:
+            poly = _clean_poly(area.difference(outer_ring_poly))
+            if poly.is_empty or poly.area <= 1e-9:
+                return None
+            strip_polys.append(poly)
+    if n_lines:
+        n_line_strips = n_lines + 1
+        pos_hp = [_half_plane(layout.line_fam, p, True, area_bounds) for p in layout.lines]
+        neg_hp = [_half_plane(layout.line_fam, p, False, area_bounds) for p in layout.lines]
+        for t in range(n_line_strips):
+            poly = area
+            if t > 0:
+                poly = poly.intersection(pos_hp[t - 1])
+            if t < n_lines:
+                poly = poly.intersection(neg_hp[t])
+            if k and t == layout.host:
+                poly = poly.difference(outer_ring_poly)
+            poly = _clean_poly(poly)
+            if poly.is_empty or poly.area <= 1e-9:
+                return None
+            strip_polys.append(poly)
+    if len(strip_polys) != len(values):
         return None
-    reps = shapely.get_coordinates([f.representative_point() for f in faces])
-    face_strip = layout.strip_of(reps[:, 0], reps[:, 1])
-    if face_strip is None:
+    # Verify strip placement matches layout.strip_of (catches nested circles
+    # lying wholly outside their host strip without crossing a line).
+    reps = shapely.get_coordinates([sp.representative_point() for sp in strip_polys])
+    got_strips = layout.strip_of(reps[:, 0], reps[:, 1])
+    if got_strips is None or not np.array_equal(got_strips, np.arange(len(values))):
         return None
-    # Each strip inside the area, then each band: the strips of one value.
-    strip_polys = []
-    for s in range(len(values)):
-        mine = [f for f, fs in zip(faces, face_strip) if fs == s]
-        poly = shapely.make_valid(shapely.unary_union(mine).intersection(area)) if mine else Polygon()
-        if poly.is_empty or poly.area <= 1e-9:
-            return None
-        strip_polys.append(poly)
     polys = []
     for v in uniq:
         mine = [poly for poly, sv in zip(strip_polys, values) if sv == v]
-        poly = mine[0] if len(mine) == 1 else shapely.make_valid(shapely.unary_union(mine))
+        poly = mine[0] if len(mine) == 1 else _clean_poly(shapely.unary_union(mine))
         polys.append(poly)
-    # Between the sample points, along the lines.
+    # Between the sample points, along the lines bounding each band.
     if not grid.no_low_ground:
-        along = shapely.unary_union([p.cutter for p in parts])
         for poly, v in zip(polys, uniq):
+            bound_ids = sorted({i for s, sv in enumerate(values) if sv == v for i in layout.bounds[s]})
+            if not bound_ids:
+                along = None
+            elif len(bound_ids) == 1:
+                along = parts[bound_ids[0]].cutter
+            else:
+                along = shapely.unary_union([parts[i].cutter for i in bound_ids])
             if grid.worst(poly, v, start, end, along) > tol + 1e-9:
                 return None
     # Strips that touch only at a point, or across a gap in the area.
@@ -1061,12 +1136,12 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
                 if layout.cuts is None:
                     return None
                 # Say which strip: the planner keeps it within the limit.
-                hit = other.buffer(1e-5)
+                hit = other.buffer(1e-5, quad_segs=2)
                 for s, sp in enumerate(strip_polys):
                     if values[s] == v and sp.intersects(hit):
                         return ("touch", layout.cuts[s] - 1, int(value))
                 return None
-    area_edge = area.buffer(1e-9)
+    area_edge = area.buffer(1e-9, quad_segs=2)
     texts = {p.line.wkb: p.text for p in parts}
     cutters = {p.line.wkb: shapely.intersection(p.cutter, area_edge) for p in parts}
     out_lines = [ls[0] if len(ls) == 1 else shapely.MultiLineString(ls) for ls in lines]

@@ -2202,6 +2202,60 @@ static PyObject *py_poly_mask_grid(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* -------------------------------------------------------------------------
+ * 18. bilinear_refine: single-pass C99 bilinear supersampling of (ny, nx)
+ *     into ((ny-1)*factor+1, (nx-1)*factor+1) with zero temporaries
+ * ------------------------------------------------------------------------- */
+static PyObject *py_bilinear_refine(PyObject *self, PyObject *args) {
+    PyObject *arr_obj, *out_obj;
+    Py_ssize_t ny, nx, factor;
+    if (!PyArg_ParseTuple(args, "OnnnO", &arr_obj, &ny, &nx, &factor, &out_obj))
+        return NULL;
+
+    Py_buffer barr, bout;
+    if (get_buf(arr_obj, &barr, 0) < 0 || get_buf(out_obj, &bout, 1) < 0)
+        return NULL;
+
+    const double *arr = (const double *)barr.buf;
+    double *out = (double *)bout.buf;
+
+    Py_BEGIN_ALLOW_THREADS
+    Py_ssize_t out_ny = (ny - 1) * factor + 1;
+    Py_ssize_t out_nx = (nx - 1) * factor + 1;
+    double inv_f = 1.0 / (double)factor;
+    for (Py_ssize_t oy = 0; oy < out_ny; oy++) {
+        Py_ssize_t y0 = oy / factor;
+        Py_ssize_t ry = oy - y0 * factor;
+        if (y0 >= ny - 1) {
+            y0 = ny - 2;
+            ry = factor;
+        }
+        double wy = (double)ry * inv_f;
+        double omy = 1.0 - wy;
+        const double *r0 = arr + y0 * nx;
+        const double *r1 = r0 + nx;
+        double *dst = out + oy * out_nx;
+        for (Py_ssize_t ox = 0; ox < out_nx; ox++) {
+            Py_ssize_t x0 = ox / factor;
+            Py_ssize_t rx = ox - x0 * factor;
+            if (x0 >= nx - 1) {
+                x0 = nx - 2;
+                rx = factor;
+            }
+            double wx = (double)rx * inv_f;
+            double omx = 1.0 - wx;
+            double h0 = r0[x0] * omx + r0[x0 + 1] * wx;
+            double h1 = r1[x0] * omx + r1[x0 + 1] * wx;
+            dst[ox] = h0 * omy + h1 * wy;
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    PyBuffer_Release(&barr);
+    PyBuffer_Release(&bout);
+    Py_RETURN_NONE;
+}
+
 /* Module registration */
 static PyMethodDef FastMethods[] = {
     {"chamfer_distance", py_chamfer_distance, METH_VARARGS, "Exact 8-neighbour chamfer distance."},
@@ -2223,6 +2277,7 @@ static PyMethodDef FastMethods[] = {
     {"piece_error_stats", py_piece_error_stats, METH_VARARGS, "Zero-alloc piece error statistics."},
     {"band_error_stats", py_band_error_stats, METH_VARARGS, "Zero-alloc single-band error statistics."},
     {"poly_mask_grid", py_poly_mask_grid, METH_VARARGS, "Exact scanline PIP over a dense rectangular grid."},
+    {"bilinear_refine", py_bilinear_refine, METH_VARARGS, "Single-pass bilinear grid supersampling."},
     {NULL, NULL, 0, NULL}
 };
 

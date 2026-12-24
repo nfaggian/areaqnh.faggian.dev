@@ -511,7 +511,7 @@ class _AreaGrid:
     def _edge_points(self, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
         """Points just inside ``polygon``'s edges, ``EDGE_SAMPLES`` per grid step."""
         spacing = float(abs(self.x[1] - self.x[0])) * self.factor / EDGE_SAMPLES if self.x.size > 1 else 0.01
-        inner = polygon.buffer(-1e-6)
+        inner = polygon.buffer(-1e-6, quad_segs=2)
         if inner.is_empty:
             return np.empty(0), np.empty(0)
         pts = []
@@ -1666,7 +1666,8 @@ def _grown(geom: BaseGeometry) -> tuple[BaseGeometry, np.ndarray]:
         return hit[1], hit[2]
     if len(_buffer_cache) > 20000:
         _buffer_cache.clear()
-    grown = geom.buffer(_TOUCH_BUFFER)
+    grown = geom.buffer(_TOUCH_BUFFER, quad_segs=2)
+    shapely.prepare(grown)
     bounds = np.asarray(grown.bounds, dtype=float)
     _buffer_cache[id(geom)] = (geom, grown, bounds)
     return grown, bounds
@@ -1742,10 +1743,12 @@ def _bands_union(piece: Piece) -> tuple[BaseGeometry, BaseGeometry]:
     key = tuple(id(g) for g in polys)
     hit = _union_cache.get(key)
     if hit is None:
-        joined = shapely.unary_union(polys)
+        joined = polys[0] if len(polys) == 1 else shapely.unary_union(polys)
         hit = _union_cache[key] = (polys, joined, [])
     if not hit[2]:
-        hit[2].append(hit[1].buffer(1e-6))
+        g = hit[1].buffer(1e-6, quad_segs=2)
+        shapely.prepare(g)
+        hit[2].append(g)
     return hit[1], hit[2][0]
 
 
