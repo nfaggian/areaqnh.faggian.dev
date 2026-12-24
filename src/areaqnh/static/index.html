@@ -25,7 +25,7 @@
     <button type="button" data-src="live" aria-pressed="true">ECMWF forecast</button>
     <button type="button" data-src="example" aria-pressed="false">Past events</button>
   </div>
-  <span class="pill" id="pill" role="status" aria-live="polite" hidden><i aria-hidden="true"></i><span id="pill-text"></span></span>
+  <span class="pill" id="pill" hidden><i aria-hidden="true"></i><span id="pill-text"></span></span>
   <nav class="links" aria-label="Site">
     <a href="https://faggian.dev/blog/">Blog</a>
     <a href="https://github.com/nfaggian/areaqnh.faggian.dev">Source</a>
@@ -86,13 +86,19 @@
       </div>
       <p class="hint tiles-msg" id="tiles-msg" role="status" hidden></p>
     </section>
-    <p class="status" id="status" role="status" aria-live="polite"></p>
+    <p class="status" id="status"></p>
   </div>
 </aside>
 
 <aside class="panel right float" id="results" aria-label="Results">
   <button class="collapse" type="button" data-target="results" aria-expanded="true" title="Hide results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <div class="panel-body">
+    <details class="prog" id="prog" hidden>
+      <summary><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="prog-title">Solving</span><span class="prog-time" id="prog-time"></span></summary>
+      <ol class="prog-steps" id="prog-steps"></ol>
+      <div class="prog-regions" id="prog-regions" aria-hidden="true"></div>
+      <p class="hint" id="prog-key" hidden>A region fills in as it gets its values, its split lines and its final check. Outlined regions are being worked on.</p>
+    </details>
     <div class="seg tabs" role="tablist" aria-label="Results">
       <button type="button" role="tab" aria-selected="true" data-tab="message">Message</button>
       <button type="button" role="tab" aria-selected="false" data-tab="zones">Zones</button>
@@ -133,6 +139,7 @@
   <button type="button" data-sheet="results" aria-pressed="true">Message</button>
   <button type="button" data-sheet="settings" aria-pressed="false">Settings</button>
 </div>
+<p class="sr-only" id="announce" role="status" aria-live="polite"></p>
 <div class="legend float" id="legend" aria-hidden="true"></div>
 <div class="timeline float" role="group" aria-label="Time">
   <button class="play" type="button" id="play" aria-label="Play through the hours" aria-pressed="false">

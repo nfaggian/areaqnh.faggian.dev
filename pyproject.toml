@@ -50,4 +50,4 @@ ignore = ["B905"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["areaqnh"]
-known-local-folder = ["hardcases", "test_trace"]
+known-local-folder = ["hardcases", "test_progress", "test_trace"]

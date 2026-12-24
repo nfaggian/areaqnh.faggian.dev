@@ -19,6 +19,7 @@ from shapely.geometry import MultiLineString, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
 from . import constraints
+from . import progress as _progress
 from . import trace as _trace
 from .bands import (
     MAX_NEIGHBOUR_DIFF_HPA,
@@ -1155,7 +1156,8 @@ def _strip_curved(
                     part_texts=texts, part_cutters=cutters, clauses=clauses,
                 )
 
-            res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers)
+            with _progress.region(aid, "strips"):
+                res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers)
             with drawn_lock:
                 drawn[key] = (fixed, res)
             return res
@@ -2070,7 +2072,10 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, 
     from .message import plan
 
     def check_piece(i: int, shared) -> list[str]:
-        p = shared[i]
+        with _progress.region(shared[i].area_id, "checks"):
+            return check(shared[i])
+
+    def check(p: Piece) -> list[str]:
         if not p.bands:
             return []
         local_conflicts = []
@@ -2135,10 +2140,12 @@ def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="e
     returned, as the final checks set errors and add warnings in place.
     """
     if cache is None or piece.high_ground_split or not piece.bands:
-        return _finalise(grid, piece, tol, max_diff, points, weights, fold)
+        with _progress.region(piece.area_id, "lines"):
+            return _finalise(grid, piece, tol, max_diff, points, weights, fold)
     key = _finalise_key(piece, fold)
     if key not in cache:
-        cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
+        with _progress.region(piece.area_id, "lines"):
+            cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
     return _copy_piece(cache[key])
 
 
@@ -2178,13 +2185,15 @@ def _in_workers(job, n_jobs: int, workers: int, shared: tuple) -> list:
 def _finalise_job(i: int, shared: tuple) -> Piece:
     grids, jobs, tol, max_diff, points, weights = shared
     piece, fold = jobs[i]
-    return _finalise(grids[piece.area_id], piece, tol, max_diff, points, weights, fold)
+    with _progress.region(piece.area_id, "lines"):
+        return _finalise(grids[piece.area_id], piece, tol, max_diff, points, weights, fold)
 
 
 def _band_area_job(i: int, shared: tuple):
     grids, aids, start, end, tol, max_diff, bin_width, weights = shared
     solved: dict = {}
-    pieces = _band_area(grids[aids[i]], start, end, tol, max_diff, bin_width, 0, weights, False, solved)
+    with _progress.region(aids[i], "values"):
+        pieces = _band_area(grids[aids[i]], start, end, tol, max_diff, bin_width, 0, weights, False, solved)
     return pieces, solved
 
 
@@ -2305,6 +2314,7 @@ def solve(
             COARSE_LAST["fell_back"] = checked is None
             if checked is not None:
                 return checked
+            _progress.emit("note", text="The coarse grid's answer was out on the full grid, so solving again on that.")
             t = _trace.active()
             if t is not None:
                 # The full-grid solve below starts its record afresh.
@@ -2383,7 +2393,9 @@ def _clash_text(pieces: list[Piece], message: str) -> str:
 
 
 def _note(area: str, kind: str, text: str) -> None:
-    """Write one step of the neighbour work in the trace, if one is on."""
+    """Write one step of the neighbour work in the trace, if one is on, and report it."""
+    # The part after the colon says which bands clashed: too long to read as it goes by.
+    _progress.emit("note", id=area, text=f"Area {area}: {text.split(': ')[0]}.")
     t = _trace.active()
     if t is not None:
         t.event(area, kind, text)
@@ -2420,6 +2432,7 @@ def _solve(
     start, end = window_for(window_start, hours)
     weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
+    _progress.stage("values")
     if workers > 1 and len(areas) > 1:
         grids = dict(_in_workers(_grid_job, len(areas), workers, (fld, areas, low_level_ft, refine_factor)))
     else:
@@ -2434,10 +2447,11 @@ def _solve(
     def banded(aid: str, level: float, split: bool = False) -> list[Piece]:
         key = (aid, level, split)
         if key not in cache:
-            cache[key] = _band_area(
-                grids[aid], start, end, tol, max_diff, bin_width, level, weights, split,
-                periods.setdefault((aid, level), {}),
-            )
+            with _progress.region(aid, "values"):
+                cache[key] = _band_area(
+                    grids[aid], start, end, tol, max_diff, bin_width, level, weights, split,
+                    periods.setdefault((aid, level), {}),
+                )
         return cache[key]
 
     if workers > 1 and len(areas) > 1:
@@ -2496,6 +2510,7 @@ def _solve(
 
     conflicts: list[str] = []
     final: list[Piece] = []
+    _progress.stage("lines")
     for _ in range((int(4 / TIGHTEN_STEP) + 1) * len(areas) + 8):
         pieces, conflict = reconcile_all()
         if conflict is not None:
@@ -2656,6 +2671,7 @@ def _solve(
             if STRIP_SPLIT in final[pa].warnings or STRIP_SPLIT in final[pb].warnings
         ]
         conflicts = list(dict.fromkeys(conflicts))
+    _progress.stage("checks")
     conflicts += _final_checks(grids, final, tol, workers)
     # A piece still drawn along the isobars gets no forecast and is
     # reported, like a neighbour clash, for a forecaster to set by hand.
