@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import shapely
 
-from areaqnh import sources
+from areaqnh import examples, sources
 
 from hardcases import rules, run
 from hardcases.cases import CASES, data_name
@@ -155,12 +155,20 @@ def test_cases_cover_what_they_should():
             assert grid in case.grids
         for grid, window, rule in case.known:
             assert grid in case.grids and window in case.windows and rule in RULES
-        if case.kind == "ecmwf":
+        if case.kind in ("ecmwf", "example"):
             run_t = np.datetime64(case.run, "m")
             for w in case.window_starts():
                 assert w > run_t and (w.astype("datetime64[h]").astype(int) - 1) % 3 == 0
             if any(g == "0.1" for g in case.grids):
                 assert run_t >= np.datetime64("2026-10-21T00:00")  # 0.1 degree open data starts
+
+
+def test_every_bundled_event_is_a_case():
+    """Every past event on the web page, at every window it offers, over every zone."""
+    cases = {c.scenario: c for c in CASES.values() if c.kind == "example"}
+    assert set(cases) == set(examples.EXAMPLES)
+    for name, case in cases.items():
+        assert case.windows == examples.EXAMPLES[name].windows and case.areas is None
 
 
 def test_every_slow_case_has_its_github_job():

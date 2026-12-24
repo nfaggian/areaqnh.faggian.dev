@@ -1110,8 +1110,10 @@ def _strip_curved(
     straight forecast of its own is drawn as strips. The strips of one area
     bind those of the next, so several such areas are taken in every order
     (first to last and last to first when there are more than three) until
-    one order leaves none out. An area that still has no drawing keeps its
-    pieces as they were. Returns ``final`` itself when it has no such area.
+    one order leaves none out. An area still left out is then tried with
+    circles round centres looked for minute by minute, which is slower. One
+    that has no drawing even so keeps its pieces as they were. Returns
+    ``final`` itself when it has no such area.
     """
     from .strips import strip_piece
 
@@ -1142,10 +1144,10 @@ def _strip_curved(
             )
         ]
 
-    def strips(out: list[Piece], aid: str, s, e, warnings, inner_workers: int = 1) -> Piece | None:
+    def strips(out: list[Piece], aid: str, s, e, warnings, inner_workers: int = 1, search=False) -> Piece | None:
         fixed = _fixed_for(out, aid, s, e)
         kept = [w for w in warnings if w != CURVED_SPLIT] + [STRIP_SPLIT]
-        key = (aid, s, e, tuple(kept), tuple((id(g), v) for g, v in fixed))
+        key = (aid, s, e, tuple(kept), tuple((id(g), v) for g, v in fixed), search)
         with drawn_lock:
             hit = drawn.get(key)
         if hit is None:
@@ -1157,7 +1159,9 @@ def _strip_curved(
                     part_texts=texts, part_cutters=cutters, clauses=clauses,
                 )
 
-            res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers)
+            res = strip_piece(
+                grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers, search_centre=search,
+            )
             with drawn_lock:
                 drawn[key] = (fixed, res)
             _progress.emit("region", id=aid, step="strips", state="done")
@@ -1212,6 +1216,22 @@ def _strip_curved(
                     return out[: mine[0]] + pieces + [p for i, p in enumerate(out) if i > mine[0] and i not in mine]
         return None
 
+    def search(out: list[Piece], aid: str) -> list[Piece] | None:
+        """As :func:`redraw`, with a closer look for a centre wherever that left a period with nothing."""
+        at = next(i for i, p in enumerate(out) if p.area_id == aid)
+        have = {(p.start, p.end): p for p in out if p.area_id == aid and p.bands and not curved(p)}
+        for partition in sorted(time_partitions(start, end), key=len):
+            pieces = []
+            for s, e in partition:
+                if (s, e) not in have:
+                    have[(s, e)] = strips(out, aid, s, e, []) or strips(out, aid, s, e, [], search=True)
+                if have[(s, e)] is None:
+                    break
+                pieces.append(have[(s, e)])
+            else:
+                return out[:at] + pieces + [p for p in out[at:] if p.area_id != aid]
+        return None
+
     # The strips of one area bind those of the next: when the areas taken
     # in order leave one without a drawing, try them in other orders.
     best, best_left = list(final), len(todo) + 1
@@ -1228,6 +1248,9 @@ def _strip_curved(
             best, best_left = out, left
         if not left:
             break
+    for aid in todo:
+        if any(p.area_id == aid and curved(p) for p in best):
+            best = search(best, aid) or best
     return best
 
 

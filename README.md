@@ -99,8 +99,8 @@ The Makefile has the same steps in a `.venv`: `make install`, `make test`
    point within ±5 hPa is scored, and the best is issued. Where no line
    or circle fits, the area is drawn as strips instead, between parallel
    lines or rings round the low, so that every area gets a forecast. `NIL`
-   is left only if even that fails. No hard case needs it, but one bundled
-   past event does (see [Limitations](#limitations)).
+   is left only if even that fails, and no hard case or past event needs
+   it (but see [Limitations](#limitations) on margins).
 
 The map and the message describe the same split, give or take the
 rounding of a coordinate to the minute.
@@ -284,7 +284,8 @@ slack pattern (`calm`). Open them on the page with `/?example=front`.
 ## Tests
 
 Every change to the solver runs against a fixed set of the hardest
-windows in `tests/hardcases/`: the four past events; five days from
+windows in `tests/hardcases/`: the four past events, both on ECMWF's own
+grid fields and as the web page shows them over every zone; five days from
 October to December 2026 (the tightest gradients over the Bight, Bass
 Strait and the east coast, the hottest afternoon, and Area 66's clash
 with its neighbours), each on both grids; and two made-up fields that
@@ -320,10 +321,9 @@ on every pull request and push to `main`.
   map.
 - A band in several separate parts gets one clause per part, so messages
   grow when isobars cross an area more than once.
-- Area 68 gets no forecast (`NIL`, reported as a conflict) in the 07/10
-  window of the `tc-zelia` past event, where no lines or circles were found
-  that meet the rules. The hard-case set has the same window from slightly
-  different data, and there it is solved.
+- With a margin held back, the hardest windows can still leave an area
+  with no forecast (`NIL`, reported as a conflict): area 68 in `tc-zelia`
+  at a margin of 1 hPa, and a few more areas at 2 hPa.
 - Zone boundaries are traced, not official, with errors of tens of km.
 - The live feeds are tested against sample files, not live downloads.
 
