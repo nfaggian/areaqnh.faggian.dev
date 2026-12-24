@@ -7,12 +7,14 @@ import itertools
 import json
 import math
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import shapely
+from contourpy import LineType, contour_generator
 from shapely.geometry import MultiLineString, mapping, shape
 from shapely.geometry.base import BaseGeometry
 
@@ -30,7 +32,23 @@ from .bands import (
     preferred_value,
 )
 from .geometry import band_polygons, boundary_lines, is_closed, poly_mask_grid, refine, refine_axis
+from .message import format_messages, period_label, plan
+from .pointtest import UNKNOWN, PointTest
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
+from .snapping import (
+    NEAR_LINE_DEG,
+    RING_LINE_ANGLES,
+    SNAP_RADII_KM,
+    SNAP_SHAPES,
+    _CellRows,
+    _geom_segments,
+    _near_lines,
+    fit_circles,
+    line_vertices,
+    make_parts,
+    straight_piece,
+)
+from .strips import strip_piece
 from .threads import in_threads
 
 LOW_LEVEL_FT = 1000.0
@@ -164,8 +182,7 @@ class Piece:
 
     @property
     def period(self) -> str:
-        end = _hour(self.end) or 24
-        return f"{_hour(self.start):02d}/{end:02d}"
+        return period_label(self.start, self.end)
 
     @property
     def max_error(self) -> float:
@@ -184,8 +201,6 @@ class Solution:
         return not self.conflicts and all(p.bands for p in self.pieces)
 
     def messages(self, gazetteer=None, amendment: bool = False) -> str:
-        from .message import format_messages
-
         return format_messages(self, gazetteer=gazetteer, amendment=amendment)
 
     def to_geojson(self) -> dict:
@@ -210,10 +225,6 @@ class Solution:
                     }
                 )
         return {"type": "FeatureCollection", "features": features}
-
-
-def _hour(t: np.datetime64) -> int:
-    return int((t - t.astype("datetime64[D]")).astype("timedelta64[h]").astype(int))
 
 
 def window_for(issue_or_start: np.datetime64, hours: int = WINDOW_HOURS) -> tuple:
@@ -425,8 +436,6 @@ class _AreaGrid:
                 and self._uniform is not None
                 and along.geom_type in ("LineString", "MultiLineString")
             ):
-                from .snapping import _geom_segments
-
                 segs = _geom_segments(along)
                 if segs is not None and segs[0].size > 0:
                     rings = self._inner_rings(polygon)
@@ -453,8 +462,6 @@ class _AreaGrid:
             if x.size:
                 near = None
                 if _fast is not None and along.geom_type in ("LineString", "MultiLineString"):
-                    from .snapping import _geom_segments
-
                     segs = _geom_segments(along)
                     if segs is not None and segs[0].size > 0:
                         sx0, sy0, sx1, sy1 = segs
@@ -489,8 +496,6 @@ class _AreaGrid:
         if self._rows is None:
             with self._lock:
                 if self._rows is None:
-                    from .snapping import _CellRows
-
                     where = np.flatnonzero(self.low)
                     x, y = self.xx.ravel()[where], self.yy.ravel()[where]
                     order = np.lexsort((x, y))  # row by row from the south, each from the west
@@ -820,21 +825,16 @@ def _band_area(
     return pieces
 
 
-def _period_label(s, e) -> str:
-    end = _hour(e) or 24
-    return f"{_hour(s):02d}/{end:02d}"
-
-
 def _time_split_row(partition, options, total, w: SplitWeights) -> dict:
     """One time split as the solver scored it, for the trace."""
     periods = []
     for (s, e), o in zip(partition, options):
         if o is None:
-            periods.append({"period": _period_label(s, e), "bands": None, "options": 0})
+            periods.append({"period": period_label(s, e), "bands": None, "options": 0})
             continue
         sc, r = o[0]
         periods.append({
-            "period": _period_label(s, e),
+            "period": period_label(s, e),
             "bands": len(r.bands),
             "options": len(o),
             "score": round(float(sc.total(w)), 4),
@@ -842,7 +842,7 @@ def _time_split_row(partition, options, total, w: SplitWeights) -> dict:
             "mae": round(float(sc.errors.mae), 3),
         })
     return {
-        "periods": [_period_label(s, e) for s, e in partition],
+        "periods": [period_label(s, e) for s, e in partition],
         "detail": periods,
         "score": None if total is None else round(float(total), 4),
         "chosen": False,
@@ -1009,8 +1009,6 @@ def _finalise(
     if fold != "none" and SplitWeights.parse(weights).part > 0 and len(values) > 1:
         # Fold stray pieces, including pieces at the area's edge, unless the
         # message could then not describe every part of a band.
-        from .message import plan
-
         for edges in (True, False) if fold == "edges" else (False,):
             tidy = _tidy_regions(grid, mid, values, hi, lo, tol, max_diff, edges=edges)
             if np.array_equal(tidy, mid):
@@ -1038,8 +1036,6 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
 
     lines: list[BaseGeometry | None] = []
     if len(bands) > 1:
-        from contourpy import LineType, contour_generator
-
         gen = contour_generator(x=grid.x, y=grid.y, z=mid, line_type=LineType.Separate)
         area_edge = area.polygon.buffer(1e-9, quad_segs=2)
         for a, b in zip(bands[:-1], bands[1:]):
@@ -1107,8 +1103,6 @@ def _strip_curved(
     that has no drawing even so keeps its pieces as they were. Returns
     ``final`` itself when it has no such area.
     """
-    from .strips import strip_piece
-
     def curved(p: Piece) -> bool:
         return CURVED_SPLIT in p.warnings
 
@@ -1457,8 +1451,6 @@ def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
     low-level points that need the lower value and those that need the
     higher one (where the tolerance rules the other out), inside the area.
     """
-    from contourpy import LineType, contour_generator
-
     hi, lo = grid.hi_lo(piece.start, piece.end)
     mid = (hi + lo) / 2
     sx = float(abs(grid.x[1] - grid.x[0])) * float(np.cos(np.radians(np.mean(grid.y))))
@@ -1519,18 +1511,6 @@ def _snap_parts(
     With tracing on (see :mod:`areaqnh.trace`), every drawing tried, its
     score or the rule it broke, goes in a log appended to ``logs``.
     """
-    from .message import plan
-    from .pointtest import UNKNOWN, PointTest
-    from .snapping import (
-        RING_LINE_ANGLES,
-        SNAP_RADII_KM,
-        SNAP_SHAPES,
-        fit_circles,
-        line_vertices,
-        make_parts,
-        straight_piece,
-    )
-
     w = SplitWeights.parse(weights)
     hi, lo = grid.hi_lo(piece.start, piece.end)
     cells = grid.cells
@@ -1559,8 +1539,6 @@ def _snap_parts(
     with grid._lock:
         snap_static = grid._snap_static.get(zone.wkb)
         if snap_static is None:
-            from .snapping import NEAR_LINE_DEG, _CellRows, _near_lines
-
             zb = zone.boundary
             rows_s = _CellRows(cells_x, cells_y)
             nz = _near_lines(zb, cells_x, cells_y, NEAR_LINE_DEG, rows_s)
@@ -1692,8 +1670,6 @@ def _snap_parts(
                         return None
                 elif _fast is not None:
                     if along_segs is None:
-                        from .snapping import _geom_segments
-
                         segs_list = []
                         for p in out.parts:
                             cs = p.memo.get("cutter_segs")
@@ -2090,8 +2066,6 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, 
 
     Sets ``checked_error`` on every band and returns conflicts.
     """
-    from .message import plan
-
     def check_piece(p: Piece) -> list[str]:
         with _progress.region(p.area_id, "checks"):
             return check(p)
@@ -2302,8 +2276,6 @@ def _full_grid_check(
     where the coarse grid found it within: the window must then be solved
     on the full grid.
     """
-    from .message import plan
-
     by_id = {a.id: a for a in areas}
     grids: dict[str, _AreaGrid] = {}
     pieces = []
@@ -2331,8 +2303,6 @@ def _full_grid_check(
 
 def _clash_text(pieces: list[Piece], message: str) -> str:
     """A neighbour clash in words: each ``(piece, band)`` node named by its area and values."""
-    import re
-
     def name(m):
         pi, j = int(m.group(1)), int(m.group(2))
         if pi >= len(pieces) or j >= len(pieces[pi].bands):

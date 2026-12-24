@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from areaqnh import _native, snapping, strips, synthetic
+from areaqnh import _native, solver, strips, synthetic
 from areaqnh.bands import banding_options
 from areaqnh.pointtest import UNKNOWN, PointTest
 from areaqnh.scoring import Score
@@ -57,7 +57,7 @@ def test_point_test_is_never_wrong(monkeypatch, name):
     want = _shape(_solve(name))
 
     said, now, seen = {}, [None], {"held": 0, "ruled out": 0, "bounded": 0}
-    check, draw, total = PointTest.check, snapping.straight_piece, Score.total
+    check, draw, total = PointTest.check, solver.straight_piece, Score.total
 
     def record(self, parts):
         said[id(parts)] = (parts, check(self, parts))
@@ -84,7 +84,7 @@ def test_point_test_is_never_wrong(monkeypatch, name):
         return score
 
     monkeypatch.setattr(PointTest, "check", record)
-    monkeypatch.setattr(snapping, "straight_piece", drawn)
+    monkeypatch.setattr(solver, "straight_piece", drawn)
     monkeypatch.setattr(Score, "total", scored)
     assert _shape(_solve(name)) == want
     if name not in synthetic.SCENARIOS:

@@ -28,8 +28,6 @@ def _write_obs(path: Path, obs) -> None:
 def _areas_geojson(areas) -> dict:
     from shapely.geometry import mapping
 
-    from .labels import add_label_points
-
     return add_label_points(
         {
             "type": "FeatureCollection",

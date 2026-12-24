@@ -49,7 +49,8 @@ from shapely.geometry.base import BaseGeometry
 from . import _native
 from ._native import fast as _fast
 from .bands import Band, feasible_interval
-from .geometry import Gazetteer, format_point, poly_mask_grid
+from .geometry import Gazetteer, format_point, poly_mask_grid, polygonal
+from .message import Clause
 from .snapping import NM_KM, SplitPart, _km_to_deg, _open_cutter, circle_text
 
 LINE_DIRECTIONS = 12
@@ -1097,8 +1098,6 @@ def _half_plane(
 
 
 def _clean_poly(geom: BaseGeometry) -> BaseGeometry:
-    from .geometry import polygonal
-
     if geom.is_empty:
         return Polygon()
     if not geom.is_valid:
@@ -1108,8 +1107,7 @@ def _clean_poly(geom: BaseGeometry) -> BaseGeometry:
 
 def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_piece):
     """Bands, lines and text for the strips of ``layout``; ``None`` when a rule breaks."""
-    from .message import Clause
-    from .solver import IssuedBand, _touches
+    from .solver import IssuedBand, _touches  # solver imports this module
 
     area = grid.area.polygon
     parts, values = layout.parts, layout.values

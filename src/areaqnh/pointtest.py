@@ -31,6 +31,7 @@ import numpy as np
 import shapely
 
 from . import _native
+from .geometry import poly_mask_grid
 from .scoring import SplitWeights, line_complexity
 from .snapping import SplitPart, side_samples
 
@@ -88,8 +89,6 @@ class _Shape:
     """What the tests of one area share: the zone's runs, and the counts of its low points."""
 
     def __init__(self, grid, zone):
-        from .geometry import poly_mask_grid
-
         cells = grid.cells
         inside = poly_mask_grid(zone, grid.x, grid.y)
         self.usable = _even(grid.x) and _even(grid.y) and not (cells & ~inside).any()
