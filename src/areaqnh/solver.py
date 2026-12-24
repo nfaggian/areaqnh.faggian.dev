@@ -1149,6 +1149,7 @@ def _strip_curved(
         with drawn_lock:
             hit = drawn.get(key)
         if hit is None:
+            _progress.emit("region", id=aid, step="strips", state="start")
 
             def make(bands, lines, labels, texts, cutters, clauses):
                 return Piece(
@@ -1156,10 +1157,10 @@ def _strip_curved(
                     part_texts=texts, part_cutters=cutters, clauses=clauses,
                 )
 
-            with _progress.region(aid, "strips"):
-                res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers)
+            res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make, workers=inner_workers)
             with drawn_lock:
                 drawn[key] = (fixed, res)
+            _progress.emit("region", id=aid, step="strips", state="done")
             return res
         return hit[1]
 
