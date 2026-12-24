@@ -230,8 +230,7 @@ CASES: dict[str, Case] = {
         ),
         # The past events on the web page: the same weather as the first four
         # cases, but over every zone, and from the smaller files that ship with
-        # the package. Those use the model's terrain and no finer low ground, so
-        # the numbers differ by up to 7 hPa over high ground and 4 hPa below it.
+        # the package, which keep QNH to 0.01 hPa.
         *(
             Case(
                 name=f"example-{e.name}",

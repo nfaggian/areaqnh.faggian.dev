@@ -85,14 +85,12 @@ boundary. "Cell" below means one of these sample points.
 as one below 1,000 ft above MSL, so the test is on real ground, not on the
 model's terrain. A 0.25 degree model node carries its cell's average
 height, which hides valleys and coastal plains inside higher cells (and can
-put a plateau edge below the limit). For live data the height used for the
-test is corrected with a bundled 0.02 degree terrain mask
-(`data/low_ground.npz`, built by `tools/build_low_ground.py` from the AWS
-Terrain Tiles): a node whose cell holds any ground below 1,000 ft counts as
-low-level, and one whose cell holds none does not. The forecast QNH at the
-node is still the model's. The four past events in the package were saved
-without this correction and use the model's own terrain, so a low valley
-inside a higher cell is not checked there.
+put a plateau edge below the limit). For live data and the past events the
+height used for the test is corrected with a bundled 0.02 degree terrain
+mask (`data/low_ground.npz`, built by `tools/build_low_ground.py` from the
+AWS Terrain Tiles): a node whose cell holds any ground below 1,000 ft
+counts as low-level, and one whose cell holds none does not. The forecast
+QNH at the node is still the model's.
 
 **An area with no ground below 1,000 ft** still gets a value. The
 accuracy rule has no points to hold at there, so the area gets one value
