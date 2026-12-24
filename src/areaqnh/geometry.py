@@ -1,26 +1,31 @@
-"""Geometry helpers: area masks, band polygons, boundary lines, formatting."""
+"""Grids, polygons and lines in degrees, and how a message writes a place."""
 
 from __future__ import annotations
 
 import csv
+import functools
+import itertools
 import math
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import shapely
-from contourpy import FillType, LineType, contour_generator
+from contourpy import FillType, contour_generator
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
-from ._native import fast as _fast
+from . import native
 
 EARTH_RADIUS_KM = 6371.0
+EDGE_DEG = 1e-9
+"""A point this near a polygon's edge is left to GEOS to place."""
+MAX_REMEMBERED = 100_000
+"""Places whose nearest named point is remembered at once."""
 
 
 def polygon_edges(geom: BaseGeometry) -> tuple:
-    """``(corners, x0, y0, x1, y1)`` of a polygon or multipolygon: every corner, and each edge's two ends."""
+    """``(corners, x0, y0, x1, y1)`` of a polygon or multipolygon: every corner, and the two ends of each edge."""
     if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
         corners = shapely.get_coordinates(geom)
         a, b = corners[:-1], corners[1:]
@@ -34,63 +39,27 @@ def polygon_edges(geom: BaseGeometry) -> tuple:
 
 
 def poly_mask_grid(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Exact ``shapely.contains_xy(geom, xx, yy)`` on a regular 2D grid ``(y, x)``.
-
-    Uses the C99 scanline rasteriser when available (handling both increasing
-    and decreasing axes) and delegates only the tiny set of points within
-    ``1e-9`` degrees of an edge or vertex to GEOS.
-    """
-    ny, nx = y.size, x.size
-    if ny == 0 or nx == 0 or geom.is_empty:
-        return np.zeros((ny, nx), dtype=bool)
-    if _fast is not None and geom.geom_type in ("Polygon", "MultiPolygon") and ny * nx >= 256:
-        flip_x = nx > 1 and bool(x[0] > x[-1])
-        flip_y = ny > 1 and bool(y[0] > y[-1])
-        ux = np.ascontiguousarray(x[::-1] if flip_x else x, dtype=np.float64)
-        uy = np.ascontiguousarray(y[::-1] if flip_y else y, dtype=np.float64)
-        x_ok = nx < 2 or bool(np.all(np.diff(ux) > 0.0))
-        y_ok = ny < 2 or bool(np.all(np.diff(uy) > 0.0))
-        if x_ok and y_ok:
-            coords, x0, y0, x1, y1 = polygon_edges(geom)
-            if len(coords) > 0 and np.isfinite(coords).all():
-                raw = np.empty((ny, nx), dtype=np.uint8)
-                _fast.poly_mask_grid(
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    np.ascontiguousarray(coords[:, 0], dtype=np.float64),
-                    np.ascontiguousarray(coords[:, 1], dtype=np.float64),
-                    int(x0.size),
-                    int(coords.shape[0]),
-                    ux,
-                    uy,
-                    int(ny),
-                    int(nx),
-                    1e-9,
-                    raw,
-                )
-                doubt_r, doubt_c = np.nonzero(raw == 2)
-                if doubt_r.size:
-                    raw[doubt_r, doubt_c] = shapely.contains_xy(
-                        geom, ux[doubt_c], uy[doubt_r]
-                    ).astype(np.uint8)
-                mask = raw.astype(bool)
-                if flip_y:
-                    mask = mask[::-1, :]
-                if flip_x:
-                    mask = mask[:, ::-1]
-                return np.ascontiguousarray(mask)
-    xx, yy = np.meshgrid(x, y)
-    return shapely.contains_xy(geom, xx, yy)
+    """``shapely.contains_xy`` at every node of a grid, as a ``(y, x)`` mask."""
+    if y.size == 0 or x.size == 0 or geom.is_empty:
+        return np.zeros((y.size, x.size), dtype=bool)
+    if native.kernels is not None and geom.geom_type in ("Polygon", "MultiPolygon") and y.size * x.size >= 256:
+        # The C code wants both axes rising.
+        columns, rows = (slice(None, None, -1 if a.size > 1 and a[0] > a[-1] else 1) for a in (x, y))
+        x_up, y_up = x[columns], y[rows]
+        corners, *edges = polygon_edges(geom)
+        if np.isfinite(corners).all() and all((np.diff(a) > 0).all() for a in (x_up, y_up)):
+            mask = native.polygon_mask(corners, edges, x_up, y_up, EDGE_DEG)
+            r, c = np.nonzero(mask == 2)  # too near an edge for it to say
+            if r.size:
+                mask[r, c] = shapely.contains_xy(geom, x_up[c], y_up[r])
+            return np.ascontiguousarray(mask.astype(bool)[rows, columns])
+    return shapely.contains_xy(geom, *np.meshgrid(x, y))
 
 
 def cell_mask(polygon: BaseGeometry, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
-    """Grid nodes inside the polygon or on its boundary.
+    """Grid nodes inside the polygon or within half a grid step of it.
 
-    The polygon is buffered by half a grid cell so that nodes straddling the
-    boundary count, matching the rule that the forecast must hold "within
-    or on the boundary" of the area.
+    The forecast must hold "within or on the boundary" of the area.
     """
     dx = float(np.abs(np.diff(lon)).min()) if lon.size > 1 else 0.0
     dy = float(np.abs(np.diff(lat)).min()) if lat.size > 1 else 0.0
@@ -98,63 +67,44 @@ def cell_mask(polygon: BaseGeometry, lon: np.ndarray, lat: np.ndarray) -> np.nda
     return poly_mask_grid(grown, lon, lat)
 
 
-def _polygons_from_filled(points: list, offsets: list) -> BaseGeometry:
-    parts = []
-    for pts, offs in zip(points, offsets):
-        rings = [pts[offs[i] : offs[i + 1]] for i in range(len(offs) - 1)]
-        rings = [r for r in rings if len(r) >= 4]
-        if not rings:
-            continue
-        p = Polygon(rings[0], rings[1:])
-        if not p.is_valid:
-            p = shapely.make_valid(p)
-        parts.append(p)
-    if not parts:
-        return Polygon()
-    if len(parts) == 1:
-        return parts[0]
-    return shapely.unary_union(parts)
-
-
 def band_polygons(
-    lon: np.ndarray,
-    lat: np.ndarray,
-    mid: np.ndarray,
-    thresholds: list[float],
-    area: BaseGeometry,
+    lon: np.ndarray, lat: np.ndarray, field: np.ndarray, levels: list[float], area: BaseGeometry
 ) -> list[BaseGeometry]:
-    """Split ``area`` along contours of ``mid`` at the given thresholds.
-
-    Returns ``len(thresholds) + 1`` geometries, lowest band first.
-    """
-    if not thresholds:
+    """``area`` cut along the contours of ``field`` at ``levels``: one shape more than levels, lowest first."""
+    if not levels:
         return [area]
     shapely.prepare(area)
-    ab = area.bounds
-    gen = contour_generator(x=lon, y=lat, z=mid, fill_type=FillType.OuterOffset)
-    edges = [float(np.nanmin(mid)) - 1.0, *thresholds, float(np.nanmax(mid)) + 1.0]
+    west, south, east, north = area.bounds
+    contours = contour_generator(x=lon, y=lat, z=field, fill_type=FillType.OuterOffset)
+    bounds = [float(np.nanmin(field)) - 1.0, *levels, float(np.nanmax(field)) + 1.0]
     out = []
-    for lower, upper in zip(edges[:-1], edges[1:]):
-        points, offsets = gen.filled(lower, upper)
-        region = _polygons_from_filled(points, offsets)
+    for lower, upper in zip(bounds[:-1], bounds[1:]):
+        region = _region_from_rings(*contours.filled(lower, upper))
         if region.is_empty:
             out.append(Polygon())
             continue
-        rb = region.bounds
-        if not rb or rb[0] > ab[2] or rb[2] < ab[0] or rb[1] > ab[3] or rb[3] < ab[1]:
+        w, s, e, n = region.bounds
+        if w > east or e < west or s > north or n < south:
             out.append(Polygon())
-            continue
-        if area.contains_properly(region):
+        elif area.contains_properly(region):
             out.append(polygonal(region))
-            continue
-        if not area.intersects(region):
-            out.append(Polygon())
-            continue
-        inter = region.intersection(area)
-        if not inter.is_valid:
-            inter = shapely.make_valid(inter)
-        out.append(polygonal(inter))
+        else:
+            inside = region.intersection(area)
+            out.append(polygonal(inside if inside.is_valid else shapely.make_valid(inside)))
     return out
+
+
+def _region_from_rings(points: list, offsets: list) -> BaseGeometry:
+    """The shape behind ``contourpy``'s rings: the outline first, then its holes, for each polygon."""
+    polygons = []
+    for xy, at in zip(points, offsets):
+        rings = [ring for a, b in zip(at[:-1], at[1:]) if len(ring := xy[a:b]) >= 4]
+        if rings:
+            polygon = Polygon(rings[0], rings[1:])
+            polygons.append(polygon if polygon.is_valid else shapely.make_valid(polygon))
+    if not polygons:
+        return Polygon()
+    return polygons[0] if len(polygons) == 1 else shapely.unary_union(polygons)
 
 
 def polygonal(geom: BaseGeometry) -> BaseGeometry:
@@ -175,39 +125,21 @@ def faces(geom: BaseGeometry, min_area: float = 1e-9) -> list[Polygon]:
     return sorted(parts, key=lambda g: -g.area)
 
 
-def boundary_lines(
-    lon: np.ndarray,
-    lat: np.ndarray,
-    mid: np.ndarray,
-    threshold: float,
-    area: BaseGeometry,
-    gen=None,
-    area_edge: BaseGeometry | None = None,
-) -> list[LineString]:
-    """Every piece of the ``threshold`` contour inside ``area``, longest first.
+def boundary_lines(contours, level: float, area: BaseGeometry) -> list[LineString]:
+    """Every piece of the contour at ``level`` inside ``area``, longest first.
 
-    A contour can cross an area several times (a trough) or close on itself
-    (around a high or low), so there may be more than one piece.
+    ``contours`` is a ``contourpy`` generator with ``LineType.Separate``. A
+    contour can cross an area several times (a trough) or close on itself
+    (round a low).
     """
-    if gen is None:
-        gen = contour_generator(x=lon, y=lat, z=mid, line_type=LineType.Separate)
-    clip = area.buffer(1e-9) if area_edge is None else area_edge
     pieces: list[LineString] = []
-    for arr in gen.lines(threshold):
-        if len(arr) < 2:
-            continue
-        clipped = LineString(arr).intersection(clip)
-        if isinstance(clipped, LineString) and not clipped.is_empty:
-            pieces.append(clipped)
-        elif isinstance(clipped, MultiLineString):
-            pieces.extend(g for g in clipped.geoms if not g.is_empty)
-        elif hasattr(clipped, "geoms"):
-            pieces.extend(g for g in clipped.geoms if isinstance(g, LineString))
-    pieces = [p for p in pieces if p.length > 0]
+    for xy in contours.lines(level):
+        if len(xy) >= 2:
+            inside = shapely.get_parts(LineString(xy).intersection(area))
+            pieces += [g for g in inside if g.geom_type == "LineString" and g.length > 0]
     if len(pieces) > 1:
-        # Clipping can cut one isobar where it grazes the area boundary.
-        merged = shapely.line_merge(MultiLineString(pieces))
-        pieces = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+        # The clip can cut one contour in two where it grazes the area's edge.
+        pieces = shapely.get_parts(shapely.line_merge(MultiLineString(pieces))).tolist()
     return sorted(pieces, key=lambda p: -p.length)
 
 
@@ -226,11 +158,8 @@ def refine(arr: np.ndarray, factor: int) -> np.ndarray:
         raise ValueError("refine needs at least a 2 x 2 grid")
     if factor == 1:
         return np.asarray(arr, dtype=float).copy()
-    if _fast is not None:
-        out = np.empty(((ny - 1) * factor + 1, (nx - 1) * factor + 1), dtype=np.float64)
-        _fast.bilinear_refine(np.ascontiguousarray(arr, dtype=np.float64), int(ny), int(nx), int(factor), out)
-        return out
-    # Separable 1D linear passes (x then y) cut temporary arrays and work ~3x.
+    if native.kernels is not None:
+        return native.refine(arr, factor)
     xi = np.arange((nx - 1) * factor + 1) / factor
     x0 = np.minimum(xi.astype(int), nx - 2)
     wx = (xi - x0)[None, :]
@@ -250,19 +179,15 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def format_lat(lat: float) -> str:
-    """``-27.5`` -> ``2730S``; whole degrees drop the minutes (``27S``)."""
-    total = round(abs(lat) * 60)
-    deg, minutes = divmod(total, 60)
-    hemi = "S" if lat < 0 else "N"
-    return f"{deg:02d}{hemi}" if minutes == 0 else f"{deg:02d}{minutes:02d}{hemi}"
+    """``2730S`` for -27.5, and ``27S`` for a whole degree."""
+    degrees, minutes = divmod(round(abs(lat) * 60), 60)
+    return f"{degrees:02d}" + (f"{minutes:02d}" if minutes else "") + ("S" if lat < 0 else "N")
 
 
 def format_lon(lon: float) -> str:
-    """``131.25`` -> ``13115E``; whole degrees drop the minutes (``131E``)."""
-    total = round(abs(lon) * 60)
-    deg, minutes = divmod(total, 60)
-    hemi = "W" if lon < 0 else "E"
-    return f"{deg:03d}{hemi}" if minutes == 0 else f"{deg:03d}{minutes:02d}{hemi}"
+    """``13115E`` for 131.25, and ``131E`` for a whole degree."""
+    degrees, minutes = divmod(round(abs(lon) * 60), 60)
+    return f"{degrees:03d}" + (f"{minutes:02d}" if minutes else "") + ("W" if lon < 0 else "E")
 
 
 def format_point(lon: float, lat: float) -> str:
@@ -277,103 +202,83 @@ class Location:
 
 
 class Gazetteer:
-    """Named locations (ICAO codes, PCA waypoints) used to label lines."""
+    """Named places, such as aerodromes and waypoints, for the corners of split lines."""
 
     def __init__(self, locations: list[Location], snap_km: float = 30.0):
         self.locations = locations
         self.snap_km = snap_km
-        self._lock = threading.Lock()
+        self._closest: dict[tuple[float, float], tuple[int, float]] = {}
 
     @classmethod
-    def from_csv(cls, path: str | Path, snap_km: float = 30.0) -> "Gazetteer":
+    def from_csv(cls, path: str | Path, snap_km: float = 30.0) -> Gazetteer:
         """Read a CSV with columns ``name,lat,lon``."""
         with open(path, newline="") as fh:
             rows = csv.DictReader(fh)
-            locs = [Location(r["name"].strip(), float(r["lat"]), float(r["lon"])) for r in rows]
-        return cls(locs, snap_km)
+            return cls([Location(r["name"].strip(), float(r["lat"]), float(r["lon"])) for r in rows], snap_km)
 
-    def _ensure_index(self) -> None:
-        if not hasattr(self, "_lat"):
-            with self._lock:
-                if not hasattr(self, "_lat"):
-                    lat = np.radians([loc.lat for loc in self.locations])
-                    self._lon = np.radians([loc.lon for loc in self.locations])
-                    self._cos_lat = np.cos(lat)
-                    self._seen: dict[tuple[float, float], tuple[int, float]] = {}
-                    self._lat = lat
+    @functools.cached_property
+    def lon_lat(self) -> tuple[np.ndarray, np.ndarray]:
+        return np.array([p.lon for p in self.locations]), np.array([p.lat for p in self.locations])
+
+    @functools.cached_property
+    def _radians(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        lon, lat = (np.radians(a) for a in self.lon_lat)
+        return lon, lat, np.cos(lat)
 
     def nearest(self, lon: float, lat: float, radius_km: float | None = None) -> Location | None:
         """Closest location within ``radius_km`` (default: ``snap_km``), or ``None``."""
         if not self.locations:
             return None
-        self._ensure_index()
-        # The solver asks about the same corners at several radii: keep the
-        # closest location and its distance for each point asked about. Like
-        # the arrays above, this assumes ``locations`` is not changed later.
+        # The solver asks about the same corners at several radii.
         key = (float(lon), float(lat))
-        hit = self._seen.get(key)
-        if hit is None:
-            p1, l1 = math.radians(lat), math.radians(lon)
-            a = (
-                np.sin((self._lat - p1) * 0.5) ** 2
-                + math.cos(p1) * self._cos_lat * np.sin((self._lon - l1) * 0.5) ** 2
-            )
-            i = int(np.argmin(a))
-            dist = 2.0 * EARTH_RADIUS_KM * math.asin(math.sqrt(min(max(float(a[i]), 0.0), 1.0)))
-            hit = (i, dist)
-            with self._lock:
-                if len(self._seen) > 100_000:
-                    self._seen.clear()
-                self._seen[key] = hit
-        i, dist = hit
-        limit = self.snap_km if radius_km is None else radius_km
-        return self.locations[i] if dist <= limit else None
+        if key not in self._closest:
+            if len(self._closest) >= MAX_REMEMBERED:
+                self._closest.clear()
+            self._closest[key] = self._find_closest(*key)
+        i, distance = self._closest.get(key) or self._find_closest(*key)
+        return self.locations[i] if distance <= (self.snap_km if radius_km is None else radius_km) else None
+
+    def _find_closest(self, lon: float, lat: float) -> tuple[int, float]:
+        """Index of the closest location, and its distance in kilometres."""
+        lons, lats, cos_lats = self._radians
+        x, y = math.radians(lon), math.radians(lat)
+        a = np.sin((lats - y) * 0.5) ** 2 + math.cos(y) * cos_lats * np.sin((lons - x) * 0.5) ** 2
+        i = int(np.argmin(a))
+        return i, 2.0 * EARTH_RADIUS_KM * math.asin(math.sqrt(min(max(float(a[i]), 0.0), 1.0)))
 
 
 def describe_line(
-    line: LineString,
-    gazetteer: Gazetteer | None = None,
-    simplify_deg: float = 0.25,
-    max_points: int = 4,
+    line: LineString, gazetteer: Gazetteer | None = None, simplify_deg: float = 0.25, max_points: int = 4
 ) -> str:
-    """``OBSH/27S131E/YERN``-style description of a boundary line."""
-    simple = line.simplify(simplify_deg, preserve_topology=False)
-    coords = list(simple.coords)
-    if is_closed(line) and len(coords) > 1 and coords[0] == coords[-1]:
-        coords = coords[:-1]
-    if is_closed(line) and len(coords) < 3:
-        # Simplifying a small ring can leave two points, which enclose
-        # nothing: take corners spread round the original ring instead.
-        ring = list(line.coords)[:-1]
-        idx = np.linspace(0, len(ring), max(max_points, 3), endpoint=False).astype(int)
-        coords = [ring[i] for i in idx]
-    if len(coords) > max_points:
-        # Keep the end points and evenly spaced interior vertices.
-        idx = np.linspace(0, len(coords) - 1, max_points).round().astype(int)
-        coords = [coords[i] for i in idx]
-    # A ring needs three distinct points to enclose anything, a line two.
-    need = 3 if is_closed(line) else 2
-
-    def label_all(gaz) -> list[str]:
-        labels: list[str] = []
-        for lon, lat in coords:
-            loc = gaz.nearest(lon, lat) if gaz else None
-            label = loc.name if loc else format_point(lon, lat)
-            if not labels or labels[-1] != label:
-                labels.append(label)
-        return labels
-
-    labels = label_all(gazetteer)
-    if gazetteer is not None and len(set(labels)) < need:
-        # Several corners snapped to the same named point (a small ring
-        # round a low, say): "WITHIN YPPD" would describe no region, so
-        # write the corners as coordinates instead.
-        labels = label_all(None)
+    """A line as a message writes it: ``OBSH/27S131E/YERN``."""
+    corners = list(line.simplify(simplify_deg, preserve_topology=False).coords)
+    closed = is_closed(line)
+    if closed and len(corners) > 1 and corners[0] == corners[-1]:
+        corners = corners[:-1]
+    if closed and len(corners) < 3:
+        # Two points enclose nothing: take corners spread round the ring.
+        ring = line.coords[:-1]
+        corners = [ring[int(i)] for i in np.linspace(0, len(ring), max(max_points, 3), endpoint=False)]
+    if len(corners) > max_points:
+        corners = [corners[i] for i in np.linspace(0, len(corners) - 1, max_points).round().astype(int)]
+    labels = _corner_labels(corners, gazetteer)
+    if gazetteer is not None and len(set(labels)) < (3 if closed else 2):
+        # Too many corners moved to one named point: "WITHIN YPPD" describes no region.
+        labels = _corner_labels(corners, None)
     return "/".join(labels)
 
 
+def _corner_labels(corners: list[tuple[float, float]], gazetteer: Gazetteer | None) -> list[str]:
+    """The nearest name or the coordinates of each corner, one after another only once."""
+    labels = []
+    for lon, lat in corners:
+        named = gazetteer.nearest(lon, lat) if gazetteer else None
+        labels.append(named.name if named else format_point(lon, lat))
+    return [label for label, _ in itertools.groupby(labels)]
+
+
 def is_closed(line: LineString, tol: float = 1e-6) -> bool:
-    """True when the line is a ring (e.g. an isobar around a low)."""
+    """Whether the line is a ring, like an isobar round a low."""
     (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
     return len(line.coords) > 3 and abs(x0 - x1) < tol and abs(y0 - y1) < tol
 
@@ -382,7 +287,7 @@ _COMPASS = ["E", "NE", "N", "NW", "W", "SW", "S", "SE"]
 
 
 def side_of(line: LineString, region: BaseGeometry) -> str:
-    """Compass side of ``line`` on which ``region`` lies (``N``, ``SE``, ...)."""
+    """The compass side of ``line`` that ``region`` is on: ``N``, ``SE`` and so on."""
     target = region.representative_point() if not region.is_empty else Point(line.centroid)
     near = line.interpolate(line.project(target))
     dx = (target.x - near.x) * math.cos(math.radians(near.y))

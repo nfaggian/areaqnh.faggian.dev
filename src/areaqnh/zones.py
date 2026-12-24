@@ -20,18 +20,19 @@ from __future__ import annotations
 
 import csv
 import json
-from functools import lru_cache
+from functools import cache
 from importlib import resources
 
 import shapely
 from shapely.geometry import shape
 
 from .geometry import Gazetteer, Location
-from .solver import Area
+from .model import Area
 
 DATA = resources.files("areaqnh") / "data"
 DOMAIN = (110.0, -45.0, 161.0, -9.0)
-"""West, south, east, north: the Australian domain the zones sit in."""
+"""West, south, east, north: the Australian domain the zones sit in, and all
+that is downloaded."""
 ZONES_NOTE = (
     "Area QNH zones are approximate, traced from the map in the Bureau of "
     "Meteorology's Area QNH guide. Official boundaries are in Airservices "
@@ -40,25 +41,20 @@ ZONES_NOTE = (
 POINTS_NOTE = "Named points: aerodromes and navaids from OurAirports (public domain)."
 
 
-@lru_cache(maxsize=1)
-def zones_geojson() -> dict:
-    return json.loads((DATA / "area_qnh_zones.geojson").read_text())
-
-
 def load_zones() -> list[Area]:
-    """The 31 approximate Area QNH zones, numerically ordered."""
-    feats = zones_geojson()["features"]
-    areas = [Area(str(f["properties"]["id"]), shapely.make_valid(shape(f["geometry"]))) for f in feats]
+    """The 31 approximate Area QNH zones, in numeric order."""
+    features = json.loads((DATA / "area_qnh_zones.geojson").read_text())["features"]
+    areas = [Area(str(f["properties"]["id"]), shapely.make_valid(shape(f["geometry"]))) for f in features]
     return sorted(areas, key=lambda a: int(a.id))
 
 
-@lru_cache(maxsize=1)
-def point_rows() -> tuple:
+@cache
+def point_rows() -> tuple[dict[str, str], ...]:
+    """The named points as CSV rows: ``name``, ``title``, ``lat``, ``lon``, ``kind``."""
     with (DATA / "au_points.csv").open(newline="") as fh:
         return tuple(csv.DictReader(fh))
 
 
-def load_points(snap_km: float = 25.0) -> Gazetteer:
-    """Aerodromes and navaids for labelling split lines."""
-    locs = [Location(r["name"], float(r["lat"]), float(r["lon"])) for r in point_rows()]
-    return Gazetteer(locs, snap_km=snap_km)
+def load_points() -> Gazetteer:
+    """Aerodromes and navaids for naming the points of split lines."""
+    return Gazetteer([Location(r["name"], float(r["lat"]), float(r["lon"])) for r in point_rows()], snap_km=25.0)

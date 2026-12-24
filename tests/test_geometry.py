@@ -2,10 +2,10 @@ import math
 
 import numpy as np
 import pytest
-import shapely
+from contourpy import LineType, contour_generator
 from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon, box
 
-from areaqnh import geometry
+from areaqnh import native
 from areaqnh.geometry import (
     Gazetteer,
     Location,
@@ -78,7 +78,7 @@ def test_poly_mask_grid_cell_mask_and_fallback(monkeypatch):
 
     got = poly_mask_grid(poly, x, y)
     with monkeypatch.context() as m:
-        m.setattr(geometry, "_fast", None)
+        m.setattr(native, "kernels", None)
         ref = poly_mask_grid(poly, x, y)
     assert np.array_equal(got, ref)
     assert cell_mask(poly, x, y).sum() >= got.sum()
@@ -96,7 +96,8 @@ def test_band_polygons_boundary_lines_polygonal_faces_and_is_closed():
     assert len(polys) == 3
     assert sum(p.area for p in polys) == pytest.approx(area.area, rel=1e-3)
 
-    lines = boundary_lines(lon, lat, mid, 1011.0, area)
+    contours = contour_generator(x=lon, y=lat, z=mid, line_type=LineType.Separate)
+    lines = boundary_lines(contours, 1011.0, area)
     assert len(lines) == 1 and lines[0].length > 2.5
     assert not is_closed(lines[0])
     ring = LineString([(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)])
@@ -121,5 +122,3 @@ def test_refine_and_refine_axis_edges():
     assert r2.shape == (3, 3) and r2[1, 1] == pytest.approx(1006.0)
     with pytest.raises(ValueError):
         refine(np.ones((1, 3)), 2)
-    assert shapely.is_valid(box(0, 0, 1, 1))
-

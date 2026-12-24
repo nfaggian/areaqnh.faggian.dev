@@ -1,352 +1,96 @@
-"""Exact isobar banding for one area and one period.
+"""Cutting one area's cells into bands, each with one whole-hPa value.
 
-Each low-level cell ``i`` carries the highest (``hi``) and lowest (``lo``)
-forecast QNH over the period. A whole-hPa value ``v`` is acceptable at the
-cell when ``max(hi - v, v - lo) <= tol``. Cells are ordered by their
-mid-period value and cut into contiguous bands; neighbouring bands must
-differ by at most ``max_diff``. Two dynamic programmes find the banding
-with the fewest bands: :func:`solve_bands` breaks ties by the smallest
-worst-case error, and :func:`banding_options`, which the solver uses, by
-the least total mean absolute error (and can also give bandings with a
-few more bands).
+Each low-level cell has the highest (``hi``) and lowest (``lo``) forecast
+QNH over the period, and accepts a value ``v`` when ``max(hi - v, v - lo)``
+is within the tolerance. The cells are put in order of their mid-period
+value and cut into runs, the bands. Consecutive bands have to be within the
+neighbour limit of each other.
+
+:func:`banding_options` finds the fewest bands that do, and among those the
+values with the least mean absolute error, by dynamic programming over cells
+gathered into narrow bins.
 """
 
 from __future__ import annotations
 
-import functools
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from ._native import fast as _fast
+from . import native
 
 TOLERANCE_HPA = 5
 MAX_NEIGHBOUR_DIFF_HPA = 5
 
+TIE_HPA = 1e-9
+"""Costs closer than this are equal. Rounding, about 1e-11 here, must not pick between them."""
+
 
 @dataclass(frozen=True)
 class Band:
-    """One subdivision produced by :func:`solve_bands`."""
+    """The cells that take one value, and the values they accept."""
 
     value: int
-    """Value chosen by the banding (may be adjusted later for neighbours)."""
     lower: int
-    """Lowest whole-hPa value every cell in the band accepts."""
+    """Lowest whole value that every cell accepts."""
     upper: int
-    """Highest whole-hPa value every cell in the band accepts."""
+    """Highest whole value that every cell accepts."""
     preferred: int
-    """Value in ``[lower, upper]`` with the smallest worst-case error."""
+    """The best value between ``lower`` and ``upper``."""
     hi: float
-    """Highest forecast QNH of any cell in the band over the period."""
     lo: float
-    """Lowest forecast QNH of any cell in the band over the period."""
     m_min: float
-    """Smallest mid-period value in the band (sets the contour below it)."""
+    """Lowest mid-period value of any cell."""
     m_max: float
-    """Largest mid-period value in the band (sets the contour above it)."""
+    """Highest mid-period value of any cell."""
     n_cells: int
 
     def error(self, value: int | None = None) -> float:
+        """Worst error of ``value`` (default: the band's own) at any cell."""
         v = self.value if value is None else value
         return max(self.hi - v, v - self.lo)
 
 
+@dataclass(frozen=True)
+class Banding:
+    bands: list[Band]
+    """In increasing order of mid-period QNH."""
+    abs_err: float
+    """Sum over cells of the cell's mean absolute error over the period."""
+
+
 def feasible_interval(hi: float, lo: float, tol: float = TOLERANCE_HPA) -> tuple[int, int]:
-    """Whole-hPa values within ``tol`` of every value in ``[lo, hi]``."""
+    """Lowest and highest whole value within ``tol`` of all of ``lo`` to ``hi``."""
     return math.ceil(hi - tol - 1e-9), math.floor(lo + tol + 1e-9)
 
 
 def preferred_value(hi: float, lo: float, lower: int, upper: int) -> int:
-    """Value in ``[lower, upper]`` that minimises ``max(hi - v, v - lo)``."""
+    """The value from ``lower`` to ``upper`` with the smallest worst-case error."""
     return int(min(max(round((hi + lo) / 2), lower), upper))
 
 
-def _bin_cells(inv: np.ndarray, n: int, hi: np.ndarray, lo: np.ndarray, mid: np.ndarray) -> tuple:
-    """Of the cells in each of ``n`` bins (none empty): highest ``hi``, lowest ``lo``,
-    lowest and highest ``mid``, and how many there are."""
-    count = np.bincount(inv, minlength=n)
-    # Cells gathered bin by bin (a stable sort of 16-bit keys is a radix sort).
-    order = np.argsort(inv.astype(np.uint16) if n <= 65536 else inv, kind="stable")
-    starts = np.cumsum(count) - count
-    mid = mid[order]
-    return (
-        np.maximum.reduceat(hi[order], starts),
-        np.minimum.reduceat(lo[order], starts),
-        np.minimum.reduceat(mid, starts),
-        np.maximum.reduceat(mid, starts),
-        count,
-    )
-
-
-def _band_of(bins: tuple, s: int, e: int, value, tol: float, prefer) -> Band:
-    """The band of bins ``s`` to ``e`` that takes ``value``.
-
-    ``prefer(hi, lo, lower, upper)`` gives its preferred value.
-    """
-    bin_hi, bin_lo, bin_mmin, bin_mmax, bin_n = bins
-    hi, lo = float(bin_hi[s:e].max()), float(bin_lo[s:e].min())
-    lower, upper = feasible_interval(hi, lo, tol)
-    return Band(
-        value=int(value),
-        lower=lower,
-        upper=upper,
-        preferred=prefer(hi, lo, lower, upper),
-        hi=hi,
-        lo=lo,
-        m_min=float(bin_mmin[s:e].min()),
-        m_max=float(bin_mmax[s:e].max()),
-        n_cells=int(bin_n[s:e].sum()),
-    )
-
-
-def solve_bands(
-    hi: np.ndarray,
-    lo: np.ndarray,
-    tol: float = TOLERANCE_HPA,
-    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
-    bin_width: float = 0.1,
-) -> list[Band] | None:
-    """Optimal banding of cells, or ``None`` when no banding is feasible.
-
-    Bands are returned in increasing order of mid-period QNH.
-    """
-    hi = np.asarray(hi, dtype=float).ravel()
-    lo = np.asarray(lo, dtype=float).ravel()
-    if hi.shape != lo.shape:
-        raise ValueError("hi and lo must have the same shape")
-    if hi.size == 0:
-        return []
-    if np.any(lo > hi):
-        raise ValueError("lo must not exceed hi")
-
-    mid = (hi + lo) / 2
-    keys = np.floor(mid / bin_width).astype(np.int64)
-    uniq, inv = np.unique(keys, return_inverse=True)
-    nb = uniq.size
-    bins = _bin_cells(inv, nb, hi, lo, mid)
-    bin_hi, bin_lo = bins[:2]
-
-    vmin = math.floor(lo.min() - tol) - 1
-    vmax = math.ceil(hi.max() + tol) + 1
-    values = np.arange(vmin, vmax + 1)
-    nv = values.size
-
-    # best_k[e, j], best_err[e, j]: best banding of bins [0, e) whose last
-    # band takes value values[j]. Parents allow backtracking.
-    best_k = np.full((nb + 1, nv), np.inf)
-    best_err = np.full((nb + 1, nv), np.inf)
-    parent_s = np.full((nb + 1, nv), -1, dtype=np.int64)
-    parent_j = np.full((nb + 1, nv), -1, dtype=np.int64)
-
-    shifts = np.arange(-max_diff, max_diff + 1)
-
-    for s in range(nb):
-        if s == 0:
-            prev_k = np.zeros(nv)
-            prev_err = np.full(nv, -np.inf)
-            prev_j = np.full(nv, -1, dtype=np.int64)
-        else:
-            if not np.isfinite(best_k[s]).any():
-                continue
-            # For each value j, the best predecessor value within max_diff.
-            idx = np.arange(nv)[None, :] + shifts[:, None]
-            valid = (idx >= 0) & (idx < nv)
-            idxc = np.clip(idx, 0, nv - 1)
-            k = np.where(valid, best_k[s][idxc], np.inf)
-            err = np.where(valid, best_err[s][idxc], np.inf)
-            score = np.where(np.isfinite(k), k * 1e6 + err, np.inf)
-            pick = np.argmin(score, axis=0)
-            cols = np.arange(nv)
-            prev_k = k[pick, cols]
-            prev_err = err[pick, cols]
-            prev_j = idxc[pick, cols]
-
-        band_hi = -np.inf
-        band_lo = np.inf
-        for e in range(s + 1, nb + 1):
-            band_hi = max(band_hi, bin_hi[e - 1])
-            band_lo = min(band_lo, bin_lo[e - 1])
-            lower, upper = feasible_interval(band_hi, band_lo, tol)
-            if lower > upper:
-                break
-            j0, j1 = lower - vmin, upper - vmin + 1
-            band_err = np.maximum(band_hi - values[j0:j1], values[j0:j1] - band_lo)
-            cand_k = prev_k[j0:j1] + 1
-            cand_err = np.maximum(prev_err[j0:j1], band_err)
-            cur_k = best_k[e, j0:j1]
-            cur_err = best_err[e, j0:j1]
-            better = np.isfinite(cand_k) & (
-                (cand_k < cur_k) | ((cand_k == cur_k) & (cand_err < cur_err - 1e-12))
-            )
-            if better.any():
-                sl = np.arange(j0, j1)[better]
-                best_k[e, sl] = cand_k[better]
-                best_err[e, sl] = cand_err[better]
-                parent_s[e, sl] = s
-                parent_j[e, sl] = prev_j[j0:j1][better]
-
-    final = np.where(np.isfinite(best_k[nb]), best_k[nb] * 1e6 + best_err[nb], np.inf)
-    if not np.isfinite(final).any():
-        return None
-
-    bands: list[Band] = []
-    e, j = nb, int(np.argmin(final))
-    while e > 0:
-        s = int(parent_s[e, j])
-        bands.append(_band_of(bins, s, e, values[j], tol, preferred_value))
-        e, j = s, int(parent_j[e, j])
-    bands.reverse()
-    return bands
-
-
-# ---------------------------------------------------------------------------
-# Banding options scored by mean absolute error
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Banding:
-    """The lowest-error banding found for one band count."""
-
-    bands: list[Band]
-    abs_err: float
-    """Sum over cells of the cell's mean absolute error over the period."""
-    n_cells: int
-
-    @property
-    def mae(self) -> float:
-        return self.abs_err / self.n_cells if self.n_cells else 0.0
-
-
-def value_errors(samples: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``(n_cells, n_values)``: each cell's mean ``|q - v|`` over its samples."""
-    samples = np.asarray(samples, dtype=float)
-    if samples.ndim == 1:
-        samples = samples[:, None]
-    out = np.zeros((samples.shape[0], values.size))
-    for t in range(samples.shape[1]):
-        out += np.abs(samples[:, t, None] - values[None, :])
-    return out / samples.shape[1]
-
-
-TIE_HPA = 1e-9
-"""Costs closer than this are ties, as in the dynamic programme's updates."""
-
-
-def _first_min(a: np.ndarray, axis: int | None = None):
-    """Index of the first entry within :data:`TIE_HPA` of the minimum.
-
-    A plain ``argmin`` would let rounding (about 1e-11 here) pick between
-    bandings of equal cost; this keeps the first, whatever the rounding.
-    All-``inf`` runs give index 0, as ``argmin`` does.
-    """
-    m = np.min(a, axis=axis, keepdims=axis is not None)
-    return np.argmax(a <= m + TIE_HPA, axis=axis)
-
-
-def bin_value_costs(
-    samples: np.ndarray, inv: np.ndarray, nb: int, vmin: int, nv: int
-) -> np.ndarray:
-    """``(nb, nv)``: for each bin, the sum over its cells of :func:`value_errors`.
-
-    The same numbers as summing ``value_errors(samples, vmin + arange(nv))``
-    over the cells of each bin (equal up to rounding, about 1e-10), without
-    the ``cells x values`` array. Every value is a whole hPa, so a sample
-    ``q`` lies above value ``v`` exactly when ``floor(q) >= v``: counting
-    the samples of each bin by ``floor(q)``, with their sums, gives
-    ``sum |q - v|`` for every ``v`` from cumulative sums.
-
-    ``inv`` gives each cell's bin; the values are ``vmin`` to
-    ``vmin + nv - 1`` (samples may lie outside them).
-    """
-    samples = np.asarray(samples, dtype=float)
-    if samples.ndim == 1:
-        samples = samples[:, None]
-    nt = samples.shape[1]
-    if _fast is not None and nb > 0 and nv > 0:
-        s_c = np.ascontiguousarray(samples, dtype=np.float64)
-        inv_c = np.ascontiguousarray(inv, dtype=np.int64)
-        out = np.empty((nb, nv), dtype=np.float64)
-        _fast.bin_value_costs(s_c, inv_c, int(s_c.shape[0]), int(nt), int(nb), int(vmin), int(nv), out)
-        return out
-    # Offsets from vmin keep the sums small, so the differences below lose
-    # almost nothing to rounding.
-    q = (samples - vmin).ravel()
-    k = np.floor(q).astype(np.int64)
-    if k.size and (k.min() < 0 or k.max() >= nv):
-        # Samples beyond the values: work on a range that holds them all,
-        # then keep the columns asked for.
-        below = int(min(k.min(), 0))
-        wide = bin_value_costs(samples, inv, nb, vmin + below, int(max(k.max() + 1, nv)) - below)
-        return wide[:, -below : -below + nv]
-    b = np.repeat(np.asarray(inv, dtype=np.int64), nt)
-    flat = b * nv + k
-    cnt = np.bincount(flat, minlength=nb * nv).reshape(nb, nv).astype(float)
-    tot = np.bincount(flat, weights=q, minlength=nb * nv).reshape(nb, nv)
-    # Samples with floor(q) >= j, and their sum: suffix sums along values.
-    n_ge = np.cumsum(cnt[:, ::-1], axis=1)[:, ::-1]
-    s_ge = np.cumsum(tot[:, ::-1], axis=1)[:, ::-1]
-    n_all, s_all = n_ge[:, :1], s_ge[:, :1]
-    j = np.arange(nv, dtype=float)[None, :]
-    above = s_ge - j * n_ge
-    below = j * (n_all - n_ge) - (s_all - s_ge)
-    return (above + below) / nt
-
-
-def _least_cost(vals: np.ndarray, mae: np.ndarray, hi: float, lo: float, worst_weight: float) -> int:
-    """The value with the least ``mae`` plus weighted worst case; ties go to the smaller worst case."""
-    worst = np.maximum(hi - vals, vals - lo)
-    key = mae + worst_weight * worst
-    best = np.flatnonzero(key <= key.min() + 1e-9)
-    return int(vals[best[np.argmin(worst[best])]])
-
-
 def best_value(
-    samples: np.ndarray,
-    hi: float,
-    lo: float,
-    lower: int,
-    upper: int,
-    worst_weight: float = 0.0,
+    samples: np.ndarray, hi: float, lo: float, lower: int, upper: int, worst_weight: float = 0.0
 ) -> int:
-    """Value in ``[lower, upper]`` with the least mean absolute error.
+    """The value from ``lower`` to ``upper`` with the least mean absolute error over ``samples``.
 
-    ``worst_weight`` adds that many hPa of cost per hPa of worst-case
-    error, which pulls the value towards the middle of the band's range
-    (more room for forecast error). Ties go to the smaller worst case.
+    ``worst_weight`` is the mean error worth giving up for 1 hPa less of
+    worst-case error. It pulls the value towards the middle of the band's
+    range, which leaves more room for forecast error.
     """
     if lower > upper:
         raise ValueError("empty interval")
-    vals = np.arange(lower, upper + 1)
-    if _fast is not None and samples.size > 0:
-        s = np.asarray(samples, dtype=np.float64)
-        if s.ndim == 1:
-            s = s[:, None]
-        inv0 = np.zeros(s.shape[0], dtype=np.int64)
-        mae = bin_value_costs(s, inv0, 1, int(lower), int(vals.size))[0] / s.shape[0]
-    else:
-        mae = value_errors(samples, vals).mean(axis=0)
-    return _least_cost(vals, mae, hi, lo, worst_weight)
+    n = len(samples)
+    errors = bin_value_costs(samples, np.zeros(n, dtype=np.int64), 1, lower, upper - lower + 1)[0] / n
+    return _least_cost(np.arange(lower, upper + 1), errors, hi, lo, worst_weight)
 
 
-def _unique_keys(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``np.unique(keys, return_inverse=True)`` for whole numbers, by counting.
-
-    The keys span a small range (a few hundred bins), so marking which
-    are present and numbering them in order gives the same two arrays as
-    sorting does.
-    """
-    first = int(keys.min())
-    span = int(keys.max()) - first + 1
-    if span > 4 * keys.size + 1024:
-        uniq, inv = np.unique(keys, return_inverse=True)
-        return uniq, inv.ravel()
-    off = keys - first
-    present = np.bincount(off, minlength=span) > 0
-    uniq = np.flatnonzero(present) + first
-    inv = (np.cumsum(present) - 1)[off]
-    return uniq, inv
+def _least_cost(values: np.ndarray, mean_errors: np.ndarray, hi: float, lo: float, worst_weight: float) -> int:
+    worst = np.maximum(hi - values, values - lo)
+    cost = mean_errors + worst_weight * worst
+    best = np.flatnonzero(cost <= cost.min() + TIE_HPA)
+    return int(values[best[np.argmin(worst[best])]])
 
 
 def banding_options(
@@ -359,22 +103,14 @@ def banding_options(
     extra: int = 1,
     worst_weight: float = 0.0,
 ) -> dict[int, Banding] | None:
-    """Lowest-error banding for the fewest bands and up to ``extra`` more.
+    """The best banding with the fewest bands, and with up to ``extra`` more, by band count.
 
-    Bands are contiguous runs of cells sorted by mid-period value, exactly
-    as in :func:`solve_bands`, and must meet the same tolerance and
-    neighbour rules. Among the bandings with a given number of bands, the
-    one returned has the least total mean absolute error, where a cell's
-    error at value ``v`` is the mean of ``|q - v|`` over ``samples`` (the
-    cell's QNH at each time step; ``[hi, lo]`` when omitted).
-
-    Returns ``{k: Banding}`` keyed by band count, or ``None`` when no
-    banding is feasible.
+    The best has the least total mean absolute error against ``samples``,
+    the QNH of each cell at each time step (``hi`` and ``lo`` when left out).
+    Cells whose mid-period values share a bin of ``bin_width`` stay together.
+    ``None`` when no banding meets the tolerance and the neighbour limit.
     """
-    hi = np.asarray(hi, dtype=float).ravel()
-    lo = np.asarray(lo, dtype=float).ravel()
-    if hi.shape != lo.shape:
-        raise ValueError("hi and lo must have the same shape")
+    hi, lo = (np.asarray(a, dtype=float).ravel() for a in (hi, lo))
     if hi.size == 0:
         return {}
     if np.any(lo > hi):
@@ -382,179 +118,214 @@ def banding_options(
     if samples is None:
         samples = np.stack([hi, lo], axis=1)
     samples = np.asarray(samples, dtype=float).reshape(hi.size, -1)
-
-    if extra == 0:
-        all_hi = float(hi.max())
-        all_lo = float(lo.min())
-        lo_v, hi_v = feasible_interval(all_hi, all_lo, tol)
-        if lo_v <= hi_v:
-            vals_1 = np.arange(lo_v, hi_v + 1)
-            inv0 = np.zeros(hi.size, dtype=np.int64)
-            errs = bin_value_costs(samples, inv0, 1, lo_v, vals_1.size)[0]
-            j_best = int(_first_min(errs))
-            mid = (hi + lo) / 2
-            band = Band(
-                value=int(vals_1[j_best]),
-                lower=lo_v,
-                upper=hi_v,
-                preferred=_least_cost(vals_1, errs / hi.size, all_hi, all_lo, worst_weight),
-                hi=all_hi,
-                lo=all_lo,
-                m_min=float(mid.min()),
-                m_max=float(mid.max()),
-                n_cells=int(hi.size),
-            )
-            return {1: Banding([band], float(errs[j_best]), int(hi.size))}
-
     mid = (hi + lo) / 2
-    keys = np.floor(mid / bin_width).astype(np.int64)
-    uniq, inv = _unique_keys(keys)
-    nb = uniq.size
-    bins = _bin_cells(inv, nb, hi, lo, mid)
-    bin_hi, bin_lo, _, _, bin_n = bins
 
-    vmin = math.floor(lo.min() - tol) - 1
-    vmax = math.ceil(hi.max() + tol) + 1
-    values = np.arange(vmin, vmax + 1)
-    nv = values.size
-    cols = np.arange(nv)
+    first, last = feasible_interval(hi.max(), lo.min(), tol)
+    one_will_do = extra == 0 and first <= last
+    if one_will_do:
+        n_bins, bin_of = 1, np.zeros(hi.size, dtype=np.int64)
+    else:
+        keys, bin_of = _unique_keys(np.floor(mid / bin_width).astype(np.int64))
+        n_bins = keys.size
+        first, last = math.floor(lo.min() - tol) - 1, math.ceil(hi.max() + tol) + 1
+    bins = _Bins(bin_of, n_bins, hi, lo, mid)
+    values = np.arange(first, last + 1)
+    costs = bin_value_costs(samples, bin_of, n_bins, first, values.size)
+    # prefix[e] - prefix[s] is the cost of bins s to e - 1 at each value.
+    prefix = np.vstack([np.zeros((1, values.size)), np.cumsum(costs, axis=0)])
 
-    bin_cost = bin_value_costs(samples, inv, nb, vmin, nv)
-    prefix = np.ascontiguousarray(np.vstack([np.zeros((1, nv)), np.cumsum(bin_cost, axis=0)]), dtype=np.float64)
+    if one_will_do:
+        v = int(_first_least(prefix[1]))
+        found = {1: (prefix[1, v], [(0, 1, v)])}
+    else:
+        search = native.cheapest_bandings if native.kernels is not None else _cheapest_bandings
+        found = search(bins.hi, bins.lo, prefix, tol, first, max_diff, extra)
+    if found is None:
+        return None
 
-    if _fast is not None:
-        dp_res = _fast.banding_dp(
-            np.ascontiguousarray(bin_hi, dtype=np.float64),
-            np.ascontiguousarray(bin_lo, dtype=np.float64),
-            prefix,
-            int(nb),
-            int(nv),
-            float(tol),
-            int(vmin),
-            int(max_diff),
-            int(extra),
+    def band(start: int, end: int, v: int) -> Band:
+        band_hi, band_lo, m_min, m_max, n_cells = bins.join(start, end)
+        lower, upper = feasible_interval(band_hi, band_lo, tol)
+        accepted = slice(lower - first, upper - first + 1)
+        errors = (prefix[end, accepted] - prefix[start, accepted]) / n_cells
+        preferred = _least_cost(values[accepted], errors, band_hi, band_lo, worst_weight)
+        return Band(int(values[v]), lower, upper, preferred, band_hi, band_lo, m_min, m_max, n_cells)
+
+    return {k: Banding([band(*b) for b in bands], float(cost)) for k, (cost, bands) in found.items()}
+
+
+class _Bins:
+    """Cells gathered into bins, none of them empty: the extremes and the count of each."""
+
+    def __init__(self, bin_of: np.ndarray, n: int, hi: np.ndarray, lo: np.ndarray, mid: np.ndarray):
+        self.count = np.bincount(bin_of, minlength=n)
+        # A stable sort of 16-bit keys is a radix sort.
+        order = np.argsort(bin_of.astype(np.uint16) if n <= 65536 else bin_of, kind="stable")
+        starts = np.cumsum(self.count) - self.count
+        self.hi = np.maximum.reduceat(hi[order], starts)
+        self.lo = np.minimum.reduceat(lo[order], starts)
+        self.m_min = np.minimum.reduceat(mid[order], starts)
+        self.m_max = np.maximum.reduceat(mid[order], starts)
+
+    def join(self, start: int, end: int) -> tuple[float, float, float, float, int]:
+        """Extremes and count of bins ``start`` to ``end - 1`` together."""
+        s = slice(start, end)
+        return (
+            float(self.hi[s].max()), float(self.lo[s].min()), float(self.m_min[s].min()), float(self.m_max[s].max()),
+            int(self.count[s].sum()),
         )
-        if dp_res is None:
-            return None
 
-        def band(s, e, j):
-            def prefer(band_hi, band_lo, lower, upper):
-                cols = slice(lower - vmin, upper - vmin + 1)
-                mae = (prefix[e, cols] - prefix[s, cols]) / int(bin_n[s:e].sum())
-                return _least_cost(values[cols], mae, band_hi, band_lo, worst_weight)
 
-            return _band_of(bins, s, e, values[j], tol, prefer)
+def _unique_keys(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``np.unique(keys, return_inverse=True)``, by counting instead of sorting where the keys span a small range."""
+    first = int(keys.min())
+    span = int(keys.max()) - first + 1
+    if span > 4 * keys.size + 1024:
+        unique, inverse = np.unique(keys, return_inverse=True)
+        return unique, inverse.ravel()
+    offset = keys - first
+    present = np.bincount(offset, minlength=span) > 0
+    return np.flatnonzero(present) + first, (np.cumsum(present) - 1)[offset]
 
-        return {
-            k: Banding([band(*seg) for seg in segs], float(total), int(hi.size))
-            for k, (total, segs) in dp_res.items()
-        }
 
-    shifts = np.arange(-max_diff, max_diff + 1)
-    sh_idx = cols[None, :] + shifts[:, None]
-    sh_valid = (sh_idx >= 0) & (sh_idx < nv)
-    sh_idx = np.clip(sh_idx, 0, nv - 1)
+def bin_value_costs(samples: np.ndarray, bin_of: np.ndarray, n_bins: int, first: int, n_values: int) -> np.ndarray:
+    """For each bin, the summed mean absolute error of its cells at the values ``first``, ``first + 1``, ...
 
-    # The cuts worth looking at. Taking as many bins as one value allows, band
-    # after band from the low end, no ``i`` bands reach further than
-    # ``reach[i]``; the same from the high end says how late the last ``i``
-    # bands may start. (Both ignore ``max_diff``, so they leave out nothing
-    # that a banding within it could use.)
+    Every value is a whole hPa, so a sample ``q`` is above value ``v``
+    exactly when ``floor(q) >= v``. Counts and sums of the samples by
+    ``floor(q)`` therefore give ``sum |q - v|`` for every value at once.
+    """
+    samples = np.asarray(samples, dtype=float).reshape(len(samples), -1)
+    if native.kernels is not None and n_bins > 0 and n_values > 0:
+        return native.bin_value_costs(samples, bin_of, n_bins, first, n_values)
+    # Offsets from the first value keep the sums small, and rounding with them.
+    q = (samples - first).ravel()
+    whole = np.floor(q).astype(np.int64)
+    if whole.size and (whole.min() < 0 or whole.max() >= n_values):
+        # Work on a range that holds every sample, then keep the values asked for.
+        below = int(min(whole.min(), 0))
+        n_wide = int(max(whole.max() + 1, n_values)) - below
+        return bin_value_costs(samples, bin_of, n_bins, first + below, n_wide)[:, -below:-below + n_values]
+    at = np.repeat(np.asarray(bin_of, dtype=np.int64), samples.shape[1]) * n_values + whole
+    size = n_bins * n_values
+    count = np.bincount(at, minlength=size).reshape(n_bins, n_values).astype(float)
+    total = np.bincount(at, weights=q, minlength=size).reshape(n_bins, n_values)
+    n_above, sum_above = (np.cumsum(a[:, ::-1], axis=1)[:, ::-1] for a in (count, total))
+    v = np.arange(n_values, dtype=float)
+    above = sum_above - v * n_above
+    below = v * (n_above[:, :1] - n_above) - (sum_above[:, :1] - sum_above)
+    return (above + below) / samples.shape[1]
+
+
+# --- the search without the C code -------------------------------------------
+
+
+def _first_least(a: np.ndarray, axis: int | None = None):
+    """Index of the first entry that ties with the least; 0 when all are ``inf``."""
+    least = np.min(a, axis=axis, keepdims=axis is not None)
+    return np.argmax(a <= least + TIE_HPA, axis=axis)
+
+
+def _cheapest_bandings(
+    bin_hi: np.ndarray, bin_lo: np.ndarray, prefix: np.ndarray, tol: float, first_value: int, max_diff: int,
+    extra: int,
+) -> dict[int, tuple[float, list[tuple[int, int, int]]]] | None:
+    """``{band count: (cost, [(first bin, end bin, value index), ...])}``, or ``None`` when no banding holds."""
+    n_bins, n_values = bin_hi.size, prefix.shape[1]
+    # With as many bins to a band as one value allows, from the low end, the
+    # first i bands end no later than reach[i]. The same from the high end
+    # says how late the last i bands may start.
     reach = _furthest(bin_hi, bin_lo, tol)
     if reach is None:
         return None
     back = _furthest(bin_hi[::-1], bin_lo[::-1], tol)
-    fewest = len(reach) - 1
-
-    out: dict[int, Banding] = {}
-    kmin = None
-    for k in range(fewest, nb + 1):
-        # ``k`` bands: cut ``i`` lies between ``first[i]`` and ``last[i]``.
-        last = [reach[min(i, fewest)] for i in range(k)] + [nb]
-        first = [0] + [max(nb - back[min(k - i, fewest)], i) for i in range(1, k)] + [nb]
-        layers: list[tuple[np.ndarray, np.ndarray]] = []
-        cur = np.zeros((1, nv))
+    least = len(reach) - 1
+    found = {}
+    for k in range(least, n_bins + 1):
+        # Band i of k ends between earliest[i] and latest[i].
+        latest = [reach[min(i, least)] for i in range(k)] + [n_bins]
+        earliest = [0] + [max(n_bins - back[min(k - i, least)], i) for i in range(1, k)] + [n_bins]
+        cost = np.zeros((1, n_values))
+        steps = []
         for i in range(1, k + 1):
-            # Best predecessor value within max_diff, for every start at once.
-            if i == 1:
-                pv, pj = cur, np.full((1, nv), -1, dtype=np.int64)
-            else:
-                cand = np.where(sh_valid[None, :, :], cur[:, sh_idx], np.inf)
-                pick = _first_min(cand, axis=1)
-                pv = np.take_along_axis(cand, pick[:, None, :], axis=1)[:, 0, :]
-                pj = sh_idx[pick, cols[None, :]]
-            lo_e, hi_e = first[i], last[i]
-            cur = np.full((hi_e - lo_e + 1, nv), np.inf)
-            par = np.full((hi_e - lo_e + 1, nv, 2), -1, dtype=np.int64)
-            for s, row, row_j in zip(range(first[i - 1], last[i - 1] + 1), pv, pj):
-                e0 = max(lo_e, s + 1)
-                if e0 > hi_e or not np.isfinite(row).any():
-                    continue
-                # Feasible band ends: feasibility only shrinks as a band grows.
-                bh = np.maximum.accumulate(bin_hi[s:hi_e])[e0 - s - 1:]
-                bl = np.minimum.accumulate(bin_lo[s:hi_e])[e0 - s - 1:]
-                lower, upper = np.ceil(bh - tol - 1e-9), np.floor(bl + tol + 1e-9)
-                ok = lower <= upper
-                n = int(ok.size if ok.all() else np.argmin(ok))
-                if not n:
-                    continue
-                accepts = (values >= lower[:n, None]) & (values <= upper[:n, None])
-                tot = np.where(accepts, row + (prefix[e0 : e0 + n] - prefix[s]), np.inf)
-                seg = cur[e0 - lo_e : e0 - lo_e + n]
-                better = tot < seg - TIE_HPA
-                if better.any():
-                    seg[better] = tot[better]
-                    p = par[e0 - lo_e : e0 - lo_e + n]
-                    p[..., 0][better] = s
-                    p[..., 1][better] = np.broadcast_to(row_j, tot.shape)[better]
-            layers.append((cur, par))
-            if not np.isfinite(cur).any():
-                break
-        if len(layers) == k and np.isfinite(cur[-1]).any():
-            kmin = k if kmin is None else kmin
-            out[k] = _read_bands(
-                layers, first, values, inv, samples, bins, tol, worst_weight
+            before, value_before = (cost, np.full((1, n_values), -1)) if i == 1 else _cheapest_before(cost, max_diff)
+            cost, step = _add_band(
+                bin_hi, bin_lo, prefix, tol, first_value, before, value_before,
+                range(earliest[i - 1], latest[i - 1] + 1), earliest[i], latest[i],
             )
-        if kmin is not None and k >= kmin + extra:
+            steps.append(step)
+            if not np.isfinite(cost).any():
+                break
+        if np.isfinite(cost[-1]).any() and len(steps) == k:
+            v = int(_first_least(cost[-1]))
+            found[k] = float(cost[-1, v]), _read_bands(steps, earliest, n_bins, v)
+        if found and k >= min(found) + extra:
             break
-    return out or None
+    return found or None
 
 
 def _furthest(bin_hi: np.ndarray, bin_lo: np.ndarray, tol: float) -> list[int] | None:
-    """How many bins 0, 1, 2, ... bands can cover from the first, each as many as one value allows.
-
-    Ends at the number that covers them all; ``None`` when no value fits
-    some bin. No banding does better with as many bands: a band that starts
-    no later ends no later.
-    """
+    """How many bins 0, 1, 2, ... bands can cover from the first; ``None`` when no value fits some bin."""
     hi, lo = bin_hi.tolist(), bin_lo.tolist()
-    reach, e = [0], 0
-    while e < len(hi):
-        s, band_hi, band_lo = e, -math.inf, math.inf
-        while e < len(hi):
-            band_hi, band_lo = max(band_hi, hi[e]), min(band_lo, lo[e])
+    reach, end = [0], 0
+    while end < len(hi):
+        start, band_hi, band_lo = end, -math.inf, math.inf
+        while end < len(hi):
+            band_hi, band_lo = max(band_hi, hi[end]), min(band_lo, lo[end])
             lower, upper = feasible_interval(band_hi, band_lo, tol)
             if lower > upper:
                 break
-            e += 1
-        if e == s:
+            end += 1
+        if end == start:
             return None
-        reach.append(e)
+        reach.append(end)
     return reach
 
 
-def _read_bands(layers, first, values, inv, samples, bins, tol, worst_weight) -> Banding:
-    """The banding behind the lowest cost in the last of ``layers``."""
-    cost = layers[-1][0][-1]
-    j = int(_first_min(cost))
-    total = float(cost[j])
-    e = bins[0].size
-    bands: list[Band] = []
-    for i in range(len(layers), 0, -1):
-        s, before = (int(v) for v in layers[i - 1][1][e - first[i], j])
-        held = samples[(inv >= s) & (inv < e)]
-        prefer = functools.partial(best_value, held, worst_weight=worst_weight)
-        bands.append(_band_of(bins, s, e, values[j], tol, prefer))
-        e, j = s, before
-    bands.reverse()
-    return Banding(bands, total, int(inv.size))
+def _cheapest_before(cost: np.ndarray, max_diff: int) -> tuple[np.ndarray, np.ndarray]:
+    """For each value of the next band, the least cost of a value within ``max_diff`` of it, and which that is."""
+    n_values = cost.shape[1]
+    beside = np.arange(n_values) + np.arange(-max_diff, max_diff + 1)[:, None]
+    exists = (beside >= 0) & (beside < n_values)
+    beside = np.clip(beside, 0, n_values - 1)
+    candidates = np.where(exists, cost[:, beside], np.inf)
+    pick = _first_least(candidates, axis=1)
+    return np.take_along_axis(candidates, pick[:, None, :], axis=1)[:, 0, :], beside[pick, np.arange(n_values)]
+
+
+def _add_band(
+    bin_hi: np.ndarray, bin_lo: np.ndarray, prefix: np.ndarray, tol: float, first_value: int, before: np.ndarray,
+    value_before: np.ndarray, starts: range, earliest: int, latest: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The least cost with one band more, by where it ends and its value, and the ``(start, value before)`` of each."""
+    n_values = prefix.shape[1]
+    values = first_value + np.arange(n_values)
+    cost = np.full((latest - earliest + 1, n_values), np.inf)
+    step = np.full((latest - earliest + 1, n_values, 2), -1, dtype=np.int64)
+    for start, cost_before, v_before in zip(starts, before, value_before):
+        end = max(earliest, start + 1)
+        if end > latest or not np.isfinite(cost_before).any():
+            continue
+        # Every end from here to the last, until no value fits the band.
+        band_hi = np.maximum.accumulate(bin_hi[start:latest])[end - start - 1:]
+        band_lo = np.minimum.accumulate(bin_lo[start:latest])[end - start - 1:]
+        lower, upper = np.ceil(band_hi - tol - 1e-9), np.floor(band_lo + tol + 1e-9)
+        n = int(np.logical_and.accumulate(lower <= upper).sum())
+        accepted = (values >= lower[:n, None]) & (values <= upper[:n, None])
+        total = np.where(accepted, cost_before + (prefix[end:end + n] - prefix[start]), np.inf)
+        rows = slice(end - earliest, end - earliest + n)
+        better = total < cost[rows] - TIE_HPA
+        cost[rows][better] = total[better]
+        step[rows, :, 0][better] = start
+        step[rows, :, 1][better] = np.broadcast_to(v_before, total.shape)[better]
+    return cost, step
+
+
+def _read_bands(steps: list[np.ndarray], earliest: list[int], end: int, v: int) -> list[tuple[int, int, int]]:
+    """The bands behind the cost of the last step at bin ``end`` and value index ``v``."""
+    bands = []
+    for i in range(len(steps), 0, -1):
+        start, before = steps[i - 1][end - earliest[i], v].tolist()
+        bands.append((start, end, v))
+        end, v = start, before
+    return bands[::-1]

@@ -8,9 +8,14 @@ import pytest
 import shapely
 from shapely.geometry import Polygon
 
-from areaqnh import strips, synthetic, zones
+from areaqnh import synthetic, zones
+from areaqnh.grid import AreaGrid
 from areaqnh.message import format_piece, plan
-from areaqnh.solver import STRIP_SPLIT, Area, Field, Piece, _AreaGrid, solve
+from areaqnh.model import STRIP_SPLIT, Area, Field, Settings
+from areaqnh.solver import solve
+from areaqnh.strips import strip_piece
+from areaqnh.strips.centres import low_centres, searched_centres
+from areaqnh.strips.planning import Limits, Slabs, StripTable, falling, ladder, rising, value_range
 
 T0 = np.datetime64("2026-12-22T01:00", "m")
 T1 = T0 + np.timedelta64(3, "h")
@@ -25,13 +30,9 @@ def _field(qnh_of, hours=4, step=0.25):
     return Field(lon, lat, times, np.round(q, 3), np.zeros_like(xx))
 
 
-def _strips(fld, area, fixed=(), points=None, circles=True):
-    grid = _AreaGrid(fld, area, 1000.0)
-
-    def make(bands, lines, labels, texts, cutters, clauses):
-        return Piece(area.id, T0, T1, bands, lines, [], labels, part_texts=texts, part_cutters=cutters, clauses=clauses)
-
-    return grid, strips.strip_piece(grid, T0, T1, 5, 5, points, list(fixed), make, circles)
+def _strips(fld, area, around=(), circles=True):
+    grid = AreaGrid(fld, area)
+    return grid, strip_piece(grid, T0, T1, Settings(), list(around), circles=circles)
 
 
 def _worst(fld, piece):
@@ -82,49 +83,46 @@ def _assert_written_as_drawn(piece, area):
     assert sum(b.polygon.area for b in piece.bands) == pytest.approx(area.polygon.area, rel=1e-6)
 
 
+def _plan(hi, lo, moves, limits=None):
+    """The slab each strip ends before and its value, or ``None`` when no strips hold."""
+    n = hi.size
+    slabs = Slabs(hi, lo, np.ones(n), (hi + lo) / 2)
+    limits = limits or Limits(np.full(n, -np.inf), np.full(n, np.inf))
+    table = StripTable(slabs, limits, 5, value_range(hi.max(), lo.min(), 5, 5), moves, float(n))
+    best = table.best()
+    return best and table.strips(n, best[1])
+
+
 def test_the_planner_covers_every_slab_within_the_tolerance_and_the_neighbour_limit():
     # QNH rising 2 hPa a slab: 30 hPa across, so strips at most 5 hPa apart.
-    H = 1000.0 + 2.0 * np.arange(16) + 0.5
-    L = H - 1.0
-    count = np.ones(16)
-    free = (np.full(16, -np.inf), np.full(16, np.inf))
-    V = strips._value_axis(H, L, 5, 5)
-    dp, arg = strips._strip_table(H, L, count, (H + L) / 2, *free, 5, 5, ("up",), V, 16.0)
-    cuts, values = strips._trace(dp, arg, V, ("up",), 5, 16, int(np.argmin(dp[-1])))
+    hi = 1000.0 + 2.0 * np.arange(16) + 0.5
+    lo = hi - 1.0
+    cuts, values = _plan(hi, lo, rising(5))
     assert cuts[-1] == 16 and len(cuts) == len(values)
     start = 0
     for end, v in zip(cuts, values):
-        assert H[start:end].max() - v <= 5 and v - L[start:end].min() <= 5
+        assert hi[start:end].max() - v <= 5 and v - lo[start:end].min() <= 5
         start = end
     assert all(0 < b - a <= 5 for a, b in zip(values, values[1:]))
     # 31 hPa from end to end: no fewer than six values within 5 of the next.
     assert len(values) == 6
-    # Falling values cannot do it, and a bound from a neighbouring area is kept.
-    down, _ = strips._strip_table(H, L, count, (H + L) / 2, *free, 5, 5, ("down",), V, 16.0)
-    assert not np.isfinite(down[-1]).any()
-    nb_lo, nb_hi = free[0].copy(), free[1].copy()
-    nb_hi[0] = 996.0  # a neighbour at 991 touches the first slab, which needs 996 or more
-    held, _ = strips._strip_table(H, L, count, (H + L) / 2, nb_lo, nb_hi, 5, 5, ("up",), V, 16.0)
-    assert np.isfinite(held[-1]).any()
-    nb_hi[0] = 995.0
-    held, _ = strips._strip_table(H, L, count, (H + L) / 2, nb_lo, nb_hi, 5, 5, ("up",), V, 16.0)
-    assert not np.isfinite(held[-1]).any()
+    assert _plan(hi, lo, falling(5)) is None
+
+    # The first slab needs 996 or more, and touches a band of another area.
+    limits = Limits(np.full(16, -np.inf), np.full(16, np.inf))
+    limits.high[0] = 996.0
+    assert _plan(hi, lo, rising(5), limits) is not None
+    limits.high[0] = 995.0
+    assert _plan(hi, lo, rising(5), limits) is None
 
 
 def test_a_ladder_of_values_writes_a_trough_across_the_strips():
     # Down 12 hPa and up again: the same values either side of the trough.
-    H = 1000.0 + 2.0 * np.abs(np.arange(13) - 6) + 0.5
-    L = H - 1.0
-    free = (np.full(13, -np.inf), np.full(13, np.inf))
-    V = strips._value_axis(H, L, 5, 5)
-    for mode in (("up",), ("down",)):
-        dp, _ = strips._strip_table(H, L, np.ones(13), (H + L) / 2, *free, 5, 5, mode, V, 13.0)
-        assert not np.isfinite(dp[-1]).any()
-    mode = ("ladder", 5)
-    dp, arg = strips._strip_table(H, L, np.ones(13), (H + L) / 2, *free, 5, 5, mode, V, 13.0)
-    cuts, values = strips._trace(dp, arg, V, mode, 5, 13, int(np.argmin(dp[-1])))
-    assert values == [1008, 1003, 1008]
-    assert all(abs(b - a) == 5 for a, b in zip(values, values[1:]))
+    hi = 1000.0 + 2.0 * np.abs(np.arange(13) - 6) + 0.5
+    lo = hi - 1.0
+    assert _plan(hi, lo, rising(5)) is None
+    assert _plan(hi, lo, falling(5)) is None
+    assert _plan(hi, lo, ladder(5))[1] == [1008, 1003, 1008]
 
 
 def test_parallel_lines_split_an_area_whose_isobars_are_straight():
@@ -181,25 +179,23 @@ def test_strips_stay_within_the_limit_of_the_neighbouring_areas_bands():
     area = Area("A", shapely.box(141.0, -39.0, 149.0, -31.0))
     _, alone = _strips(fld, area)
     # Two bands of a neighbour along the north edge, where the QNH is
-    # 1018-1025 and 1042-1049.
-    fixed = [
-        (shapely.box(143.0, -31.0, 144.0, -30.0), 1024),
+    # 1018-1025 and 1042-1049. On its own the area takes 1020 beside the first.
+    around = [
+        (shapely.box(143.0, -31.0, 144.0, -30.0), 1026),
         (shapely.box(147.0, -31.0, 148.0, -30.0), 1043),
     ]
-    _, piece = _strips(fld, area, fixed)
+    _, piece = _strips(fld, area, around)
     assert piece is not None
     for b in piece.bands:
-        for poly, value in fixed:
+        for poly, value in around:
             if b.polygon.buffer(1e-6).intersects(poly):
                 assert abs(b.value - value) <= 5, (b.value, value)
     assert _worst(fld, piece) <= 5 + 1e-9
     # A neighbour no strip could be within 5 hPa of leaves no drawing.
     assert _strips(fld, area, [(shapely.box(143.0, -31.0, 144.0, -30.0), 1035)])[1] is None
-    # The neighbours moved the strips: on its own the area is drawn otherwise.
-    assert alone is not None
-    def touching(p, poly):
-        return sorted(b.value for b in p.bands if b.polygon.buffer(1e-6).intersects(poly))
-    assert all(touching(piece, poly) for poly, _ in fixed)
+    # The neighbours moved the strips.
+    assert [b.polygon.wkb for b in piece.bands] != [b.polygon.wkb for b in alone.bands]
+    assert all(any(b.polygon.buffer(1e-6).intersects(poly) for b in piece.bands) for poly, _ in around)
 
 
 @pytest.mark.parametrize("hour", [2, 3])
@@ -225,10 +221,10 @@ def test_low_centres_finds_the_low_and_not_the_edge_of_the_field():
         return 1012.0 - 20.0 * np.exp(-(((x - 147.5) / 1.5) ** 2 + ((y + 35.0) / 1.5) ** 2) / 2) + 0.2 * (y + 35.0)
 
     fld = _field(low)
-    found = strips.low_centres(fld, shapely.box(141.0, -39.0, 146.0, -31.0), T0, T1)
+    found = low_centres(fld, shapely.box(141.0, -39.0, 146.0, -31.0), T0, T1)
     assert found and math.hypot(found[0][0] - 147.5, found[0][1] + 35.0) < 0.6
     flat = _field(lambda x, y, h: 1012.0 + 0.5 * (x - 140.0))
-    assert strips.low_centres(flat, shapely.box(141.0, -39.0, 146.0, -31.0), T0, T1) == []
+    assert low_centres(flat, shapely.box(141.0, -39.0, 146.0, -31.0), T0, T1) == []
 
 
 def test_centre_search_finds_the_one_minute_that_fits():
@@ -240,6 +236,6 @@ def test_centre_search_finds_the_one_minute_that_fits():
         off = np.hypot(x * 60 - (118 * 60 + 50), y * 60 + (20 * 60 + 40))
         return (int(np.ceil(off)), off > 0.5, off)
 
-    found = strips._searched_centres(118.75, -20.75, misfit)
+    found = searched_centres(118.75, -20.75, misfit)
     assert found[0] == pytest.approx((118 + 50 / 60, -(20 + 40 / 60)))
     assert len(found) == 4 and len(asked) == len(set(asked)) < 200

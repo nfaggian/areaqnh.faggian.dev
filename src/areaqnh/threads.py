@@ -10,9 +10,9 @@ from collections.abc import Callable, Sequence
 def in_threads(job: Callable, items: Sequence, workers: int) -> list:
     """``[job(x) for x in items]``, on up to ``workers`` threads.
 
-    Threads help because the long work is in C, GEOS and numpy, which let
-    other threads run meanwhile. Each job sees the caller's context
-    variables, so the trace and the progress reports work as on one thread.
+    Threads help because GEOS, numpy and the C kernels let others run while
+    they work. Each job sees a copy of the caller's context variables, which
+    is how the trace and the progress reports reach it.
     """
     n = min(workers, len(items))
     if n <= 1:

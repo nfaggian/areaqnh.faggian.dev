@@ -21,16 +21,16 @@ jobs:
       # Everything but the 0.1 degree hard cases, which run below.
       - run: pytest -q -rx -m "not slow"
       - run: areaqnh demo --out /tmp/demo
-      # The C kernels were built by the install, and the solver runs without them.
-      - run: python -c "from areaqnh import _native; assert _native.lib is not None"
+      # The C code was built by the install, and the solver runs without it.
+      - run: python -c "from areaqnh import native; assert native.kernels is not None"
       - run: AREAQNH_NATIVE=0 pytest -q -m "not slow" tests/test_solver.py tests/test_strips.py tests/test_hard_cases.py
 
-  # `make install` compiles the C kernels, does nothing when they are up to
-  # date, and compiles them again when a C file changes or one goes missing.
+  # `make install` compiles the C code, does nothing when it is up to date,
+  # and compiles it again when the source changes or the library goes missing.
   makefile:
     runs-on: ubuntu-latest
     env:
-      LOADS: from areaqnh import _fast, _native; assert _native.lib is not None
+      LOADS: from areaqnh import native; assert native.kernels is not None
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,8 +39,8 @@ jobs:
       - run: make install
       - run: .venv/bin/python -c "$LOADS"
       - run: make -q install
-      - run: sleep 1; touch src/areaqnh/_fast.c; ! make -q install
-      - run: rm src/areaqnh/_kernels.so; make install
+      - run: sleep 1; touch src/areaqnh/_kernels.c; ! make -q install
+      - run: rm src/areaqnh/_kernels*.so; make install
       - run: .venv/bin/python -c "$LOADS"
       - run: make -q install
 

@@ -20,22 +20,44 @@ class InfeasibleError(RuntimeError):
         self.node = node
 
 
-def _build_adj(edges: Iterable[tuple[Hashable, Hashable]]) -> dict[Hashable, set[Hashable]]:
-    adj: dict[Hashable, set[Hashable]] = defaultdict(set)
+def assign(
+    bounds: Mapping[Hashable, tuple[int, int]],
+    preferred: Mapping[Hashable, int],
+    edges: Iterable[tuple[Hashable, Hashable]],
+    max_diff: int,
+) -> dict[Hashable, int]:
+    """Pick one value per node, each as close to its preference as allowed.
+
+    Nodes are fixed one at a time, the tightest interval first, and the
+    bounds propagated again after each, so a feasible system always gets an
+    assignment. Raises :class:`InfeasibleError` when there is none.
+    """
+    neighbours: dict[Hashable, set[Hashable]] = defaultdict(set)
     for a, b in edges:
         if a != b:
-            adj[a].add(b)
-            adj[b].add(a)
-    return adj
+            neighbours[a].add(b)
+            neighbours[b].add(a)
+    allowed = {node: (int(lo), int(hi)) for node, (lo, hi) in bounds.items()}
+    _propagate(allowed, neighbours, max_diff, changed=allowed)
+    result: dict[Hashable, int] = {}
+    for node in sorted(allowed, key=lambda n: (allowed[n][1] - allowed[n][0], str(n))):
+        lo, hi = allowed[node]
+        value = min(max(preferred[node], lo), hi)
+        if (lo, hi) != (value, value):
+            allowed[node] = (value, value)
+            _propagate(allowed, neighbours, max_diff, changed=(node,))
+        result[node] = value
+    return result
 
 
-def _propagate_from(
-    bounds: dict[Hashable, list[int]],
-    adj: dict[Hashable, set[Hashable]],
+def _propagate(
+    bounds: dict[Hashable, tuple[int, int]],
+    neighbours: Mapping[Hashable, set[Hashable]],
     max_diff: int,
-    seeds: Iterable[Hashable],
+    changed: Iterable[Hashable],
 ) -> None:
-    queue = deque(seeds)
+    """Tighten ``bounds`` in place, starting from the nodes whose bounds changed."""
+    queue = deque(changed)
     queued = set(queue)
     while queue:
         x = queue.popleft()
@@ -43,54 +65,14 @@ def _propagate_from(
         lo_x, hi_x = bounds[x]
         if lo_x > hi_x:
             raise InfeasibleError(x, f"no value fits {x!r}")
-        for y in adj[x]:
+        for y in neighbours[x]:
             lo_y, hi_y = bounds[y]
-            new_lo = max(lo_y, lo_x - max_diff)
-            new_hi = min(hi_y, hi_x + max_diff)
-            if (new_lo, new_hi) != (lo_y, hi_y):
-                bounds[y] = [new_lo, new_hi]
-                if new_lo > new_hi:
-                    raise InfeasibleError(
-                        y, f"{y!r} cannot be within {max_diff} hPa of {x!r}"
-                    )
-                if y not in queued:
-                    queue.append(y)
-                    queued.add(y)
-
-
-def propagate(
-    bounds: dict[Hashable, list[int]],
-    edges: Iterable[tuple[Hashable, Hashable]],
-    max_diff: int,
-) -> None:
-    """Tighten ``bounds`` in place; raise :class:`InfeasibleError` if empty."""
-    _propagate_from(bounds, _build_adj(edges), max_diff, bounds)
-
-
-def assign(
-    bounds: Mapping[Hashable, tuple[int, int]],
-    preferred: Mapping[Hashable, int],
-    edges: Iterable[tuple[Hashable, Hashable]],
-    max_diff: int,
-    order: Iterable[Hashable] | None = None,
-) -> dict[Hashable, int]:
-    """Pick one value per node, each as close to its preference as allowed.
-
-    Nodes are fixed one at a time (in ``order``, default: tightest interval
-    first) and the remaining bounds are re-propagated after each choice, so
-    a feasible system always yields a feasible assignment.
-    """
-    adj = _build_adj(edges)
-    work = {k: [int(v[0]), int(v[1])] for k, v in bounds.items()}
-    _propagate_from(work, adj, max_diff, work)
-    if order is None:
-        order = sorted(work, key=lambda k: (work[k][1] - work[k][0], str(k)))
-    result: dict[Hashable, int] = {}
-    for node in order:
-        lo, hi = work[node]
-        value = min(max(preferred[node], lo), hi)
-        if work[node] != [value, value]:
-            work[node] = [value, value]
-            _propagate_from(work, adj, max_diff, (node,))
-        result[node] = value
-    return result
+            tightened = max(lo_y, lo_x - max_diff), min(hi_y, hi_x + max_diff)
+            if tightened == (lo_y, hi_y):
+                continue
+            bounds[y] = tightened
+            if tightened[0] > tightened[1]:
+                raise InfeasibleError(y, f"{y!r} cannot be within {max_diff} hPa of {x!r}")
+            if y not in queued:
+                queue.append(y)
+                queued.add(y)

@@ -3,5 +3,21 @@ Copyright 2026 Nathan Faggian
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-The bundled data and third-party files keep their own terms: see the
-"Data" section of README.md and the licence files in src/areaqnh/static/.
+This repository includes data and code from others, under their own terms.
+docs/data.md says how each was changed.
+
+Data
+  ECMWF IFS open data, (c) ECMWF, CC BY 4.0, cropped, converted and rounded:
+    src/areaqnh/data/examples/, tests/hardcases/data/
+  AWS Terrain Tiles, reduced to a mask: src/areaqnh/data/low_ground.npz
+    Mapzen; Australia terrain data (c) Commonwealth of Australia (Geoscience
+    Australia) 2017; ETOPO1, U.S. National Oceanic and Atmospheric
+    Administration; GMTED2010 and SRTM, courtesy of the U.S. Geological Survey
+  OurAirports, public domain: src/areaqnh/data/au_points.csv
+  Natural Earth, public domain: src/areaqnh/static/basemap.json
+
+Code and fonts, in src/areaqnh/static/
+  Leaflet, BSD 2-Clause: LEAFLET-LICENSE.txt
+  MapLibre GL JS, BSD 3-Clause: MAPLIBRE-LICENSE.txt
+  maplibre-gl-leaflet, ISC: MAPLIBRE-LEAFLET-LICENSE.txt
+  Geist and Geist Mono, SIL Open Font License 1.1: GEIST-OFL.txt

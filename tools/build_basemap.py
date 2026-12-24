@@ -17,52 +17,46 @@ from pathlib import Path
 
 import shapely
 from shapely.geometry import box, mapping, shape
+from shapely.geometry.base import BaseGeometry
 
 BASE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
 OUT = Path(__file__).resolve().parents[1] / "src" / "areaqnh" / "static" / "basemap.json"
 CLIP = box(100.0, -50.0, 170.0, 0.0)
+SIMPLIFY_DEG = 0.02
+PRECISION_DEG = 1e-3
 
 
-def _get(name: str) -> dict:
-    with urllib.request.urlopen(BASE + name, timeout=300) as resp:
-        return json.loads(resp.read())
+def _features(name: str) -> list[dict]:
+    with urllib.request.urlopen(BASE + name, timeout=300) as response:
+        return json.loads(response.read())["features"]
 
 
-def _round(geom, nd=3):
-    return shapely.set_precision(geom, 10**-nd)
+def _slim(geom: BaseGeometry) -> BaseGeometry:
+    return shapely.set_precision(geom.simplify(SIMPLIFY_DEG), PRECISION_DEG)
 
 
 def main() -> None:
     countries = []
-    for f in _get("ne_10m_admin_0_countries.geojson")["features"]:
-        g = shapely.make_valid(shape(f["geometry"])).intersection(CLIP)
-        if g.is_empty:
-            continue
-        g = _round(g.simplify(0.02, preserve_topology=True))
-        if g.is_empty:
-            continue
-        countries.append(
-            {
-                "type": "Feature",
-                "properties": {"name": f["properties"]["NAME"], "iso": f["properties"]["ISO_A3"]},
-                "geometry": mapping(g),
-            }
-        )
+    for feature in _features("ne_10m_admin_0_countries.geojson"):
+        outline = _slim(shapely.make_valid(shape(feature["geometry"])).intersection(CLIP))
+        if not outline.is_empty:
+            props = {"name": feature["properties"]["NAME"], "iso": feature["properties"]["ISO_A3"]}
+            countries.append({"type": "Feature", "properties": props, "geometry": mapping(outline)})
     states = []
-    for f in _get("ne_50m_admin_1_states_provinces_lines.geojson")["features"]:
-        if f["properties"].get("ADM0_A3") != "AUS":
+    for feature in _features("ne_50m_admin_1_states_provinces_lines.geojson"):
+        if feature["properties"].get("ADM0_A3") != "AUS":
             continue
-        g = _round(shape(f["geometry"]).simplify(0.02))
-        if not g.is_empty:
-            states.append({"type": "Feature", "properties": {}, "geometry": mapping(g)})
+        line = _slim(shape(feature["geometry"]))
+        if not line.is_empty:
+            states.append({"type": "Feature", "properties": {}, "geometry": mapping(line)})
     doc = {
         "source": "Natural Earth (public domain), naturalearthdata.com",
         "countries": {"type": "FeatureCollection", "features": countries},
         "states": {"type": "FeatureCollection", "features": states},
     }
     OUT.write_text(json.dumps(doc, separators=(",", ":")))
-    print(f"wrote {len(countries)} countries and {len(states)} state lines to {OUT} "
-          f"({OUT.stat().st_size // 1024} KB)")
+    size_kb = OUT.stat().st_size // 1024
+    print(f"wrote {len(countries)} countries and {len(states)} state lines to {OUT} ({size_kb} KB)")
 
 
 if __name__ == "__main__":

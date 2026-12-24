@@ -1,12 +1,16 @@
+import math
+
 import numpy as np
 import shapely
 from shapely.geometry import LineString, MultiLineString, box
 
 from areaqnh import synthetic
 from areaqnh.bands import Band
-from areaqnh.geometry import faces
+from areaqnh.checks import check_pieces
+from areaqnh.geometry import Gazetteer, Location, describe_line, faces
+from areaqnh.grid import AreaGrid
 from areaqnh.message import format_piece, plan
-from areaqnh.solver import IssuedBand, Piece, solve
+from areaqnh.solver import Area, Field, IssuedBand, Piece, solve
 
 START = np.datetime64("2026-12-22T01:00")
 END = np.datetime64("2026-12-22T04:00")
@@ -27,8 +31,6 @@ def test_every_separate_part_of_a_band_is_written():
     )
     clauses, unwritten = plan(piece)
     assert unwritten == []
-    # The old text was "E OF <one line> 1014, REST 1009", which left the
-    # other part of the 1014 band under 1009.
     assert format_piece(piece) == "AREA 7: W OF 00N002E/01N002E 1014, E OF 00N008E/01N008E 1014, REST 1009"
 
 
@@ -71,9 +73,6 @@ def test_part_with_no_boundary_line_is_reported_not_written():
 
 
 def test_unwritten_part_is_checked_against_the_rest_value():
-    from areaqnh import solver
-    from areaqnh.solver import Area, Field
-
     lon = np.arange(0.0, 22.0)
     lat = np.arange(0.0, 2.0)
     times = START + np.arange(0, 181, 60).astype("timedelta64[m]")
@@ -89,8 +88,8 @@ def test_unwritten_part_is_checked_against_the_rest_value():
              IssuedBand(1009, _band(1009), box(2, 0, 10, 1))],
             [LineString([(2, 0), (2, 1)])],
         )
-        grids = {"7": solver._AreaGrid(fld, area, 1000.0)}
-        return solver._final_checks(grids, [piece], 5), piece.warnings
+        grids = {"7": AreaGrid(fld, area)}
+        return check_pieces(grids, [piece], 5), piece.warnings
 
     # REST 1009 is within tolerance on the island: a warning, not a conflict.
     conflicts, warnings = run(1013.0)
@@ -126,11 +125,6 @@ def test_every_part_of_every_band_has_a_clause():
 
 
 def test_time_split_area_stays_in_the_window_message():
-    import numpy as np
-    import shapely
-
-    from areaqnh.solver import Area, Field, solve
-
     # Three strips 3 hPa apart, all rising 4 hPa an hour: the window splits
     # into three single-value hours.
     window = np.datetime64("2026-12-22T01:00")
@@ -149,10 +143,6 @@ def test_time_split_area_stays_in_the_window_message():
 
 
 def test_ring_round_one_named_point_is_written_as_coordinates():
-    from shapely.geometry import LineString
-
-    from areaqnh.geometry import Gazetteer, Location, describe_line
-
     gaz = Gazetteer([Location("YPPD", -20.38, 118.63)], snap_km=25.0)
     ring = LineString([(118.6, -20.3), (118.7, -20.3), (118.7, -20.45), (118.6, -20.45), (118.6, -20.3)])
     text = describe_line(ring, gaz, simplify_deg=0.01)
@@ -160,12 +150,6 @@ def test_ring_round_one_named_point_is_written_as_coordinates():
 
 
 def test_small_ring_keeps_at_least_three_corners():
-    import math
-
-    from shapely.geometry import LineString
-
-    from areaqnh.geometry import describe_line
-
     # A ring about 0.2 degrees across: simplifying at 0.25 degrees would
     # leave two points.
     ring = LineString(
