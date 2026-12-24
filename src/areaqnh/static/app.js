@@ -224,6 +224,7 @@
   const working = (j) => [...j.regions].filter(([, r]) => r.on.size);
 
   function onEvent(j, e) {
+    if (j !== job) return; // the last lines of a solve that was stopped
     const st = stageNow(j), now = performance.now();
     if (e.event === 'stage') {
       if (st) { st.ms = now - st.t0; st.detail = ''; }
