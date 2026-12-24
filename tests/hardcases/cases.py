@@ -97,7 +97,7 @@ CASES: dict[str, Case] = {
             name="tc-zelia",
             title="TC Zelia crosses the Pilbara coast, 14 Feb 2025",
             why=(
-                "A 975 hPa cyclone on the coast: over 20 hPa across area 68, which "
+                "A 976 hPa cyclone on the coast: about 30 hPa across area 68, which "
                 "needs a time split and 10 or more bands, and the neighbour retry "
                 "once dropped area forecasts when it tightened too far."
             ),
@@ -228,9 +228,10 @@ CASES: dict[str, Case] = {
             windows=("1", "4"),
             watch=("30", "21"),
         ),
-        # The past events on the web page: the same weather as the first four cases, but from the smaller
-        # files that ship with the package (model terrain, no finer low
-        # ground), so the numbers differ by up to 3 hPa, and over every zone.
+        # The past events on the web page: the same weather as the first four
+        # cases, but over every zone, and from the smaller files that ship with
+        # the package. Those use the model's terrain and no finer low ground, so
+        # the numbers differ by up to 7 hPa over high ground and 4 hPa below it.
         *(
             Case(
                 name=f"example-{e.name}",

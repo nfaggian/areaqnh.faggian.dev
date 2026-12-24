@@ -48,6 +48,6 @@ serve: install  ## Run the web page (HOST=127.0.0.1 PORT=8000)
 demo: install  ## Run the synthetic scenarios into examples/output/
 	$(BIN)/areaqnh demo
 
-clean:  ## Remove the venv and build/test caches
+clean:  ## Remove the venv, the demo's output and build/test caches
 	rm -rf $(VENV) .pytest_cache dist examples/output
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

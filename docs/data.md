@@ -1,6 +1,8 @@
 # Data and where it comes from
 
-The scripts in `tools/` rebuild every bundled file.
+The scripts in `tools/` build the bundled data files. The past events were
+saved by an earlier version of theirs, before the mask of low ground below, so
+building them again changes their numbers.
 
 ## Forecasts
 
@@ -10,11 +12,14 @@ cropped to Australia, converted to QNH and rounded.
 
 It is fetched from ECMWF's own server, or from its copies on Google Cloud,
 Amazon and Azure (`--mirror` picks one). Only the pressure and temperature
-fields needed are read, over 110–161°E and 9–45°S. The run used is the
-newest that started before the window and is at least 8 hours old (10 on
-the 0.1 degree grid). Steps three hours apart are interpolated to hourly
-values, which can't show a wiggle between them. Downloads are kept in
-`~/.cache/areaqnh`. `--provider open-meteo` uses
+fields needed are downloaded (and the terrain height on the 0.1 degree
+grid), then cropped to 110–161°E and 9–45°S. The run used is the newest
+that started by the start of the window and is at least 8 hours old (10 on
+the 0.1 degree grid), or the one before it when that isn't out yet. A run
+already downloaded for the window is used again, even when a newer one is
+out; delete it to fetch afresh. Steps three hours apart are interpolated to
+hourly values, which can't show a wiggle between them. Downloads are kept
+in `~/.cache/areaqnh`. `--provider open-meteo` uses
 [Open-Meteo](https://open-meteo.com)'s copy instead (CC BY 4.0).
 
 The past events and the hard cases in `tests/hardcases/data/` are ECMWF
@@ -39,8 +44,8 @@ data.
 
 ## Named points
 
-1,998 Australian aerodromes and navaids from
-[OurAirports](https://ourairports.com/data/), in the public domain.
+1,998 Australian aerodromes (those with a four-letter Y code) and navaids
+from [OurAirports](https://ourairports.com/data/), in the public domain.
 Airservices' own location codes and waypoints, such as MARR in the BoM's
 examples, aren't openly licensed and aren't included.
 
@@ -51,14 +56,18 @@ A 0.02 degree mask built from the
 Australia terrain data © Commonwealth of Australia (Geoscience Australia)
 2017; ETOPO1, U.S. National Oceanic and Atmospheric Administration;
 GMTED2010 and SRTM, courtesy of the U.S. Geological Survey. It lets a
-valley inside a high model cell count.
+valley inside a high model cell count. It is used for live data and the
+hard cases, not for the past events in the package, which use the model's
+own terrain.
 
 ## Map
 
-Land and borders are from [Natural Earth](https://www.naturalearthdata.com),
-in the public domain. Tiles are from [OpenFreeMap](https://openfreemap.org),
-with © OpenStreetMap contributors' data, and are fetched by the browser.
-[Leaflet](https://leafletjs.com), [MapLibre GL JS](https://maplibre.org) and
+Land and borders are from
+[Natural Earth](https://www.naturalearthdata.com), in the public domain,
+clipped to the region and simplified. Tiles are from
+[OpenFreeMap](https://openfreemap.org), with © OpenStreetMap contributors'
+data, and are fetched by the browser. [Leaflet](https://leafletjs.com),
+[MapLibre GL JS](https://maplibre.org) and
 [maplibre-gl-leaflet](https://github.com/maplibre/maplibre-gl-leaflet) draw
 them.
 

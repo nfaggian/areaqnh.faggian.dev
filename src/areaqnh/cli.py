@@ -130,7 +130,7 @@ def _forecast_fit(sol: Solution, areas: tuple[str, ...]) -> list[str]:
                 f"  area {area_id} {piece.period}: {values} (worst {piece.max_error:.2f} hPa against the forecast)"
             )
     worst = max((p.max_error for p in pieces), default=0.0)
-    lines.append(f"worst error against the forecast: {worst:.2f} hPa")
+    lines.append(f"worst error against the forecast, high ground included: {worst:.2f} hPa")
     return lines
 
 

@@ -9,15 +9,16 @@ Each value is a whole hPa and has to be within ±5 hPa of the real QNH at
 every point below 1,000 ft in its area, for the whole three hours, and
 within 5 hPa of the areas next to it. Where one value can't do that, the
 area or the three hours has to be split, and the message has to say where.
-The solver finds the fewest splits that meet the rules, and the values with
-the least error among those.
+The solver looks for the simplest splits that meet the rules, weighed
+against the error they leave.
 
 > **A personal project, not a BoM product, and not for navigation.** The
 > zones are traced by eye from a map, and the forecasts are open model data.
 
 ![The map page, with rings of QNH values round Tropical Cyclone Zelia on the Pilbara coast](docs/map-page.png)
 
-Part of the message for that window:
+Part of the message for that window (the picture is from a slightly earlier
+version, so its rings differ a little):
 
 ```
 AREA QNH 04/07
@@ -55,7 +56,7 @@ is a C compiler. Without one the forecasts are the same, and take longer.
 | `areaqnh fetch-field`, `fetch-obs` | download a forecast, or the latest station QNH |
 | `areaqnh solve` | issue one window from a field file |
 | `areaqnh verify` | score a solution against observations |
-| `areaqnh check-sources` | try every data source |
+| `areaqnh check-sources` | try each ECMWF source and the BoM observations |
 
 [docs/usage.md](docs/usage.md) covers the page, the options and solving
 your own files.
@@ -95,8 +96,9 @@ step. The rules are from the BoM note
 - With a margin the hardest windows can leave an area with no forecast,
   written `NIL` and reported as a conflict. With none, every test case gets
   a value for every area.
-- Bands start from the isobars half way through each period. That matches
-  the BoM's examples, but other splits can be valid too.
+- Bands start from isobars of the middle value at each point, half way
+  between its highest and lowest QNH over the period. That matches the
+  BoM's examples, but other splits can be valid too.
 - Results are checked against later model runs and a few recent
   observations, not against issued Area QNH forecasts.
 
@@ -108,27 +110,32 @@ pytest -q -m "not slow"      # all but the 0.1 degree hard cases
 ruff check .
 ```
 
-`make install`, `make test`, `make lint` and `make serve` do the same in a
-`.venv`, and compile the C code again whenever it has changed.
+`make install`, `make lint` and `make serve` do the same in a `.venv`, and
+`make test` runs every test, the 0.1 degree hard cases too. Each compiles
+the C code again when it has changed.
 
 `tests/hardcases/` holds the hardest windows found so far: cyclones, east
 coast lows, troughs, steep gradients and heat. Every change is run on them.
-A separate checker holds each forecast to every rule, and a forecast that
-grows by more than a quarter fails. `python tests/hardcases/run.py` prints
-the table, and `--update-baselines` accepts an intended change.
+A separate checker holds each forecast to every rule, and one that gets
+noticeably longer (by over a quarter, with a little slack for short ones)
+fails. `python tests/hardcases/run.py` prints the table, and
+`--update-baselines` accepts an intended change.
 
 | Where | What |
 | --- | --- |
 | `src/areaqnh/solver.py` | the solve, step by step, and the way into the rest |
-| `src/areaqnh/_kernels.c`, `native.py` | the inner loops in C, each with a numpy version beside its caller |
+| `src/areaqnh/_kernels.c`, `native.py` | the inner loops in C, which numpy stands in for when there is no compiler |
 | `src/areaqnh/sources/` | forecast, terrain and observation downloads |
 | `src/areaqnh/web.py`, `static/` | the map page |
-| `tools/` | scripts that rebuild every bundled data file |
+| `tools/` | scripts that build the bundled data files |
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the commit format and how AI help is
+credited.
 
 ## Licence
 
 The code is under the [Apache License 2.0](LICENSE). Bundled data and
 third-party files keep their own terms, listed in [NOTICE](NOTICE);
-[docs/data.md](docs/data.md) says where each comes from. Station
+[docs/data.md](docs/data.md) says where the data comes from. Station
 observations are the BoM's, for personal, non-commercial use, and none are
 in this repository.

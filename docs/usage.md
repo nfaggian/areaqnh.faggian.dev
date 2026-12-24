@@ -7,13 +7,16 @@ issued values, the forecast isobars, the zones and the stations. It listens
 on 127.0.0.1 unless `--host` says otherwise.
 
 - **Data:** the live ECMWF forecast for the current window and the next
-  two, or a past event (`/?example=tc-zelia` links to one). When no forecast
-  source answers, the page says so and shows nothing in its place.
+  two, or a past event (`/?example=tc-zelia` links to one). When no
+  forecast source answers, the page says so. It never shows made-up data
+  instead, but what was on the map before stays there.
 - **Layers:** issued values; the forecast QNH in colour; the forecast error
   (issued value minus forecast at every point below 1,000 ft, with high
   ground hatched); isobars; zone outlines; stations; aerodromes and navaids.
-- **Message:** the message with a Copy button, each zone's values and worst
-  error, and a check against observations.
+- **Message:** the message, with a Copy button.
+- **Zones:** each zone's values and worst error.
+- **Verification:** a check against station observations or, for a past event,
+  against the next model run.
 - **Solver:** how one zone's forecast was reached, in seven steps drawn on
   the map: the points the rule holds at, whether one value fits, the time
   splits, the bands, the lines and circles tried, the neighbours, and the
@@ -27,8 +30,9 @@ The land and borders are bundled. The optional map tiles need internet and
 WebGL.
 
 `POST /api/solve` answers with one JSON object. A request that accepts
-`application/x-ndjson` gets a line of JSON for each step, and the same
-object in the last line.
+`application/x-ndjson` gets a line of JSON for each step, with that object
+as `data` in the last one: `{"event": "result", "data": ...}`. If the solve
+fails, the last line is an `error` event.
 
 ## A run from live data
 
@@ -62,17 +66,19 @@ lists the conflicts. `areaqnh <command> --help` lists every option.
   several splits meet the rules. The [spec](spec.md#choosing-among-valid-splits)
   lists them.
 - **0.1 degree grid** (`--grid 0.1` on `serve` and `fetch-field`): ECMWF's
-  finer open data, with the model's own terrain height. It can clear clashes
-  that the 0.25 degree grid can't, and solves several times slower. It comes
-  out about two hours later; until then the 0.25 degree grid is used, and
-  the page says so.
-- **Threads** (`AREAQNH_WORKERS=1`, or `solve(..., workers=1)`): the default
-  is one for each processor, up to 8. The answer is the same. Fewer can be
-  faster on the 0.25 degree grid.
-- **Coarse first** (`AREAQNH_COARSE=2`, or `solve(..., coarse=2)`): solves on
-  half the sample points in each direction, checks the answer on all of
-  them, and solves again on all of them if it is out. It is faster, and can
-  give a different forecast that meets the same rules.
+  finer open data, with the model's own terrain height. It can clear
+  clashes that the 0.25 degree grid can't, and solves several times slower.
+  Each run comes out about two hours later than on the 0.25 degree grid;
+  until then the run before it is used. When no source has the 0.1 degree
+  grid for the window, the 0.25 degree grid is used, and the page says so.
+- **Threads** (`AREAQNH_WORKERS=1`, or `solve(..., workers=1)`): the
+  default is one for each processor, up to 8. The answer is the same. One
+  is often faster on the 0.25 degree grid.
+- **Coarse first** (`AREAQNH_COARSE=2`, or `solve(..., coarse=2)`): solves
+  on half the sample points in each direction, checks the answer on all of
+  them, and solves again on all of them if it is out. It is faster on the
+  0.1 degree grid, and can give a different forecast that meets the same
+  rules.
 - **No C code** (`AREAQNH_NATIVE=0`): slower, with the same forecast.
 
 ## From Python

@@ -79,8 +79,8 @@ EXAMPLES: dict[str, Example] = {
             when="14 Feb 2025",
             summary=(
                 "Severe Tropical Cyclone Zelia came ashore east of Port Hedland on the "
-                "afternoon of 14 February 2025. The model has a compact low near 975 hPa "
-                "on the coast, so pressure changes by more than 20 hPa across one zone."
+                "afternoon of 14 February 2025. The model has a compact low near 976 hPa "
+                "on the coast, so pressure changes by about 30 hPa across one zone."
             ),
             forecast_run="2025-02-13T18:00",
             check_run="2025-02-14T00:00",

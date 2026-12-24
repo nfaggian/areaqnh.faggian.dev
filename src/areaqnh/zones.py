@@ -32,7 +32,7 @@ from .model import Area
 DATA = resources.files("areaqnh") / "data"
 DOMAIN = (110.0, -45.0, 161.0, -9.0)
 """West, south, east, north: the Australian domain the zones sit in, and all
-that is downloaded."""
+that is kept of a download."""
 ZONES_NOTE = (
     "Area QNH zones are approximate, traced from the map in the Bureau of "
     "Meteorology's Area QNH guide. Official boundaries are in Airservices "

@@ -373,7 +373,7 @@
     $('#pill-text').textContent = text;
   };
   const notes = {
-    live: 'ECMWF IFS 0.25° open-data forecast for Australia (CC BY 4.0), 3-hourly steps filled in hourly. Stations: BoM station QNH via anonymous FTP, kept on this machine for personal, non-commercial use.',
+    live: 'ECMWF IFS open-data forecast for Australia (CC BY 4.0), 3-hourly steps filled in hourly. Stations: BoM station QNH via anonymous FTP, kept on this machine for personal, non-commercial use.',
     front: 'Example: a made-up pressure field with a cold front, a high and a heat low.',
     'deepening-low': 'Example: a made-up east coast low deepening fast, so Area 24 splits in time.',
     calm: 'Example: a made-up slack pressure pattern.',
@@ -1879,7 +1879,7 @@
       h += `<p>The rule holds at every point below 1,000 ft. The solver samples the forecast at <b>${P.n.toLocaleString()}</b> points in Area ${esc(a.area)}, ${data.window.slice(11, 13)}Z to ${hh24(new Date(new Date(data.window).getTime() + 3 * 3600e3))}Z.</p>`;
       h += `<p>Over the window the forecast runs from <b>${fmt(P.qnh_min)}</b> to <b>${fmt(P.qnh_max)} hPa</b>. The most any one point moves is ${fmt(P.swing_max)} hPa.</p>`;
       h +=
-        '<p class="hint">On the map: points coloured by their mid-window QNH (yellow low, green high), with the highest and lowest forecast marked.</p>';
+        '<p class="hint">On the map: points coloured by the middle of their QNH range over the window (yellow low, green high), with the highest and lowest forecast marked.</p>';
       return h;
     }
     if (st === 'one') {
@@ -1942,7 +1942,7 @@
       const at = s.attempts[s.won],
         c = at.counts,
         n = (k) => c[k] || 0;
-      h += `<p>The solver starts from the ${at.guide === 'middle' ? 'line half way between the points that need each value' : 'isobars between the values'} (dashed on the map) and redraws each as a straight line of at most three named points, or a circle round a point, then checks every rule again.</p>`;
+      h += `<p>The solver starts from the ${at.guide === 'middle' ? 'line half way between the points that need each value' : 'isobars between the values'} (dashed on the map) and redraws each as a straight line of at most three points, or a circle round a point, then checks every rule again.</p>`;
       if (s.won > 0)
         h += `<p class="hint">Along the isobars nothing held, so it tried again from the middle of the room the rule leaves.</p>`;
       const broke = n('accuracy or neighbour rule') + n('accuracy rule between grid points'),

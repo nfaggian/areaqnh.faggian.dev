@@ -3,8 +3,8 @@
 Each low-level cell has the highest (``hi``) and lowest (``lo``) forecast
 QNH over the period, and accepts a value ``v`` when ``max(hi - v, v - lo)``
 is within the tolerance. The cells are put in order of their mid-period
-value and cut into runs, the bands. Consecutive bands have to be within the
-neighbour limit of each other.
+value, half way between ``hi`` and ``lo``, and cut into runs, the bands.
+Consecutive bands have to be within the neighbour limit of each other.
 
 :func:`banding_options` finds the fewest bands that do, and among those the
 values with the least mean absolute error, by dynamic programming over cells

@@ -1,9 +1,9 @@
 """The solver's inner loops in C (``_kernels.c``), for speed only.
 
-Every caller has a numpy version of the same step, which it uses when
-:data:`kernels` is ``None``: no C compiler at install time, Windows,
-``AREAQNH_NATIVE=0``, or a build older than ``_kernels.c``. Both give the
-same forecast.
+Every caller has a numpy version of the same step, or does without one that
+only saves time, for when :data:`kernels` is ``None``: no C compiler at
+install time, Windows, ``AREAQNH_NATIVE=0``, or a build older than
+``_kernels.c``. Both give the same forecast.
 
 Lines and polygon edges are passed as four arrays ``(x0, y0, x1, y1)``.
 """
@@ -175,7 +175,7 @@ def drawing_can_hold(x, y, cell_map, hi, lo, values, segments, limit, near, step
 
 def circle_chain(ring_hi, ring_lo, radii_nm, targets, within, crosses, values, inner, tail_hi, tail_lo, extra, pad,
                  outer, max_diff, tol, extra_cost):
-    """The chain for :func:`areaqnh.circles.fit_circles`: ``[(circle, radius index, lowest, highest)]`` or ``None``."""
+    """The chain for :class:`areaqnh.circles.CircleFit`: ``[(circle, radius index, lowest, highest)]`` or ``None``."""
     return kernels.circle_chain(
         _f8(ring_hi), _f8(ring_lo), _i8(radii_nm), _f8(targets), _u1(within), _u1(crosses), _i8(values), _i8(inner),
         _f8(tail_hi), _f8(tail_lo), int(extra), int(pad), int(outer), int(max_diff), float(tol), float(extra_cost),
