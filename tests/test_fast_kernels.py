@@ -382,10 +382,9 @@ def test_piece_band_error_stats_and_lower_bound_match_numpy(monkeypatch):
 
     vals_arr = np.asarray(values, dtype=np.int64)
     lb_mae, lb_worst = _fast.min_error_lower_bound(vals_arr, vals_arr.size, samples, n_cells, n_times)
-    per_cell_mae = np.min(np.abs(samples[:, :, None] - vals_arr[None, None, :]).mean(axis=1), axis=1)
-    per_cell_worst = np.min(np.abs(samples[:, :, None] - vals_arr[None, None, :]).max(axis=1), axis=1)
-    assert lb_mae == pytest.approx(float(per_cell_mae.mean()), abs=1e-9)
-    assert lb_worst == pytest.approx(float(per_cell_worst.max()), abs=1e-9)
+    per_sample_min = np.min(np.abs(samples[:, :, None] - vals_arr[None, None, :]), axis=2)
+    assert lb_mae == pytest.approx(float(per_sample_min.mean()), abs=1e-9)
+    assert lb_worst == pytest.approx(float(per_sample_min.max()), abs=1e-9)
 
 
 @fast_only
