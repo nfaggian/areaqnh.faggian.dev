@@ -177,8 +177,8 @@ def test_slab_stats_and_masked_and_strip_table_match_reference(monkeypatch):
             bonus = np.ascontiguousarray(rng.uniform(0.0, 2.0, V_arr.size), dtype=np.float64)
             block = (ba, bb, bonus)
         for mode_kind, mode_step, mode in ((0, 0, ("up",)), (1, 0, ("down",)), (2, 2, ("ladder", 2))):
-            dp_c = np.empty((n_slabs, V_arr.size), dtype=np.float64)
-            arg_c = np.empty((n_slabs, V_arr.size), dtype=np.int64)
+            dp_c = np.empty((n_slabs + 1, V_arr.size), dtype=np.float64)
+            arg_c = np.empty((n_slabs + 1, V_arr.size), dtype=np.int64)
             _fast.strip_table(
                 H_c, L_c, cnt_c, tot_c, nblo, nbhi, V_arr,
                 n_slabs, V_arr.size, 5.0, 5, mode_kind, mode_step, float(n),
