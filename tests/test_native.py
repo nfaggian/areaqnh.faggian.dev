@@ -25,10 +25,12 @@ native = pytest.mark.skipif(_native.lib is None, reason="C kernels not built")
 
 def _solve(name):
     if name in synthetic.SCENARIOS:
-        return solve(synthetic.field(name), synthetic.areas(), WINDOW)
+        return solve(synthetic.field(name), synthetic.areas(), WINDOW, workers=1)
     case, window = name.split("|")
     areas = [run.all_zones()[a] for a in CASES[case].area_ids()]
-    return solve(run.load_field(case, "0.25"), areas, run.window_start(CASES[case], window), points=run.gazetteer())
+    return solve(
+        run.load_field(case, "0.25"), areas, run.window_start(CASES[case], window), points=run.gazetteer(), workers=1,
+    )
 
 
 def _shape(sol):

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import concurrent.futures
-import contextvars
 import dataclasses
 import itertools
 import json
@@ -33,6 +31,7 @@ from .bands import (
 )
 from .geometry import band_polygons, boundary_lines, is_closed, poly_mask_grid, refine, refine_axis
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
+from .threads import in_threads
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
@@ -1162,15 +1161,9 @@ def _strip_curved(
         return hit[1]
 
     def _strip_batch(out: list[Piece], aid: str, jobs: list[tuple]) -> list[Piece | None]:
-        if workers <= 1 or len(jobs) <= 1:
-            inner_w = max(int(workers), 1)
-            return [strips(out, aid, s, e, w, inner_workers=inner_w) for s, e, w in jobs]
-
-        def run(idx: int, shared):
-            s, e, w = shared[idx]
-            return strips(out, aid, s, e, w, inner_workers=1)
-
-        return _in_workers(run, len(jobs), workers, jobs)
+        # One job gets all the threads; several take one each.
+        inner = workers if len(jobs) == 1 else 1
+        return in_threads(lambda job: strips(out, aid, *job, inner_workers=inner), jobs, workers)
 
     def redraw(out: list[Piece], aid: str) -> list[Piece] | None:
         """``out`` with the area's curved pieces drawn as strips, or ``None``."""
@@ -1182,14 +1175,10 @@ def _strip_curved(
             return [redrawn.get(i, p) for i, p in enumerate(out)]
         have = {(out[i].start, out[i].end): out[i] for i in mine if not curved(out[i]) and out[i].bands}
         have.update({(p.start, p.end): p for p in redrawn.values() if p is not None})
-        parts = list(time_partitions(start, end))
-        # Group partitions by period count (fewest periods first) and draw
-        # missing sub-periods in each tier in parallel.
-        by_len: dict[int, list] = {}
-        for partition in parts:
-            by_len.setdefault(len(partition), []).append(partition)
-        for k_len in sorted(by_len):
-            tier = by_len[k_len]
+        # Fewest periods first; the periods that one number of them still
+        # needs are drawn side by side.
+        for _, group in itertools.groupby(time_partitions(start, end), key=len):
+            tier = list(group)
             if workers > 1:
                 missing = list(dict.fromkeys((s, e) for part in tier for s, e in part if (s, e) not in have))
                 if len(missing) > 1:
@@ -1213,7 +1202,7 @@ def _strip_curved(
         """As :func:`redraw`, with a closer look for a centre wherever that left a period with nothing."""
         at = next(i for i, p in enumerate(out) if p.area_id == aid)
         have = {(p.start, p.end): p for p in out if p.area_id == aid and p.bands and not curved(p)}
-        for partition in sorted(time_partitions(start, end), key=len):
+        for partition in time_partitions(start, end):
             pieces = []
             for s, e in partition:
                 if (s, e) not in have:
@@ -2088,9 +2077,9 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, 
     """
     from .message import plan
 
-    def check_piece(i: int, shared) -> list[str]:
-        with _progress.region(shared[i].area_id, "checks"):
-            return check(shared[i])
+    def check_piece(p: Piece) -> list[str]:
+        with _progress.region(p.area_id, "checks"):
+            return check(p)
 
     def check(p: Piece) -> list[str]:
         if not p.bands:
@@ -2125,14 +2114,7 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, 
                 )
         return local_conflicts
 
-    if workers > 1 and len(pieces) > 1:
-        per = _in_workers(check_piece, len(pieces), workers, pieces)
-    else:
-        per = [check_piece(i, pieces) for i in range(len(pieces))]
-    conflicts = []
-    for c in per:
-        conflicts.extend(c)
-    return conflicts
+    return [c for found in in_threads(check_piece, pieces, workers) for c in found]
 
 
 def _copy_piece(piece: Piece) -> Piece:
@@ -2146,7 +2128,7 @@ def _copy_piece(piece: Piece) -> Piece:
     )
 
 
-def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="edges") -> Piece:
+def _finalise_cached(drawn: dict, grid, piece, tol, max_diff, points, weights, fold="edges") -> Piece:
     """:func:`_finalise`, reusing an earlier result for the same inputs.
 
     Apart from the fixed solve settings, the redrawn piece depends only on
@@ -2156,14 +2138,14 @@ def _finalise_cached(cache, grid, piece, tol, max_diff, points, weights, fold="e
     usually changing only one area, so most redraws repeat. A copy is
     returned, as the final checks set errors and add warnings in place.
     """
-    if cache is None or piece.high_ground_split or not piece.bands:
+    if piece.high_ground_split or not piece.bands:
         with _progress.region(piece.area_id, "lines"):
             return _finalise(grid, piece, tol, max_diff, points, weights, fold)
     key = _finalise_key(piece, fold)
-    if key not in cache:
+    if key not in drawn:
         with _progress.region(piece.area_id, "lines"):
-            cache[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
-    return _copy_piece(cache[key])
+            drawn[key] = _finalise(grid, piece, tol, max_diff, points, weights, fold)
+    return _copy_piece(drawn[key])
 
 
 def _finalise_key(piece: Piece, fold: str = "edges") -> tuple:
@@ -2177,67 +2159,13 @@ def _finalise_key(piece: Piece, fold: str = "edges") -> tuple:
     )
 
 
-def _can_fork() -> bool:
-    return True
-
-
-def _in_workers(job, n_jobs: int, workers: int, shared: tuple) -> list:
-    """``[job(i) for i in range(n_jobs)]`` run across threads (GIL-free C/GEOS/NumPy).
-
-    Thread pools have zero fork or pickle overhead, preserve ``contextvars``
-    (so tracing works identically), and are safe inside a threaded web server.
-    """
-    n_threads = min(workers, n_jobs)
-    if n_threads <= 1:
-        return [job(i, shared) for i in range(n_jobs)]
-    ctx = contextvars.copy_context()
-
-    def run(i: int):
-        return ctx.copy().run(job, i, shared)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as pool:
-        return list(pool.map(run, range(n_jobs)))
-
-
-def _finalise_job(i: int, shared: tuple) -> Piece:
-    grids, jobs, tol, max_diff, points, weights = shared
-    piece, fold = jobs[i]
-    with _progress.region(piece.area_id, "lines"):
-        return _finalise(grids[piece.area_id], piece, tol, max_diff, points, weights, fold)
-
-
-def _band_area_job(i: int, shared: tuple):
-    grids, aids, start, end, tol, max_diff, bin_width, weights = shared
-    solved: dict = {}
-    with _progress.region(aids[i], "values"):
-        pieces = _band_area(grids[aids[i]], start, end, tol, max_diff, bin_width, 0, weights, False, solved)
-    return pieces, solved
-
-
-def _grid_job(i: int, shared: tuple) -> tuple[str, _AreaGrid]:
-    fld, areas, low_level_ft, refine_factor = shared
-    a = areas[i]
-    return a.id, _AreaGrid(fld, a, low_level_ft, refine_factor)
-
-
-def _finalise_threadsafe() -> bool:
-    """True when core drawing/scoring callables have not been monkeypatched."""
-    from . import pointtest, snapping
-
-    return (
-        snapping.straight_piece.__module__ == snapping.__name__
-        and Score.total.__module__ == Score.__module__
-        and pointtest.PointTest.check.__module__ == pointtest.__name__
-    )
-
-
-def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, workers: int = 1) -> list[Piece]:
+def _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn: dict, workers: int) -> list[Piece]:
     """Final geometry for every piece, folding stray band pieces where it is safe.
 
     Folding a piece at an area's edge into another value can make bands
     touch across the edge that break the neighbour rule. Pieces in such a
     clash are redrawn folding only pieces inside the area, then not folding
-    at all, before the clash is left to the neighbour step. ``cache`` (a
+    at all, before the clash is left to the neighbour step. ``drawn`` (a
     dict kept for one :func:`solve`) lets repeated redraws be reused.
 
     With ``workers`` above 1 the pieces not yet drawn that have a split are
@@ -2245,27 +2173,21 @@ def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, wor
     them drawn. Each piece is drawn from its own area's grid alone, so the
     drawings are the ones this thread would make.
     """
-    parallel = workers > 1 and _finalise_threadsafe()
-    drawn = cache if cache is not None or not parallel else {}
 
     def draw_first(wanted: list[Piece], fold: str) -> None:
         """Draw the pieces of ``wanted`` not yet drawn, in the workers."""
-        jobs = {}
+        todo = {}
         for p in wanted:
             if p.high_ground_split or len({int(b.value) for b in p.bands}) < 2:
                 continue
             key = _finalise_key(p, fold)
             if key not in drawn:
-                jobs.setdefault(key, (p, fold))
-        if len(jobs) > 1:
-            items = list(jobs.items())
-            made = _in_workers(
-                _finalise_job, len(items), workers,
-                (grids, [v for _, v in items], tol, max_diff, points, weights),
-            )
-            drawn.update(zip((k for k, _ in items), made))
+                todo.setdefault(key, p)
+        if len(todo) > 1:
+            in_threads(lambda p: _finalise_cached(drawn, grids[p.area_id], p, tol, max_diff, points, weights, fold),
+                       list(todo.values()), workers)
 
-    if parallel:
+    if workers > 1:
         draw_first(pieces, "edges")
     final = [
         _finalise_cached(drawn, grids[p.area_id], p, tol, max_diff, points, weights) for p in pieces
@@ -2275,7 +2197,7 @@ def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, wor
         if not breaks:
             break
         again = {i for pa, _, pb, _ in breaks for i in (pa, pb)}
-        if parallel:
+        if workers > 1:
             draw_first([pieces[i] for i in again], fold)
         for i in again:
             p = pieces[i]
@@ -2450,10 +2372,8 @@ def _solve(
     weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
     _progress.stage("values")
-    if workers > 1 and len(areas) > 1:
-        grids = dict(_in_workers(_grid_job, len(areas), workers, (fld, areas, low_level_ft, refine_factor)))
-    else:
-        grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
+    made = in_threads(lambda a: _AreaGrid(fld, a, low_level_ft, refine_factor), areas, workers)
+    grids = {a.id: grid for a, grid in zip(areas, made)}
     cache: dict[tuple[str, float, bool], list[Piece]] = {}
     drawn: dict[tuple, Piece] = {}  # finalised pieces, see _finalise_cached
 
@@ -2471,17 +2391,10 @@ def _solve(
                 )
         return cache[key]
 
-    if workers > 1 and len(areas) > 1:
+    if workers > 1:
         # Every area is banded at the plain tolerance first, whatever
-        # happens next: do those in the workers.
-        aids = [a.id for a in areas]
-        made = _in_workers(
-            _band_area_job, len(aids), workers,
-            (grids, aids, start, end, tol, max_diff, bin_width, weights),
-        )
-        for aid, (pieces_, solved) in zip(aids, made):
-            cache[(aid, 0, False)] = pieces_
-            periods[(aid, 0)] = solved
+        # happens next: do those side by side.
+        in_threads(lambda a: banded(a.id, 0), areas, workers)
 
     def area_pieces(aid: str) -> list[Piece]:
         return [
