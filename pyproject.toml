@@ -1,6 +1,6 @@
 [build-system]
-requires = ["hatchling>=1.27"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "areaqnh"
@@ -19,8 +19,11 @@ dev = ["pytest>=8", "ruff>=0.6", "ecmwf-opendata>=0.3", "eccodes>=2.37"]
 [project.scripts]
 areaqnh = "areaqnh.cli:main"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/areaqnh"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+areaqnh = ["data/**/*", "data/*", "static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
