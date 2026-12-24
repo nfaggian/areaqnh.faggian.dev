@@ -44,19 +44,23 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import csv
+import functools
 import hashlib
 import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from importlib import resources
 from pathlib import Path
 
 import numpy as np
+import shapely
 
 from . import progress
 from .solver import Field
@@ -177,24 +181,28 @@ def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
     return 0.5 * (lo + hi)
 
 
-_LOW_GROUND_CACHE: dict = {}
-
-
+@functools.cache
 def _low_ground():
     """The bundled 0.02 degree mask of ground below 1,000 ft, or ``None``."""
-    if "mask" in _LOW_GROUND_CACHE:
-        return _LOW_GROUND_CACHE["mask"]
-    from importlib import resources
-
     path = resources.files("areaqnh") / "data" / "low_ground.npz"
     try:
         with path.open("rb") as fh, np.load(fh) as data:
             low = np.unpackbits(data["low"], axis=1, count=int(data["ncols"])).astype(bool)
-            out = (data["lon"], data["lat"], low)
-            _LOW_GROUND_CACHE["mask"] = out
-            return out
+            return data["lon"], data["lat"], low
     except FileNotFoundError:
         return None
+
+
+def _count_table(low: np.ndarray) -> np.ndarray:
+    """How many cells of ``low`` are True south and west of each corner."""
+    table = np.zeros((low.shape[0] + 1, low.shape[1] + 1), dtype=np.int64)
+    table[1:, 1:] = low.cumsum(0).cumsum(1)
+    return table
+
+
+@functools.cache
+def _low_ground_counts() -> np.ndarray:
+    return _count_table(_low_ground()[2])
 
 
 def low_level_heights(lon, lat, elev_ft, limit_ft: float = 1000.0, mask=None):
@@ -209,18 +217,13 @@ def low_level_heights(lon, lat, elev_ft, limit_ft: float = 1000.0, mask=None):
     gets at least the limit. Nodes outside the mask keep their height.
     """
     elev_ft = np.asarray(elev_ft, dtype=float)
-    mask = _low_ground() if mask is None else mask
+    bundled = mask is None
+    if bundled:
+        mask = _low_ground()
     if mask is None or limit_ft != 1000.0:
         return elev_ft
     mlon, mlat, low = mask
-    sat_hit = _LOW_GROUND_CACHE.get(("sat", id(low)))
-    if sat_hit is not None and sat_hit[0] is low:
-        sat = sat_hit[1]
-    else:
-        sat = np.zeros((low.shape[0] + 1, low.shape[1] + 1), dtype=np.int64)
-        sat[1:, 1:] = low.cumsum(0).cumsum(1)
-        if mask is _LOW_GROUND_CACHE.get("mask"):
-            _LOW_GROUND_CACHE[("sat", id(low))] = (low, sat)
+    sat = _low_ground_counts() if bundled else _count_table(low)
     lon = np.asarray(lon, dtype=float)
     lat = np.asarray(lat, dtype=float)
     hx = 0.5 * float(np.abs(np.diff(lon)).min()) if lon.size > 1 else 0.0
@@ -687,13 +690,11 @@ def check_ecmwf_sources(start, end, make_client=None, now=None) -> list[dict]:
 
     Returns one row per source: name, ok, seconds and the run or error.
     """
-    import time as _time
-
     make_client = make_client or _default_client
     run, steps = ecmwf_run_and_steps(start, end, now=now)[-1]  # oldest: surely published
     rows = []
     for name in ECMWF_SOURCES:
-        t0 = _time.monotonic()
+        t0 = time.monotonic()
         target = Path(tempfile_name(f"check-{name}"))
         when = run.astype(object)
         try:
@@ -708,14 +709,12 @@ def check_ecmwf_sources(start, end, make_client=None, now=None) -> list[dict]:
             target.unlink(missing_ok=True)
         rows.append(
             {"source": name, "name": ECMWF_SOURCE_NAMES[name], "ok": ok,
-             "seconds": round(_time.monotonic() - t0, 1), "detail": detail}
+             "seconds": round(time.monotonic() - t0, 1), "detail": detail}
         )
     return rows
 
 
 def tempfile_name(stem: str) -> str:
-    import tempfile
-
     return str(Path(tempfile.gettempdir()) / f"{stem}.grib2")
 
 
@@ -956,8 +955,6 @@ def append_observations(path: str | Path, obs: list[Observation]) -> int:
 
 def bbox_of(areas, pad: float = 0.5, domain=AUSTRALIA_BBOX):
     """Bounding box of the areas (padded), clipped to the Australian domain."""
-    import shapely
-
     minx, miny, maxx, maxy = shapely.unary_union([a.polygon for a in areas]).bounds
     west = max(math.floor((minx - pad) * 4) / 4, domain[0])
     south = max(math.floor((miny - pad) * 4) / 4, domain[1])

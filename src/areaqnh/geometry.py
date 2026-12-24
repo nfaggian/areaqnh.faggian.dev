@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import math
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,15 +14,23 @@ from contourpy import FillType, LineType, contour_generator
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
-if os.environ.get("AREAQNH_NATIVE", "1") == "0":
-    _fast = None
-else:
-    try:
-        from . import _fast
-    except ImportError:  # pragma: no cover - pure-Python fallback
-        _fast = None
+from ._native import fast as _fast
 
 EARTH_RADIUS_KM = 6371.0
+
+
+def polygon_edges(geom: BaseGeometry) -> tuple:
+    """``(corners, x0, y0, x1, y1)`` of a polygon or multipolygon: every corner, and each edge's two ends."""
+    if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
+        corners = shapely.get_coordinates(geom)
+        a, b = corners[:-1], corners[1:]
+    else:
+        corners, ring = shapely.get_coordinates(
+            shapely.get_rings(shapely.get_parts(geom)), return_index=True
+        )
+        same = ring[1:] == ring[:-1]
+        a, b = corners[:-1][same], corners[1:][same]
+    return corners, *(np.ascontiguousarray(v, dtype=np.float64) for v in (a[:, 0], a[:, 1], b[:, 0], b[:, 1]))
 
 
 def poly_mask_grid(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -44,25 +51,14 @@ def poly_mask_grid(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarr
         x_ok = nx < 2 or bool(np.all(np.diff(ux) > 0.0))
         y_ok = ny < 2 or bool(np.all(np.diff(uy) > 0.0))
         if x_ok and y_ok:
-            if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
-                coords = shapely.get_coordinates(geom)
-                x0, y0, x1, y1 = coords[:-1, 0], coords[:-1, 1], coords[1:, 0], coords[1:, 1]
-            else:
-                coords, ring = shapely.get_coordinates(
-                    shapely.get_rings(shapely.get_parts(geom)), return_index=True
-                )
-                same = ring[1:] == ring[:-1]
-                x0 = coords[:-1, 0][same]
-                y0 = coords[:-1, 1][same]
-                x1 = coords[1:, 0][same]
-                y1 = coords[1:, 1][same]
+            coords, x0, y0, x1, y1 = polygon_edges(geom)
             if len(coords) > 0 and np.isfinite(coords).all():
                 raw = np.empty((ny, nx), dtype=np.uint8)
                 _fast.poly_mask_grid(
-                    np.ascontiguousarray(x0, dtype=np.float64),
-                    np.ascontiguousarray(y0, dtype=np.float64),
-                    np.ascontiguousarray(x1, dtype=np.float64),
-                    np.ascontiguousarray(y1, dtype=np.float64),
+                    x0,
+                    y0,
+                    x1,
+                    y1,
                     np.ascontiguousarray(coords[:, 0], dtype=np.float64),
                     np.ascontiguousarray(coords[:, 1], dtype=np.float64),
                     int(x0.size),

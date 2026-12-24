@@ -1074,7 +1074,6 @@
     'accuracy rule between grid points': 'broke ±5 between grid points',
     'message could not describe it': "message couldn't describe it",
   };
-  const DROPPED = (o) => o !== 'held' && o !== 'scored no better';
   const ll = (line) => line.map(([x, y]) => [y, x]);
   const svTip = (layer, text, cls = '') => layer.bindTooltip(text, { permanent: true, direction: 'top', className: 'sv-tip ' + cls, offset: [0, -6] });
   // The piece (period) the later steps show: the one covering the hour on the timeline.

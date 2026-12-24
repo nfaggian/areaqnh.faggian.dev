@@ -10,8 +10,8 @@ solve gives the same forecast with the record on or off (the hard-case tests
 check this).
 
 Records about one piece travel on the piece itself (``Piece.trace``), so
-they survive the copies the solver makes and come back from forked worker
-processes. Records about the whole window go in the :class:`Trace`.
+they survive the copies the solver makes. Records about the whole window go
+in the :class:`Trace`.
 """
 
 from __future__ import annotations

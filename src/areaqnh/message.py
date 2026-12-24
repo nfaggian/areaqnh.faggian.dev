@@ -19,6 +19,15 @@ def _area_sort_key(area_id: str):
     return (0, int(area_id), "") if area_id.isdigit() else (1, 0, area_id)
 
 
+def period_label(start, end) -> str:
+    """``04/07`` for a period; midnight at its end is 24."""
+
+    def hour(t) -> int:
+        return int((t - t.astype("datetime64[D]")).astype("timedelta64[h]").astype(int))
+
+    return f"{hour(start):02d}/{hour(end) or 24:02d}"
+
+
 @dataclass
 class Clause:
     """One part of a message: a region, written by the lines that bound it."""
@@ -158,13 +167,6 @@ def format_piece(
     return head + ", ".join(parts)
 
 
-def _period(start, end) -> str:
-    def hour(t):
-        return int((t - t.astype("datetime64[D]")).astype("timedelta64[h]").astype(int))
-
-    return f"{hour(start):02d}/{hour(end) or 24:02d}"
-
-
 def format_messages(
     solution: "Solution", gazetteer: Gazetteer | None = None, amendment: bool = False
 ) -> str:
@@ -180,7 +182,7 @@ def format_messages(
     by_area: dict[str, list] = defaultdict(list)
     for p in solution.pieces:
         by_area[p.area_id].append(p)
-    window = _period(solution.window_start, solution.window_end)
+    window = period_label(solution.window_start, solution.window_end)
     lines = [f"{header} {window}"]
     for area_id in sorted(by_area, key=_area_sort_key):
         pieces = sorted(by_area[area_id], key=lambda p: p.start)

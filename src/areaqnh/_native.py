@@ -1,8 +1,10 @@
-"""The C kernels of ``_native.c``, when they were compiled (see ``hatch_build.py``).
+"""The compiled C kernels, when there are any (see ``hatch_build.py``).
 
-:data:`lib` is ``None`` when there is no compiled library, when it was built
-from another version of the source, or with ``AREAQNH_NATIVE=0``. Callers
-then take their plain Python path, which gives the same forecast.
+:data:`lib` is ``_native.c``, called through ctypes, and :data:`fast` is the
+extension module made from ``_fast.c``. Each is ``None`` when it was not
+compiled, or with ``AREAQNH_NATIVE=0``; ``lib`` also when it was built from
+another version of its source. Callers then take their plain Python path,
+which gives the same forecast.
 """
 
 from __future__ import annotations
@@ -12,13 +14,15 @@ import hashlib
 import os
 from pathlib import Path
 
+WANTED = os.environ.get("AREAQNH_NATIVE", "1") != "0"
+
 _P, _D, _I = ctypes.c_void_p, ctypes.c_double, ctypes.c_int
 
 
-def _load():
+def _load_lib():
     source = Path(__file__).with_suffix(".c")
     library = source.with_name("_kernels.so")
-    if os.environ.get("AREAQNH_NATIVE", "1") == "0" or not library.exists() or not source.exists():
+    if not WANTED or not library.exists() or not source.exists():
         return None
     try:
         found = ctypes.CDLL(str(library))
@@ -34,7 +38,18 @@ def _load():
     return found
 
 
-lib = _load()
+def _load_fast():
+    if not WANTED:
+        return None
+    try:
+        from . import _fast
+    except ImportError:
+        return None
+    return _fast
+
+
+lib = _load_lib()
+fast = _load_fast()
 
 
 def address(a):
