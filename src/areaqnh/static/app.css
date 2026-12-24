@@ -300,3 +300,47 @@ tr.won td{background:color-mix(in srgb,var(--accent) 10%,transparent)}
   .sv-steps button span{display:none}
   .sv-steps button{min-height:32px}
 }
+
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+
+/* progress of the solve under way, and afterwards how it went */
+.prog{border:1px solid var(--line);border-radius:10px;background:var(--sunk)}
+.prog summary{display:flex;align-items:center;gap:8px;min-height:34px;padding:6px 12px;font-size:.82rem;font-weight:500;color:var(--muted);cursor:pointer;list-style:none}
+.prog summary::-webkit-details-marker{display:none}
+.prog summary:hover{color:var(--text)}
+.prog .chev{width:13px;height:13px;flex:none;transition:transform .15s}
+.prog[open] .chev{transform:rotate(90deg)}
+.prog-time{margin-left:auto;font:500 .74rem var(--mono)}
+.prog-steps{list-style:none;margin:0;padding:2px 12px 10px;display:flex;flex-direction:column;gap:7px}
+.prog-steps li{display:grid;grid-template-columns:14px 1fr auto;column-gap:9px;align-items:center;font-size:.84rem;line-height:1.4}
+.prog-steps li>i{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--line2);display:grid;place-items:center}
+.prog-steps .t{position:relative;color:var(--text)}
+.prog-steps .n{font:500 .74rem var(--mono);color:var(--muted);white-space:nowrap}
+.prog-steps .todo .t{color:var(--faint)}
+.prog-steps .done>i{border:0;font:700 .74rem/1 Geist,sans-serif}
+.prog-steps .done>i::before{content:"✓";color:var(--accent)}
+.prog-steps .bad>i{border:0;font:700 .74rem/1 Geist,sans-serif}
+.prog-steps .bad>i::before{content:"✕";color:var(--bad)}
+.prog-steps .now>i{border-color:var(--accent);border-top-color:transparent;animation:spin .8s linear infinite}
+.prog-steps .now .t{font-weight:600}
+.prog-steps .now .n{color:var(--text)}
+.prog-steps .x{grid-column:2/-1;min-width:0}
+.prog-steps .d{display:block;font-size:.77rem;line-height:1.45;color:var(--muted);min-height:1.45em;overflow-wrap:anywhere}
+.prog-steps .d.note{color:var(--faint);padding-left:9px;border-left:2px solid var(--line2);margin-top:3px}
+.prog-steps .d.err{color:var(--bad)}
+.prog-steps .meter{display:block;height:4px;border-radius:2px;background:var(--line2);overflow:hidden;margin:4px 0 2px}
+.prog-steps .meter i{display:block;height:100%;border-radius:2px;background:var(--accent)}
+.prog-regions{display:grid;grid-template-columns:repeat(auto-fill,minmax(32px,1fr));gap:4px;padding:0 12px}
+.prog-regions:empty{display:none}
+.prog-regions span{display:grid;place-items:center;height:24px;border-radius:6px;border:1px solid var(--line2);font:500 .7rem var(--mono);color:var(--faint);transition:background .15s}
+.prog-regions .l1{color:var(--text);background:color-mix(in srgb,var(--accent) 16%,transparent);border-color:transparent}
+.prog-regions .l2{color:var(--text);background:color-mix(in srgb,var(--accent) 38%,transparent);border-color:transparent}
+.prog-regions .l3{color:var(--accent-ink);background:var(--accent);border-color:transparent}
+.prog-regions .on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);color:var(--text);font-weight:600}
+.prog-regions .l3.on{color:var(--accent-ink)}
+.prog #prog-key{padding:8px 12px 12px}
+/* The last answer steps back while the next one is worked out. */
+body.solving .panel.right .tabs,body.solving .panel.right .tab{display:none}
+.leaflet-overlay-pane,.leaflet-marker-pane,.leaflet-labels-pane,.leaflet-leaders-pane,.leaflet-solver-pane,.leaflet-error-pane,.leaflet-qnh-pane{transition:opacity .2s}
+body.solving :is(.leaflet-overlay-pane,.leaflet-marker-pane,.leaflet-labels-pane,.leaflet-leaders-pane,.leaflet-solver-pane,.leaflet-error-pane,.leaflet-qnh-pane){opacity:.2}
+@media (prefers-reduced-motion:reduce){.prog-steps .now>i{animation:none;border-top-color:var(--accent)}.prog .chev,.prog-regions span{transition:none}}

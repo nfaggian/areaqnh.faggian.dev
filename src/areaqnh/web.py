@@ -5,15 +5,27 @@ A small standard-library HTTP server. It serves the static page in
 the solver on the live ECMWF forecast, a named past-event example or a
 synthetic test scenario, and returns the messages, the band polygons,
 isobars and the verification report.
+
+A request that accepts ``application/x-ndjson`` gets the same answer with
+progress on the way: one JSON object a line as things happen (see
+:mod:`areaqnh.progress`), then ``{"event": "result", "data": ...}`` or
+``{"event": "error", "error": ..., "stage": ...}`` as the last line. Each
+request has its own solve, so two tabs don't mix, and a solve whose client
+has gone away is stopped.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
+import contextvars
 import csv
 import io
 import json
 import mimetypes
+import queue
+import threading
+import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -23,7 +35,7 @@ import shapely
 from contourpy import LineType, contour_generator
 from shapely.geometry import mapping, shape
 
-from . import examples, sources, synthetic, trace, zones
+from . import examples, progress, sources, synthetic, trace, zones
 from .explain import explain
 from .labels import add_label_points
 from .scoring import SplitWeights
@@ -153,6 +165,8 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
     if window not in windows:
         raise BadRequest("pick the current window or one of the next two")
     end = window + np.timedelta64(3, "h")
+    progress.emit("regions", areas=_areas_geojson(areas))
+    progress.stage("forecast")
     try:
         fld = fetch_field(sources.bbox_of(areas), window, end, res=float(req.get("res", 0.5)))
     except BadRequest:
@@ -161,6 +175,7 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
         raise BadRequest(f"Live forecast unavailable: {exc}.") from exc
     obs_note = None
     if req.get("refresh_obs"):
+        progress.stage("stations")
         states = req.get("states") or list(sources.ALL_STATES)
         try:
             got = fetch_obs(states)
@@ -170,6 +185,7 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
                 obs_note += " Missing: " + "; ".join(got.failed) + "."
         except Exception:  # noqa: BLE001
             obs_note = "Could not reach the BoM observations server."
+            progress.emit("note", text=obs_note)
     obs = []
     if LIVE_OBS_CSV.exists():
         obs = _parse_obs(LIVE_OBS_CSV.read_text())
@@ -310,7 +326,10 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         synthetic_obs = False
         source = "live"
     else:
+        progress.stage("forecast")
+        progress.emit("detail", text="Loading the forecast saved with the page")
         fld, areas, obs, synthetic_obs = _load_inputs(req)
+        progress.emit("regions", areas=_areas_geojson(areas))
         source = "example" if req.get("example") else "synthetic"
         windows = _available_windows(fld)
         if not windows:
@@ -340,6 +359,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
     # does not change the forecast (see areaqnh.trace).
     with trace.recording() as record:
         sol = solve(fld, areas, window, tol=5 - margin, points=gaz, weights=weights)
+    progress.stage("page")
     steps = explain(sol, fld, areas, record, tol=5 - margin)
     geo = add_label_points(sol.to_geojson())
     end = window + np.timedelta64(3, "h")
@@ -469,11 +489,80 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             req = json.loads(self.rfile.read(length))
-            self._json(HTTPStatus.OK, run(req))
+            if NDJSON in (self.headers.get("Accept") or ""):
+                self._stream(req)
+            else:
+                self._json(HTTPStatus.OK, run(req))
         except BadRequest as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except json.JSONDecodeError:
             self._json(HTTPStatus.BAD_REQUEST, {"error": "request is not JSON"})
+
+
+    def _stream(self, req: dict) -> None:
+        """Answer with progress, one JSON line at a time, then the result."""
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", NDJSON)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")  # a proxy must not hold the lines back
+        self.end_headers()
+        # The solve runs on a thread of its own and this one writes, so a
+        # slow connection never holds the solver up.
+        events: queue.SimpleQueue = queue.SimpleQueue()
+        gone = threading.Event()
+        ctx = contextvars.copy_context()
+        threading.Thread(target=ctx.run, args=(_solve_for_stream, req, events, gone), daemon=True).start()
+        try:
+            while True:
+                try:
+                    lines = [events.get(timeout=KEEP_ALIVE_S)]
+                except queue.Empty:
+                    # Nothing new. An empty line is how a closed tab is
+                    # noticed while a download or a hard region takes a while.
+                    self.wfile.write(b"\n")
+                    continue
+                with contextlib.suppress(queue.Empty):
+                    while True:
+                        lines.append(events.get_nowait())
+                self.wfile.write(b"".join(json.dumps(e).encode() + b"\n" for e in lines if e is not None))
+                if lines[-1] is None:
+                    return
+        except OSError:
+            gone.set()  # the page was closed or has asked for something else
+
+
+NDJSON = "application/x-ndjson"
+KEEP_ALIVE_S = 1.0
+
+
+def _solve_for_stream(req: dict, events: queue.SimpleQueue, gone: threading.Event) -> None:
+    """Run one request, putting its progress and then its answer in ``events``.
+
+    ``None`` marks the end. The solve stops at its next event once ``gone``
+    is set.
+    """
+    stage = None
+
+    def report(event: dict) -> None:
+        nonlocal stage
+        if gone.is_set():
+            raise progress.Cancelled
+        if event["event"] == "stage":
+            stage = event["stage"]
+        events.put(event)
+
+    try:
+        with progress.reporting(report):
+            events.put({"event": "result", "data": run(req)})
+    except progress.Cancelled:
+        pass
+    except BadRequest as exc:
+        events.put({"event": "error", "error": str(exc), "stage": stage})
+    except Exception as exc:  # noqa: BLE001 - the page says which stage failed
+        traceback.print_exc()
+        events.put({"event": "error", "error": f"The solver stopped: {exc or type(exc).__name__}", "stage": stage})
+    finally:
+        events.put(None)
 
 
 LIVE_GRID = "0.25"

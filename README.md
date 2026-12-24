@@ -124,6 +124,13 @@ issued values, forecast isobars, zone outlines and stations.
   offline, plus optional [OpenFreeMap](https://openfreemap.org) vector
   tiles, which need internet and WebGL.
 - **Timeline:** hour by hour through the window, with a play button.
+- **Progress:** while it works, the page lists each stage: the forecast
+  download (source, MB received, any source that failed), station
+  observations, values for each region, split lines and neighbours, and
+  the final checks. Every region has a tile and fills in on the map as it
+  is solved. All of it is reported by the code as it runs, not estimated,
+  and stays under "How this solve went" afterwards. Asking for something
+  else, or closing the page, stops the solve under way.
 - **Message:** the BoM-style message with a Copy button, each zone's
   values and worst error, and verification against observations.
 - **Solver tab:** how the solver reached one zone's forecast, in seven
@@ -140,6 +147,9 @@ issued values, forecast isobars, zone outlines and stations.
   Settings bar.
 
 The server listens on 127.0.0.1 unless `--host` says otherwise.
+`POST /api/solve` answers with one JSON object, or, for a request that
+accepts `application/x-ndjson`, with a line of JSON for each step and the
+same object in the last line.
 
 ## Options
 
