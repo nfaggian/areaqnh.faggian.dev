@@ -44,6 +44,7 @@ import shapely
 from shapely.geometry import LineString, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from . import _native
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point
 from .snapping import NM_KM, SplitPart, _faces, _km_to_deg, _open_cutter, circle_text
@@ -244,35 +245,57 @@ def _fine_points(grid, step: float, detail: int = 1):
     return got
 
 
-def _slab_stats(fam: _Family, f_cells, hi, lo, mid, margin_deg: float):
+def _slab_stats(fam: _Family, f_cells, hi, lo, mid, margin_deg: float, depth=None, k: int = 0):
     """Per place between consecutive levels: highest, lowest, count and sum of ``mid``.
 
     A cell counts towards every slab within ``margin_deg`` of it, for the
     highest and lowest: the field between sample points is no higher or
     lower than the sample points round it, and a split line is checked
     where it runs between them.
+
+    With ``depth`` (each cell's, 0 to ``k``) the four come back as ``k``
+    rows instead: row ``q`` is for the cells deeper than ``q``. One pass
+    over the cells does for every depth.
     """
     levels = np.asarray(fam.levels, dtype=float)
     n = levels.size + 1
     m = (margin_deg + fam.slack) * fam.margin_scale
-
-    def slab(f):
-        # The levels are evenly spaced: the number of levels at or below f.
-        return np.clip(np.floor((f - levels[0]) / fam.width).astype(int) + 1, 0, n - 1)
-
-    if levels.size:
-        s, s_lo, s_hi = slab(f_cells), slab(f_cells - m), slab(f_cells + m)
+    rows = 1 if depth is None else k + 1
+    if _native.lib is not None and levels.size:
+        given = [np.ascontiguousarray(a, dtype=float) for a in (f_cells, hi, lo, mid)]
+        deep = None if depth is None else np.ascontiguousarray(depth, dtype=np.int64)
+        out = np.empty((4, rows, n))
+        _native.lib.slab_stats(
+            *[_native.address(a) for a in given], _native.address(deep), given[0].size,
+            levels[0], fam.width, m, n, rows - 1, *[_native.address(a) for a in out],
+        )
     else:
-        s = s_lo = s_hi = np.zeros(f_cells.size, dtype=int)
-    H = np.full(n, -np.inf)
-    L = np.full(n, np.inf)
-    for d in range(int((s_hi - s_lo).max()) + 1 if f_cells.size else 0):
-        at = np.minimum(s_lo + d, s_hi)
-        np.maximum.at(H, at, hi)
-        np.minimum.at(L, at, lo)
-    count = np.bincount(s, minlength=n).astype(float)
-    total = np.bincount(s, weights=mid, minlength=n)
-    return H, L, count, total
+
+        def slab(f):
+            # The levels are evenly spaced: the number of levels at or below f.
+            return np.clip(np.floor((f - levels[0]) / fam.width).astype(int) + 1, 0, n - 1)
+
+        if levels.size:
+            s, s_lo, s_hi = slab(f_cells), slab(f_cells - m), slab(f_cells + m)
+        else:
+            s = s_lo = s_hi = np.zeros(f_cells.size, dtype=int)
+        row = 0 if depth is None else np.asarray(depth) * n
+        H = np.full(rows * n, -np.inf)
+        L = np.full(rows * n, np.inf)
+        for d in range(int((s_hi - s_lo).max()) + 1 if f_cells.size else 0):
+            at = row + np.minimum(s_lo + d, s_hi)
+            np.maximum.at(H, at, hi)
+            np.minimum.at(L, at, lo)
+        count = np.bincount(row + s, minlength=rows * n).astype(float)
+        total = np.bincount(row + s, weights=mid, minlength=rows * n)
+        out = np.stack([H, L, count, total]).reshape(4, rows, n)
+    if depth is None:
+        return tuple(out[:, 0])
+    # The cells deeper than q: rows q + 1 and on, taken together.
+    return tuple(
+        op.accumulate(a[::-1], axis=0)[::-1][1:]
+        for op, a in zip((np.maximum, np.minimum, np.add, np.add), out)
+    )
 
 
 def _value_axis(H, L, tol, max_diff):
@@ -316,6 +339,18 @@ def _strip_table(H, L, count, total, nb_lo, nb_hi, tol, max_diff, mode, V, n_all
     """
     S = H.size
     nV = V.size
+    if _native.lib is not None:
+        given = [np.ascontiguousarray(a, dtype=float) for a in (H, L, count, total, nb_lo, nb_hi)]
+        moves = np.array(_steps(mode, max_diff), dtype=np.int32)
+        a, b, bonus = (0, 0, None) if block is None else block
+        bonus = None if bonus is None else np.ascontiguousarray(bonus, dtype=float)
+        dp, arg = np.empty((S + 1, nV)), np.empty((S + 1, nV), dtype=np.int64)
+        done = _native.lib.strip_table(
+            S, nV, *[_native.address(g) for g in given], tol, _native.address(moves), moves.size,
+            float(V[0]), float(n_all), VALUE_COST, a, b, *[_native.address(g) for g in (bonus, dp, arg)],
+        )
+        if done:
+            return dp, arg
     INF = float("inf")
     cn = np.concatenate([[0.0], np.cumsum(count)])
     cm = np.concatenate([[0.0], np.cumsum(total)])
@@ -693,21 +728,27 @@ def strip_piece(
             nb_r = neighbour_bounds(ring_fam)
             m_r = (margin + ring_fam.slack) * ring_fam.margin_scale
             tables = {}
-            for nm in NESTED_RADII_NM:
-                if nm not in ring_fam.nm:
-                    continue
+            open_nm = [nm for nm in NESTED_RADII_NM if nm in ring_fam.nm]
+            # How many of those circles each cell is outside of, so that one
+            # pass per direction of lines gives the cells outside each.
+            reaches = np.array([ring_fam.levels[ring_fam.nm.index(nm)] - m_r for nm in open_nm])
+            depth = np.searchsorted(reaches, f_r, side="left")
+            beyond: dict = {}
+            for q, nm in enumerate(open_nm):
                 k = ring_fam.nm.index(nm) + 1  # circles drawn; the last is the outermost
                 radius = ring_fam.levels[k - 1]
-                outside = f_r > radius - m_r
-                if not outside.any():
+                if not (depth > q).any():
                     continue
-                ox, oy = cx[outside], cy[outside]
-                for line_fam in line_fams:
+                for li, line_fam in enumerate(line_fams):
                     if not line_fam.levels:
                         continue
-                    H, L, count, total = _slab_stats(
-                        line_fam, line_fam.f(ox, oy), hi[outside], lo[outside], mid[outside], margin
-                    )
+                    if li not in beyond:
+                        beyond[li] = _slab_stats(
+                            line_fam, line_fam.f(cx, cy), hi, lo, mid, margin, depth, len(open_nm)
+                        )
+                    H, L, count, total = (a[q] for a in beyond[li])
+                    if (np.ceil(H - tol - 1e-9) > np.floor(L + tol + 1e-9)).any():
+                        continue  # a place between two lines that no whole value fits
                     levels = np.asarray(line_fam.levels)
                     at = float(line_fam.f(ring_fam.cx, ring_fam.cy))
                     reach = radius * math.hypot(ring_fam.dx * line_fam.nx, ring_fam.dy * line_fam.ny)

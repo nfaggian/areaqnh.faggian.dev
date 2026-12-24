@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1144,6 +1145,10 @@ def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
     return out
 
 
+BREAKS_RULE = "accuracy or neighbour rule"
+"""In the record: why a drawing was dropped before it was scored."""
+
+
 def _snap_parts(
     grid: _AreaGrid, piece: Piece, bands, contour_parts, points, tol, max_diff, weights=None,
     logs: list | None = None, guide: str = "isobars",
@@ -1165,6 +1170,7 @@ def _snap_parts(
     score or the rule it broke, goes in a log appended to ``logs``.
     """
     from .message import plan
+    from .pointtest import UNKNOWN, PointTest
     from .snapping import (
         RING_LINE_ANGLES,
         SNAP_RADII_KM,
@@ -1223,7 +1229,7 @@ def _snap_parts(
         With ``beat`` (the best score so far), also ``None`` for a drawing
         that does not score lower than it by more than 1e-9.
         """
-        why[0], why[1], why[2] = "accuracy or neighbour rule", None, None
+        why[0], why[1], why[2] = BREAKS_RULE, None, None
         use_polys = polys if len(use_values) == len(polys) else (
             polys + empty_polys[: len(use_values) - len(polys)]
         )
@@ -1300,8 +1306,25 @@ def _snap_parts(
         why[0] = None
         return score, (issued, list(out.lines), labels, texts, cutters)
 
+    # Most drawings break the tolerance, or could not score lower than one
+    # already held: test them on the low-level points first, and cut the area
+    # up only for the rest (see :mod:`areaqnh.pointtest`). The record needs
+    # the score of every drawing that holds, so with it on only those that
+    # break the tolerance are left undrawn.
+    test = None
+
+    def bound(parts, use_values):
+        """What the drawing's score is not under; ``None`` when it breaks the tolerance."""
+        nonlocal test
+        if use_values != values:
+            return UNKNOWN
+        if test is None:
+            test = PointTest(grid, piece.start, piece.end, zone, values, tol, w, scores=log is None)
+        return test.check(parts)
+
     for shapes, modes in tiers:
         best, best_score, best_args = None, None, None
+        held_back = []  # (bound, parts, values, args) of drawings not drawn yet
         for simplify_deg, max_points in shapes:
             for radius in radii:
                 for ring_mode, angle in modes:
@@ -1341,14 +1364,37 @@ def _snap_parts(
                     if key in seen:
                         continue
                     seen.add(key)
+                    least = bound(parts, use_values)
+                    if least is None:
+                        if log is not None:
+                            log.add(ring_mode, parts, use_values, None, BREAKS_RULE, "drawn")
+                        continue
+                    if log is None:
+                        held_back.append((least, parts, use_values, args))
+                        continue
                     got = evaluate(parts, use_values, best_score)
-                    if log is not None:
-                        k = log.add(ring_mode, parts, use_values, why[1], why[0], "drawn", why[2])
+                    k = log.add(ring_mode, parts, use_values, why[1], why[0], "drawn", why[2])
                     if got is not None and (best_score is None or got[0] < best_score - 1e-9):
                         best_score, best = got
                         best_args = args
-                        if log is not None:
-                            log.chosen = k
+                        log.chosen = k
+        if held_back:
+            # Draw the most promising first, until no other could score as
+            # low as the lowest found. Then take them in the order they were
+            # tried, as drawing every one in turn would.
+            drawn, lowest = {}, math.inf
+            for n in sorted(range(len(held_back)), key=lambda n: held_back[n][0]):
+                least, parts, use_values, _ = held_back[n]
+                if least > lowest + 1e-6:
+                    break
+                got = evaluate(parts, use_values, lowest + 1e-6)
+                if got is not None:
+                    drawn[n] = got
+                    lowest = min(lowest, got[0])
+            for n in sorted(drawn):
+                if best_score is None or drawn[n][0] < best_score - 1e-9:
+                    best_score, best = drawn[n]
+                    best_args = held_back[n][3]
         if best is None:
             continue
         if points is None:
@@ -1381,6 +1427,11 @@ def _snap_parts(
                     if key in seen:
                         continue
                     seen.add(key)
+                    least = bound(parts, values)
+                    if least is None or (log is None and least >= best_score):
+                        if log is not None:
+                            log.add(ring_mode, parts, values, None, BREAKS_RULE, "corner moved")
+                        continue
                     got = evaluate(parts, beat=best_score)
                     if log is not None:
                         k = log.add(ring_mode, parts, values, why[1], why[0], "corner moved", why[2])
