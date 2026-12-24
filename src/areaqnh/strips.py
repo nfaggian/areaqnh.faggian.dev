@@ -519,6 +519,18 @@ NESTED_RADII_NM = (30, 60, 100, 150, 200, 250, 300, 400)
 MANY_BANDS = 5
 """Circles in more bands than this are tried again on finer radius steps."""
 
+SEARCH_MINUTES = 15
+"""How far from the low, in minutes each way, :func:`_searched_centres` looks for a centre."""
+
+SEARCH_NEAR_NM = 100
+"""Circles have to fit out to here; farther out, lines can take over from them."""
+
+SEARCH_RADII_NM = tuple(range(50, 310, 10))
+"""Outermost circles tried inside a strip between lines, round a centre looked for this way."""
+
+SEARCH_DIRECTIONS = 36
+"""Directions of the lines tried round those circles."""
+
 MAX_DRAWINGS = 8
 """Plans drawn and checked in full, cheapest first, before the next shape is tried."""
 
@@ -594,6 +606,7 @@ def strip_piece(
     make_piece,
     circles: bool = True,
     workers: int | None = None,
+    search_centre: bool = False,
 ):
     """A forecast for one area and period as strips, or ``None``.
 
@@ -608,6 +621,12 @@ def strip_piece(
     first circles alone, then circles round the low inside one strip of a
     set of lines (far from a cyclone the QNH no longer follows circles
     round it).
+
+    With ``search_centre`` only circles are tried, a nautical mile apart
+    round centres looked for minute by minute (:func:`_searched_centres`).
+    That is slower: it is for an area nothing else gives a forecast.
+    Circles inside lines are then tried out to every tenth mile and with
+    lines in every direction 5 degrees apart.
     """
     if workers is None:
         workers = min(os.cpu_count() or 1, 4)
@@ -780,7 +799,8 @@ def strip_piece(
                     )
                 return tables[ring_mode]
 
-            open_nm = [nm for nm in NESTED_RADII_NM if nm in ring_fam.nm]
+            radii_nm = SEARCH_RADII_NM if search_centre else NESTED_RADII_NM
+            open_nm = [nm for nm in radii_nm if nm in ring_fam.nm]
             if not open_nm or not live_lines:
                 continue
             reaches = np.array([ring_fam.levels[ring_fam.nm.index(nm)] - m_r for nm in open_nm])
@@ -882,13 +902,36 @@ def strip_piece(
                         plans.append((cost, len(plans), pl, None))
         return first_drawn(plans)
 
-    def line_families(detail: int):
+    def line_families(detail: int, directions: int = LINE_DIRECTIONS):
         width = step / (SLABS_PER_STEP * detail)
-        return [_Lines(math.pi * k / LINE_DIRECTIONS, width, area) for k in range(LINE_DIRECTIONS)]
+        return [_Lines(math.pi * k / directions, width, area) for k in range(directions)]
 
     # Lines first, then circles; each first on the usual lattice of places
     # for a line, then (a field that changes fast in time leaves little
     # room, and a line must then sit just so) on a finer one.
+    if search_centre:
+        x, y, hi, lo, _, margin = sample(2)
+
+        def misfit(cx: float, cy: float) -> tuple[int, bool, float]:
+            """Places between circles that no value fits near the centre, then anywhere; the widest range near."""
+            fam = _Circles(cx, cy, "", area, 1)
+            if not fam.levels:
+                return SEARCH_NEAR_NM, True, math.inf
+            H, L, _, _ = _slab_stats(fam, fam.f(x, y), hi, lo, (hi + lo) / 2, margin)
+            nb_lo, nb_hi = neighbour_bounds(fam)
+            low, high = np.maximum(np.ceil(H - tol - 1e-9), nb_lo), np.minimum(np.floor(L + tol + 1e-9), nb_hi)
+            near = np.append(True, np.asarray(fam.nm) < SEARCH_NEAR_NM) & np.isfinite(H)
+            none = low > high
+            return int(none[near].sum()), bool(none.any()), float((H - L)[near].max()) if near.any() else 0.0
+
+        for lon, lat in low_centres(grid.fld, area, start, end):
+            found = [(misfit(*c), _Circles(*c, format_point(*c), area, 1)) for c in _searched_centres(lon, lat, misfit)]
+            got = one_family([fam for (_, off, _), fam in found if not off], 2)
+            if got is None:
+                got = nested(line_families(2, SEARCH_DIRECTIONS), [fam for (bad, _, _), fam in found if not bad][:2], 2)
+            if got is not None:
+                return got
+        return None
     for detail in (1, 2):
         got = one_family(line_families(detail), detail)
         if got is not None:
@@ -926,6 +969,36 @@ def strip_piece(
     if got is None:
         got = nested(line_families(1), ring_families(2, best_only=True), 2)
     return got
+
+
+def _searched_centres(lon: float, lat: float, misfit, keep: int = 4) -> list[tuple[float, float]]:
+    """The ``keep`` centres near a low with the least ``misfit(cx, cy)``, best first.
+
+    Round a cyclone the QNH can change by the whole tolerance within a few
+    miles, so whether circles fit can turn on a minute or two of the
+    centre, less than :func:`_tuned_centres` can tell apart. Every third
+    minute within :data:`SEARCH_MINUTES` of the low is judged, then every
+    minute round the ``keep`` best of those.
+    """
+    x0, y0 = round(lon * 60), round(lat * 60)
+    judged: dict[tuple[int, int], tuple] = {}
+
+    def judge(ox: int, oy: int) -> None:
+        if (ox, oy) not in judged:
+            judged[(ox, oy)] = misfit((x0 + ox) / 60, (y0 + oy) / 60)
+
+    def best():
+        return sorted(judged, key=lambda o: (judged[o], abs(o[0]) + abs(o[1]), o))[:keep]
+
+    reach = range(-SEARCH_MINUTES, SEARCH_MINUTES + 1, 3)
+    for oy in reach:
+        for ox in reach:
+            judge(ox, oy)
+    for ox, oy in best():
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                judge(ox + dx, oy + dy)
+    return [((x0 + ox) / 60, (y0 + oy) / 60) for ox, oy in best()]
 
 
 def _tuned_centres(lon, lat, x, y, hi, lo, tol, step, keep: int = 2) -> list[tuple[float, float]]:
