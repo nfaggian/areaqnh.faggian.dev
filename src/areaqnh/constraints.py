@@ -20,19 +20,23 @@ class InfeasibleError(RuntimeError):
         self.node = node
 
 
-def propagate(
-    bounds: dict[Hashable, list[int]],
-    edges: Iterable[tuple[Hashable, Hashable]],
-    max_diff: int,
-) -> None:
-    """Tighten ``bounds`` in place; raise :class:`InfeasibleError` if empty."""
+def _build_adj(edges: Iterable[tuple[Hashable, Hashable]]) -> dict[Hashable, set[Hashable]]:
     adj: dict[Hashable, set[Hashable]] = defaultdict(set)
     for a, b in edges:
         if a != b:
             adj[a].add(b)
             adj[b].add(a)
-    queue = deque(bounds)
-    queued = set(bounds)
+    return adj
+
+
+def _propagate_from(
+    bounds: dict[Hashable, list[int]],
+    adj: dict[Hashable, set[Hashable]],
+    max_diff: int,
+    seeds: Iterable[Hashable],
+) -> None:
+    queue = deque(seeds)
+    queued = set(queue)
     while queue:
         x = queue.popleft()
         queued.discard(x)
@@ -54,6 +58,15 @@ def propagate(
                     queued.add(y)
 
 
+def propagate(
+    bounds: dict[Hashable, list[int]],
+    edges: Iterable[tuple[Hashable, Hashable]],
+    max_diff: int,
+) -> None:
+    """Tighten ``bounds`` in place; raise :class:`InfeasibleError` if empty."""
+    _propagate_from(bounds, _build_adj(edges), max_diff, bounds)
+
+
 def assign(
     bounds: Mapping[Hashable, tuple[int, int]],
     preferred: Mapping[Hashable, int],
@@ -67,16 +80,17 @@ def assign(
     first) and the remaining bounds are re-propagated after each choice, so
     a feasible system always yields a feasible assignment.
     """
-    edges = list(edges)
+    adj = _build_adj(edges)
     work = {k: [int(v[0]), int(v[1])] for k, v in bounds.items()}
-    propagate(work, edges, max_diff)
+    _propagate_from(work, adj, max_diff, work)
     if order is None:
         order = sorted(work, key=lambda k: (work[k][1] - work[k][0], str(k)))
     result: dict[Hashable, int] = {}
     for node in order:
         lo, hi = work[node]
         value = min(max(preferred[node], lo), hi)
-        work[node] = [value, value]
-        propagate(work, edges, max_diff)
+        if work[node] != [value, value]:
+            work[node] = [value, value]
+            _propagate_from(work, adj, max_diff, (node,))
         result[node] = value
     return result

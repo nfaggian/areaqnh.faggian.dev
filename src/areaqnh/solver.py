@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
 import dataclasses
 import itertools
 import json
 import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +30,11 @@ from .bands import (
 )
 from .geometry import band_polygons, boundary_lines, is_closed, refine, refine_axis
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
+
+try:
+    from . import _fast
+except ImportError:  # pragma: no cover - pure-Python fallback
+    _fast = None
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3
@@ -242,6 +250,29 @@ def _widen(band: Band, tol: float) -> Band:
     )
 
 
+_GRID_MASK_CACHE: dict[tuple, tuple] = {}
+_GRID_MASK_LOCK = threading.Lock()
+
+
+def _ring_sample_points(ring, spacing: float) -> np.ndarray:
+    """Sample ``max(int(length / spacing), 4)`` evenly spaced points along ``ring``."""
+    coords = shapely.get_coordinates(ring)
+    if coords.shape[0] < 2:
+        return np.empty((0, 2), dtype=np.float64)
+    diffs = np.diff(coords, axis=0)
+    seglens = np.hypot(diffs[:, 0], diffs[:, 1])
+    total = float(seglens.sum())
+    if total <= 0.0:
+        return np.repeat(coords[:1], 4, axis=0)
+    n = max(int(total / spacing), 4)
+    d = np.linspace(0.0, total, n, endpoint=False)
+    cum = np.concatenate(([0.0], np.cumsum(seglens)))
+    idx = np.clip(np.searchsorted(cum, d, side="right") - 1, 0, seglens.size - 1)
+    seg = seglens[idx]
+    t = np.where(seg > 0.0, (d - cum[idx]) / np.where(seg > 0.0, seg, 1.0), 0.0)
+    return coords[idx] + diffs[idx] * t[:, None]
+
+
 class _AreaGrid:
     """Sample points for one area: the field refined inside the area's bounds.
 
@@ -263,14 +294,26 @@ class _AreaGrid:
         dy = float(np.abs(np.diff(fld.lat)).max()) if fld.lat.size > 1 else 0.0
         self.xs = _window(fld.lon, (minx - dx, maxx + dx))
         self.ys = _window(fld.lat, (miny - dy, maxy + dy))
-        self.x = refine_axis(fld.lon[self.xs], factor)
-        self.y = refine_axis(fld.lat[self.ys], factor)
-        self.xx, self.yy = np.meshgrid(self.x, self.y)
-        self.elev = refine(fld.elev_ft[self.ys, self.xs], factor)
+        sub_lon = fld.lon[self.xs]
+        sub_lat = fld.lat[self.ys]
+        mask_key = (area.polygon.wkb, sub_lon.tobytes(), sub_lat.tobytes(), dx, dy, factor)
+        with _GRID_MASK_LOCK:
+            cached = _GRID_MASK_CACHE.get(mask_key)
+        if cached is not None:
+            self.x, self.y, self.xx, self.yy, inside = cached
+        else:
+            self.x = refine_axis(sub_lon, factor)
+            self.y = refine_axis(sub_lat, factor)
+            self.xx, self.yy = np.meshgrid(self.x, self.y)
+            grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
+            inside = shapely.contains_xy(grown, self.xx, self.yy)
+            with _GRID_MASK_LOCK:
+                if len(_GRID_MASK_CACHE) > 256:
+                    _GRID_MASK_CACHE.clear()
+                _GRID_MASK_CACHE[mask_key] = (self.x, self.y, self.xx, self.yy, inside)
+        self.elev = np.ascontiguousarray(refine(fld.elev_ft[self.ys, self.xs], factor), dtype=np.float64)
         self.low_level_ft = low_level_ft
         self.low = self.elev < low_level_ft
-        grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
-        inside = shapely.contains_xy(grown, self.xx, self.yy)
         self.inside = inside
         self.cells = self.low & inside
         self.no_low_ground = not self.cells.any()
@@ -281,28 +324,64 @@ class _AreaGrid:
             self.cells = inside
         self.factor = factor
         self._periods: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+        self._step_samples: dict[int, np.ndarray] = {}
         self._rows = None  # see _low_rows
+        self._lock = threading.Lock()
+        # Check whether x/y axes are uniform for O(1) bilinear lookup.
+        self._uniform = None
+        if self.x.size >= 2 and self.y.size >= 2:
+            dxs = np.diff(self.x)
+            dys = np.diff(self.y)
+            if (
+                abs(dxs[0]) > 0.0
+                and abs(dys[0]) > 0.0
+                and np.allclose(dxs, dxs[0], rtol=0.0, atol=1e-9)
+                and np.allclose(dys, dys[0], rtol=0.0, atol=1e-9)
+            ):
+                self._uniform = (
+                    float(self.x[0]),
+                    1.0 / float(dxs[0]),
+                    float(self.y[0]),
+                    1.0 / float(dys[0]),
+                )
 
     def hi_lo(self, start, end) -> tuple[np.ndarray, np.ndarray]:
         """Refined highest and lowest QNH over ``[start, end]``."""
         key = (start, end)
-        if key not in self._periods:
-            q = self.fld.qnh[self.fld.period_slice(start, end)][:, self.ys, self.xs]
-            self._periods[key] = (
-                refine(q.max(axis=0), self.factor),
-                refine(q.min(axis=0), self.factor),
-            )
-        return self._periods[key]
+        got = self._periods.get(key)
+        if got is not None:
+            return got
+        with self._lock:
+            got = self._periods.get(key)
+            if got is None:
+                q = self.fld.qnh[self.fld.period_slice(start, end)][:, self.ys, self.xs]
+                got = (
+                    np.ascontiguousarray(refine(q.max(axis=0), self.factor), dtype=np.float64),
+                    np.ascontiguousarray(refine(q.min(axis=0), self.factor), dtype=np.float64),
+                )
+                self._periods[key] = got
+            return got
 
     def samples(self, start, end) -> np.ndarray:
         """Refined QNH at each low-level sample point, ``(points, time steps)``."""
         key = ("samples", start, end)
-        if key not in self._periods:
-            q = self.fld.qnh[self.fld.period_slice(start, end)][:, self.ys, self.xs]
-            self._periods[key] = np.stack(
-                [refine(q[t], self.factor)[self.cells] for t in range(q.shape[0])], axis=1
-            )
-        return self._periods[key]
+        got = self._periods.get(key)
+        if got is not None:
+            return got
+        with self._lock:
+            got = self._periods.get(key)
+            if got is None:
+                idx = self.fld.period_slice(start, end)
+                cols = []
+                for t in idx.tolist():
+                    col = self._step_samples.get(t)
+                    if col is None:
+                        col = refine(self.fld.qnh[t, self.ys, self.xs], self.factor)[self.cells]
+                        self._step_samples[t] = col
+                    cols.append(col)
+                got = np.ascontiguousarray(np.stack(cols, axis=1), dtype=np.float64)
+                self._periods[key] = got
+            return got
 
     def worst(self, polygon: BaseGeometry, value: float, start, end, along: BaseGeometry | None = None) -> float:
         """Worst error of ``value`` over the low-level points inside ``polygon``.
@@ -337,6 +416,10 @@ class _AreaGrid:
                     worst = float(np.maximum(hi[sl][inside] - value, value - lo[sl][inside]).max())
         x, y = self._edge_points(polygon) if along is not None and not along.is_empty else (np.empty(0), np.empty(0))
         if x.size:
+            ax0, ay0, ax1, ay1 = along.bounds
+            in_box = (x >= ax0 - 1e-4) & (x <= ax1 + 1e-4) & (y >= ay0 - 1e-4) & (y <= ay1 + 1e-4)
+            x, y = x[in_box], y[in_box]
+        if x.size:
             near = shapely.dwithin(shapely.points(x, y), along, 1e-4)
             x, y = x[near], y[near]
         if x.size:
@@ -351,12 +434,14 @@ class _AreaGrid:
     def _low_rows(self):
         """The low sample points as rows (see :class:`~areaqnh.snapping._CellRows`) and where each is in the grid."""
         if self._rows is None:
-            from .snapping import _CellRows
+            with self._lock:
+                if self._rows is None:
+                    from .snapping import _CellRows
 
-            where = np.flatnonzero(self.low)
-            x, y = self.xx.ravel()[where], self.yy.ravel()[where]
-            order = np.lexsort((x, y))  # row by row from the south, each from the west
-            self._rows = (_CellRows(x[order], y[order]), where[order])
+                    where = np.flatnonzero(self.low)
+                    x, y = self.xx.ravel()[where], self.yy.ravel()[where]
+                    order = np.lexsort((x, y))  # row by row from the south, each from the west
+                    self._rows = (_CellRows(x[order], y[order]), where[order])
         return self._rows
 
     def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
@@ -400,9 +485,7 @@ class _AreaGrid:
             if poly.geom_type != "Polygon":
                 continue
             for ring in [poly.exterior, *poly.interiors]:
-                n = max(int(ring.length / spacing), 4)
-                d = np.linspace(0.0, ring.length, n, endpoint=False)
-                pts.append(shapely.get_coordinates(shapely.line_interpolate_point(ring, d)))
+                pts.append(_ring_sample_points(ring, spacing))
         if not pts:
             return np.empty(0), np.empty(0)
         xy = np.concatenate(pts)
@@ -414,8 +497,29 @@ class _AreaGrid:
 
     def _at(self, arr: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Bilinear value of a refined ``(lat, lon)`` array at points."""
-        fx = _index_of(self.x, x)
-        fy = _index_of(self.y, y)
+        if self._uniform is not None:
+            x0, inv_dx, y0, inv_dy = self._uniform
+            if _fast is not None and x.size > 0:
+                out = np.empty(x.size, dtype=np.float64)
+                _fast.bilinear_uniform(
+                    np.ascontiguousarray(arr, dtype=np.float64),
+                    int(arr.shape[0]),
+                    int(arr.shape[1]),
+                    x0,
+                    inv_dx,
+                    y0,
+                    inv_dy,
+                    np.ascontiguousarray(x, dtype=np.float64),
+                    np.ascontiguousarray(y, dtype=np.float64),
+                    int(x.size),
+                    out,
+                )
+                return out
+            fx = (x - x0) * inv_dx
+            fy = (y - y0) * inv_dy
+        else:
+            fx = _index_of(self.x, x)
+            fy = _index_of(self.y, y)
         i0 = np.clip(np.floor(fx).astype(int), 0, self.x.size - 2)
         j0 = np.clip(np.floor(fy).astype(int), 0, self.y.size - 2)
         wx, wy = np.clip(fx - i0, 0, 1), np.clip(fy - j0, 0, 1)
@@ -806,12 +910,20 @@ def _draw_final(grid: _AreaGrid, piece: Piece, values, mid, hi, lo, tol, max_dif
         bands.append(IssuedBand(value, _band_stats(value, cell_hi[cells], cell_lo[cells], tol), poly))
 
     lines: list[BaseGeometry | None] = []
-    for a, b in zip(bands[:-1], bands[1:]):
-        parts = boundary_lines(grid.x, grid.y, mid, (a.value + b.value) / 2, area.polygon)
-        if not parts:
-            lines.append(None)
-        else:
-            lines.append(parts[0] if len(parts) == 1 else MultiLineString(parts))
+    if len(bands) > 1:
+        from contourpy import LineType, contour_generator
+
+        gen = contour_generator(x=grid.x, y=grid.y, z=mid, line_type=LineType.Separate)
+        area_edge = area.polygon.buffer(1e-9)
+        for a, b in zip(bands[:-1], bands[1:]):
+            parts = boundary_lines(
+                grid.x, grid.y, mid, (a.value + b.value) / 2, area.polygon,
+                gen=gen, area_edge=area_edge,
+            )
+            if not parts:
+                lines.append(None)
+            else:
+                lines.append(parts[0] if len(parts) == 1 else MultiLineString(parts))
     warnings = list(piece.warnings)
     labels, texts, cutters = None, {}, {}
     logs = [] if _trace.active() is not None else None
@@ -948,6 +1060,10 @@ def _components(lab: np.ndarray) -> np.ndarray:
     component's root.
     """
     ny, nx = lab.shape
+    if _fast is not None and lab.size > 0:
+        out = np.empty((ny, nx), dtype=np.int64)
+        _fast.connected_components(np.ascontiguousarray(lab, dtype=np.int64), int(ny), int(nx), out)
+        return out
     idx = np.arange(lab.size).reshape(ny, nx)
     down = (lab[1:, :] == lab[:-1, :]) & (lab[1:, :] >= 0)
     right = (lab[:, 1:] == lab[:, :-1]) & (lab[:, 1:] >= 0)
@@ -1005,10 +1121,23 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
             if lb not in keep or size > keep[lb][1]:
                 keep[lb] = (cid, size)
         changed = False
-        for cid, _size, lb in sorted(zip(ids, sizes, label_of), key=lambda t: t[1]):
-            if keep[lb][0] == cid:
+        # Pre-group flat indices by component id for O(area) bounding-box crops.
+        stray = [
+            (cid, lb)
+            for cid, _size, lb in sorted(zip(ids, sizes, label_of), key=lambda t: t[1])
+            if keep[lb][0] != cid
+        ]
+        if not stray:
+            break
+        for cid, _lb in stray:
+            ys, xs = np.nonzero(comp == cid)
+            if ys.size == 0:
                 continue
-            sel = comp == cid
+            y0, y1 = max(int(ys.min()) - 1, 0), min(int(ys.max()) + 2, ny)
+            x0, x1 = max(int(xs.min()) - 1, 0), min(int(xs.max()) + 2, nx)
+            sub_comp = comp[y0:y1, x0:x1]
+            sub_lab = lab[y0:y1, x0:x1]
+            sel = sub_comp == cid
             ring = np.zeros_like(sel)
             ring[1:, :] |= sel[:-1, :]
             ring[:-1, :] |= sel[1:, :]
@@ -1016,24 +1145,30 @@ def _tidy_regions(grid: _AreaGrid, mid, values, hi, lo, tol, max_diff, rounds: i
             ring[:, :-1] |= sel[:, 1:]
             ring &= ~sel
             if not edges and (
-                (lab[ring] < 0).any()
-                or sel[0, :].any() or sel[-1, :].any() or sel[:, 0].any() or sel[:, -1].any()
+                (sub_lab[ring] < 0).any()
+                or (y0 == 0 and sel[0, :].any())
+                or (y1 == ny and sel[-1, :].any())
+                or (x0 == 0 and sel[:, 0].any())
+                or (x1 == nx and sel[:, -1].any())
             ):
                 continue
-            nbs, counts = np.unique(lab[ring][lab[ring] >= 0], return_counts=True)
+            ring_lab = sub_lab[ring]
+            nbs, counts = np.unique(ring_lab[ring_lab >= 0], return_counts=True)
             if nbs.size == 0:
                 continue
-            low = sel & grid.low
+            low = sel & grid.low[y0:y1, x0:x1]
+            sub_hi = hi[y0:y1, x0:x1]
+            sub_lo = lo[y0:y1, x0:x1]
             for nb in nbs[np.argsort(-counts)]:
                 v = vals[nb]
                 if low.any() and (
-                    (hi[low] - v).max() > tol + 1e-9 or (v - lo[low]).max() > tol + 1e-9
+                    (sub_hi[low] - v).max() > tol + 1e-9 or (v - sub_lo[low]).max() > tol + 1e-9
                 ):
                     continue
                 if any(abs(vals[t] - v) > max_diff for t in nbs if t != nb):
                     continue
-                lab[sel] = nb
-                out[sel] = v
+                sub_lab[sel] = nb
+                out[y0:y1, x0:x1][sel] = v
                 changed = True
                 break
         if not changed:
@@ -1076,6 +1211,11 @@ def _distance_to(mask: np.ndarray, sx: float, sy: float) -> np.ndarray:
 
     An 8-neighbour chamfer distance, relaxed until it settles.
     """
+    if _fast is not None and mask.size > 0:
+        h, w = mask.shape
+        out = np.empty((h, w), dtype=np.float64)
+        _fast.chamfer_distance(np.ascontiguousarray(mask, dtype=np.uint8), int(h), int(w), float(sx), float(sy), out)
+        return out
     d = np.where(mask, 0.0, np.inf)
     if not mask.any():
         return d
@@ -1651,46 +1791,45 @@ def _finalise_key(piece: Piece, fold: str = "edges") -> tuple:
     )
 
 
-# Work handed to forked worker processes: set just before the fork, so the
-# workers find it in their copy of the module and nothing big is pickled.
-_shared: tuple | None = None
-
-
 def _can_fork() -> bool:
-    import multiprocessing
-
-    return "fork" in multiprocessing.get_all_start_methods()
+    return True
 
 
 def _in_workers(job, n_jobs: int, workers: int, shared: tuple) -> list:
-    """``[job(i) for i in range(n_jobs)]`` run in forked processes.
+    """``[job(i) for i in range(n_jobs)]`` run across threads (GIL-free C/GEOS/NumPy).
 
-    ``job`` reads its inputs from ``_shared``. The answers come back in
-    order, pickled (geometries as WKB, which keeps every coordinate bit for
-    bit), so they are the values the same calls give in this process.
+    Thread pools have zero fork or pickle overhead, preserve ``contextvars``
+    (so tracing works identically), and are safe inside a threaded web server.
     """
-    import multiprocessing
+    n_threads = min(workers, n_jobs)
+    if n_threads <= 1:
+        return [job(i, shared) for i in range(n_jobs)]
+    ctx = contextvars.copy_context()
 
-    global _shared
-    _shared = shared
-    try:
-        with multiprocessing.get_context("fork").Pool(min(workers, n_jobs)) as pool:
-            return pool.map(job, range(n_jobs), chunksize=1)
-    finally:
-        _shared = None
+    def run(i: int):
+        return ctx.copy().run(job, i, shared)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_threads) as pool:
+        return list(pool.map(run, range(n_jobs)))
 
 
-def _finalise_job(i: int) -> Piece:
-    grids, jobs, tol, max_diff, points, weights = _shared
+def _finalise_job(i: int, shared: tuple) -> Piece:
+    grids, jobs, tol, max_diff, points, weights = shared
     piece, fold = jobs[i]
     return _finalise(grids[piece.area_id], piece, tol, max_diff, points, weights, fold)
 
 
-def _band_area_job(i: int):
-    grids, aids, start, end, tol, max_diff, bin_width, weights = _shared
+def _band_area_job(i: int, shared: tuple):
+    grids, aids, start, end, tol, max_diff, bin_width, weights = shared
     solved: dict = {}
     pieces = _band_area(grids[aids[i]], start, end, tol, max_diff, bin_width, 0, weights, False, solved)
     return pieces, solved
+
+
+def _grid_job(i: int, shared: tuple) -> tuple[str, _AreaGrid]:
+    fld, areas, low_level_ft, refine_factor = shared
+    a = areas[i]
+    return a.id, _AreaGrid(fld, a, low_level_ft, refine_factor)
 
 
 def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, workers: int = 1) -> list[Piece]:
@@ -1703,11 +1842,11 @@ def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, wor
     dict kept for one :func:`solve`) lets repeated redraws be reused.
 
     With ``workers`` above 1 the pieces not yet drawn that have a split are
-    drawn first, each in a forked process; the rest of the step then finds
+    drawn first across worker threads; the rest of the step then finds
     them drawn. Each piece is drawn from its own area's grid alone, so the
-    drawings are the ones this process would make.
+    drawings are the ones this thread would make.
     """
-    parallel = workers > 1 and _can_fork()
+    parallel = workers > 1
     drawn = cache if cache is not None or not parallel else {}
 
     def draw_first(wanted: list[Piece], fold: str) -> None:
@@ -1720,11 +1859,12 @@ def _finalise_all(grids, pieces, tol, max_diff, points, weights, cache=None, wor
             if key not in drawn:
                 jobs.setdefault(key, (p, fold))
         if len(jobs) > 1:
+            items = list(jobs.items())
             made = _in_workers(
-                _finalise_job, len(jobs), workers,
-                (grids, list(jobs.values()), tol, max_diff, points, weights),
+                _finalise_job, len(items), workers,
+                (grids, [v for _, v in items], tol, max_diff, points, weights),
             )
-            drawn.update(zip(jobs, made))
+            drawn.update(zip((k for k, _ in items), made))
 
     if parallel:
         draw_first(pieces, "edges")
@@ -1773,14 +1913,13 @@ def solve(
     window is solved again on the full grid. Off by default. The buffered band outlines kept by :func:`_grown`
     are dropped when the solve ends, whether it succeeds or raises.
 
-    ``workers`` above 1 bands the areas and draws the pieces in that many
-    forked processes (see :func:`_finalise_all`); the answer is the same.
-    The default is 1, or the environment variable ``AREAQNH_WORKERS``.
-    Forking is not safe in a process that runs other threads (a threaded
-    web server), so leave it at 1 there.
+    ``workers`` above 1 bands the areas and draws the pieces across that many
+    worker threads (see :func:`_finalise_all`); the answer is the same.
+    Defaults to ``AREAQNH_WORKERS`` if set, otherwise up to 8 CPU threads.
     """
     if workers is None:
-        workers = int(os.environ.get("AREAQNH_WORKERS", "1") or 1)
+        env_w = os.environ.get("AREAQNH_WORKERS")
+        workers = int(env_w) if env_w else min(os.cpu_count() or 1, 8)
     if coarse is None:
         coarse = int(os.environ.get("AREAQNH_COARSE", "0") or 0)
     try:
@@ -1908,7 +2047,10 @@ def _solve(
     start, end = window_for(window_start, hours)
     weights = SplitWeights.parse(weights)
     tighten = {a.id: 0 for a in areas}
-    grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
+    if workers > 1 and len(areas) > 1:
+        grids = dict(_in_workers(_grid_job, len(areas), workers, (fld, areas, low_level_ft, refine_factor)))
+    else:
+        grids = {a.id: _AreaGrid(fld, a, low_level_ft, refine_factor) for a in areas}
     cache: dict[tuple[str, float, bool], list[Piece]] = {}
     drawn: dict[tuple, Piece] = {}  # finalised pieces, see _finalise_cached
 
@@ -1925,7 +2067,7 @@ def _solve(
             )
         return cache[key]
 
-    if workers > 1 and len(areas) > 1 and _can_fork():
+    if workers > 1 and len(areas) > 1:
         # Every area is banded at the plain tolerance first, whatever
         # happens next: do those in the workers.
         aids = [a.id for a in areas]
@@ -2105,7 +2247,7 @@ def _solve(
                 pieces, conflict = reconcile_all()
                 if conflict is not None:
                     continue
-                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, None, workers)
+                trial = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
                 if _neighbour_breaks(trial, max_diff) or curved(trial) >= before:
                     continue
                 final = trial

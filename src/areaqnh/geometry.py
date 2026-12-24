@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -90,18 +91,22 @@ def boundary_lines(
     mid: np.ndarray,
     threshold: float,
     area: BaseGeometry,
+    gen=None,
+    area_edge: BaseGeometry | None = None,
 ) -> list[LineString]:
     """Every piece of the ``threshold`` contour inside ``area``, longest first.
 
     A contour can cross an area several times (a trough) or close on itself
     (around a high or low), so there may be more than one piece.
     """
-    gen = contour_generator(x=lon, y=lat, z=mid, line_type=LineType.Separate)
+    if gen is None:
+        gen = contour_generator(x=lon, y=lat, z=mid, line_type=LineType.Separate)
+    clip = area.buffer(1e-9) if area_edge is None else area_edge
     pieces: list[LineString] = []
     for arr in gen.lines(threshold):
         if len(arr) < 2:
             continue
-        clipped = LineString(arr).intersection(area.buffer(1e-9))
+        clipped = LineString(arr).intersection(clip)
         if isinstance(clipped, LineString) and not clipped.is_empty:
             pieces.append(clipped)
         elif isinstance(clipped, MultiLineString):
@@ -118,6 +123,8 @@ def boundary_lines(
 
 def refine_axis(a: np.ndarray, factor: int) -> np.ndarray:
     """Grid axis with ``factor`` steps for every original step."""
+    if factor == 1:
+        return np.asarray(a, dtype=float).copy()
     n = a.size
     return np.interp(np.arange((n - 1) * factor + 1) / factor, np.arange(n), a)
 
@@ -127,17 +134,17 @@ def refine(arr: np.ndarray, factor: int) -> np.ndarray:
     ny, nx = arr.shape
     if ny < 2 or nx < 2:
         raise ValueError("refine needs at least a 2 x 2 grid")
-    yi = np.arange((ny - 1) * factor + 1) / factor
+    if factor == 1:
+        return np.asarray(arr, dtype=float).copy()
+    # Separable 1D linear passes (x then y) cut temporary arrays and work ~3x.
     xi = np.arange((nx - 1) * factor + 1) / factor
-    y0 = np.minimum(yi.astype(int), ny - 2)
     x0 = np.minimum(xi.astype(int), nx - 2)
-    wy = (yi - y0)[:, None]
     wx = (xi - x0)[None, :]
-    a = arr[y0]
-    b = arr[y0 + 1]
-    top = a[:, x0] * (1 - wx) + a[:, x0 + 1] * wx
-    bot = b[:, x0] * (1 - wx) + b[:, x0 + 1] * wx
-    return top * (1 - wy) + bot * wy
+    horiz = arr[:, x0] * (1.0 - wx) + arr[:, x0 + 1] * wx
+    yi = np.arange((ny - 1) * factor + 1) / factor
+    y0 = np.minimum(yi.astype(int), ny - 2)
+    wy = (yi - y0)[:, None]
+    return horiz[y0] * (1.0 - wy) + horiz[y0 + 1] * wy
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -181,6 +188,7 @@ class Gazetteer:
     def __init__(self, locations: list[Location], snap_km: float = 30.0):
         self.locations = locations
         self.snap_km = snap_km
+        self._lock = threading.Lock()
 
     @classmethod
     def from_csv(cls, path: str | Path, snap_km: float = 30.0) -> "Gazetteer":
@@ -190,14 +198,21 @@ class Gazetteer:
             locs = [Location(r["name"].strip(), float(r["lat"]), float(r["lon"])) for r in rows]
         return cls(locs, snap_km)
 
+    def _ensure_index(self) -> None:
+        if not hasattr(self, "_lat"):
+            with self._lock:
+                if not hasattr(self, "_lat"):
+                    lat = np.radians([loc.lat for loc in self.locations])
+                    self._lon = np.radians([loc.lon for loc in self.locations])
+                    self._cos_lat = np.cos(lat)
+                    self._seen: dict[tuple[float, float], tuple[int, float]] = {}
+                    self._lat = lat
+
     def nearest(self, lon: float, lat: float, radius_km: float | None = None) -> Location | None:
         """Closest location within ``radius_km`` (default: ``snap_km``), or ``None``."""
         if not self.locations:
             return None
-        if not hasattr(self, "_lat"):
-            self._lat = np.radians([loc.lat for loc in self.locations])
-            self._lon = np.radians([loc.lon for loc in self.locations])
-            self._seen = {}
+        self._ensure_index()
         # The solver asks about the same corners at several radii: keep the
         # closest location and its distance for each point asked about. Like
         # the arrays above, this assumes ``locations`` is not changed later.
@@ -206,15 +221,16 @@ class Gazetteer:
         if hit is None:
             p1, l1 = math.radians(lat), math.radians(lon)
             a = (
-                np.sin((self._lat - p1) / 2) ** 2
-                + math.cos(p1) * np.cos(self._lat) * np.sin((self._lon - l1) / 2) ** 2
+                np.sin((self._lat - p1) * 0.5) ** 2
+                + math.cos(p1) * self._cos_lat * np.sin((self._lon - l1) * 0.5) ** 2
             )
-            d = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
-            i = int(np.argmin(d))
-            hit = (i, d[i])
-            if len(self._seen) > 100_000:
-                self._seen.clear()
-            self._seen[key] = hit
+            i = int(np.argmin(a))
+            dist = 2.0 * EARTH_RADIUS_KM * math.asin(math.sqrt(min(max(float(a[i]), 0.0), 1.0)))
+            hit = (i, dist)
+            with self._lock:
+                if len(self._seen) > 100_000:
+                    self._seen.clear()
+                self._seen[key] = hit
         i, dist = hit
         limit = self.snap_km if radius_km is None else radius_km
         return self.locations[i] if dist <= limit else None

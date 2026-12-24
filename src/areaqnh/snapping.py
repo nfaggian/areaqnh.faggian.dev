@@ -31,6 +31,11 @@ from shapely.geometry.base import BaseGeometry
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, haversine_km, is_closed
 
+try:
+    from . import _fast
+except ImportError:  # pragma: no cover - pure-Python fallback
+    _fast = None
+
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
 SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))
 """``(simplify_deg, max_points)`` pairs tried for each split line: the line
@@ -39,9 +44,41 @@ message) that stays closest to the guide (``None``), a coarser one, and a
 straight line between two points."""
 
 
+def _max_perp_dist(pts: np.ndarray) -> tuple[int, float]:
+    """Index and perpendicular distance of the vertex furthest from chord (pts[0], pts[-1])."""
+    a, b = pts[0], pts[-1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    if length == 0.0:
+        d = np.hypot(pts[:, 0] - a[0], pts[:, 1] - a[1])
+    else:
+        d = np.abs((pts[:, 0] - a[0]) * dy - (pts[:, 1] - a[1]) * dx) / length
+    k = int(np.argmax(d))
+    return k, float(d[k])
+
+
 def line_vertices(line: LineString, simplify_deg: float | None = None, max_points: int = 3):
     """A few corners that describe ``line``; ``closed`` for rings."""
     closed = is_closed(line)
+    if simplify_deg is None and not closed:
+        pts = np.asarray(line.coords, dtype=float)
+        if len(pts) <= max_points:
+            return [tuple(map(float, c)) for c in pts], False
+        if max_points == 2:
+            return [(float(pts[0, 0]), float(pts[0, 1])), (float(pts[-1, 0]), float(pts[-1, 1]))], False
+        if max_points == 3:
+            k, d_main = _max_perp_dist(pts)
+            if d_main <= 0.0:
+                return [(float(pts[0, 0]), float(pts[0, 1])), (float(pts[-1, 0]), float(pts[-1, 1]))], False
+            if 0 < k < len(pts) - 1 and d_main < 4.0:
+                _, d1 = _max_perp_dist(pts[: k + 1])
+                _, d2 = _max_perp_dist(pts[k:])
+                if d1 < d_main - 1e-12 and d2 < d_main - 1e-12:
+                    return [
+                        (float(pts[0, 0]), float(pts[0, 1])),
+                        (float(pts[k, 0]), float(pts[k, 1])),
+                        (float(pts[-1, 0]), float(pts[-1, 1])),
+                    ], False
     if simplify_deg is None:
         simplify_deg = _tightest_simplify(line, max_points + (1 if closed else 0))
     coords = list(line.simplify(simplify_deg, preserve_topology=False).coords)
@@ -412,13 +449,23 @@ def fit_circles(
         )
         ring_km = [float(max(r, step_nm) * NM_KM) for r in radii_nm]
         area_key = uid(area)
-        within = [
-            memo(
+
+        def _check_within(km: float) -> bool:
+            return memo(
                 ("fit within", cx, cy, km, area_key),
                 lambda km=km: bool(Polygon(circle_ring(cx, cy, km)).within(area)),
             )
-            for km in ring_km
-        ]
+
+        # Concentric 48-gons are nested: within(area) is monotone in radius,
+        # so binary search finds the cutoff in O(log n_r) GEOS calls.
+        lo_w, hi_w = 0, len(ring_km)
+        while lo_w < hi_w:
+            mid_w = (lo_w + hi_w) // 2
+            if _check_within(ring_km[mid_w]):
+                lo_w = mid_w + 1
+            else:
+                hi_w = mid_w
+        within = [i < lo_w for i in range(len(ring_km))]
         # A circle must not cross the other split lines (isobars that are
         # not rings round this centre): the region between would touch
         # values more than ``max_diff`` apart.
@@ -426,83 +473,123 @@ def fit_circles(
             others = [p for k, p in enumerate(contour_parts) if k not in members]
             avoid = shapely.unary_union(others) if others else None
         avoid_key = None if avoid is None else avoid.wkb
-        crosses = [
-            avoid is not None and memo(
-                ("fit crosses", cx, cy, km, avoid_key),
-                lambda km=km: bool(circle_ring(cx, cy, km).intersects(avoid)),
-            )
-            for km in ring_km
-        ]
+        if avoid is None or avoid.is_empty:
+            crosses = [False] * len(ring_km)
+        else:
+            dx_c, dy_c = _km_to_deg(cy)
+            ax0, ay0, ax1, ay1 = avoid.bounds
+            # Quick lower/upper bound on scaled-km distance from (cx, cy) to avoid's bbox.
+            near_dx = 0.0 if ax0 <= cx <= ax1 else min(abs(cx - ax0), abs(cx - ax1))
+            near_dy = 0.0 if ay0 <= cy <= ay1 else min(abs(cy - ay0), abs(cy - ay1))
+            min_avoid_km = math.hypot(near_dx / dx_c, near_dy / dy_c) - 1e-3
+            far_dx = max(abs(cx - ax0), abs(cx - ax1))
+            far_dy = max(abs(cy - ay0), abs(cy - ay1))
+            max_avoid_km = math.hypot(far_dx / dx_c, far_dy / dy_c) + 1e-3
+            crosses = [
+                (min_avoid_km <= km <= max_avoid_km) and memo(
+                    ("fit crosses", cx, cy, km, avoid_key),
+                    lambda km=km: bool(circle_ring(cx, cy, km).intersects(avoid)),
+                )
+                for km in ring_km
+            ]
 
         n_new = len(new_values)
 
         def chain_of(cx=cx, cy=cy, members=members, inner=inner, j_out=j_out, n_new=n_new):
             """``(isobars left without a circle, [(key, band, radius, value)])``, or ``None``."""
             extra = EXTRA_CIRCLES
-            BIG = 10**6
-            # best[i][b]: (cost, prev end, value interval) for circle i at radius index b.
-            # Circles past the isobars' own (``i >= m``) add bands of their own:
-            # a moving cyclone can need more rings than its isobars have.
-            best: list[dict[int, tuple[float, int, tuple[int, int]]]] = [dict() for _ in range(m + extra)]
-            starts = {0: (0.0, -1, (-BIG, BIG))}
-            for i in range(m + extra):
-                j = inner[i] if i < m else None
-                for a, (cost_a, _, (pv_lo, pv_hi)) in starts.items():
-                    # A ring also covers the points between the sample points
-                    # next to its edges: widen it by one sample spacing.
-                    a0 = max(a - pad, 0)
-                    h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
-                    low = float(b_lo[a0:a].min()) if a > a0 else np.inf
-                    for b in range(a + 1, n_r):
-                        top = min(b - 1 + pad, n_r - 1)
-                        h = max(h, float(b_hi[b - 1:top + 1].max()))
-                        low = min(low, float(b_lo[b - 1:top + 1].min()))
-                        lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
-                        hi_v = math.floor(low + tol + 1e-9) if low < np.inf else BIG
-                        if lo_v > hi_v:
-                            break  # the segment only grows from here
-                        if crosses[b]:
-                            break
-                        if not within[b]:
-                            if j is None:
-                                continue
-                            lo_v, hi_v = max(lo_v, values[j]), min(hi_v, values[j])
-                        if i > 0:
-                            lo_v, hi_v = max(lo_v, pv_lo - max_diff), min(hi_v, pv_hi + max_diff)
-                        if lo_v > hi_v:
-                            continue
-                        step_cost = abs(radii_nm[b] - target[i]) if i < m else EXTRA_CIRCLE_COST
-                        cost = cost_a + step_cost
-                        if b not in best[i] or cost < best[i][b][0]:
-                            best[i][b] = (cost, a, (lo_v, hi_v))
-                starts = best[i]
-                if not starts:
-                    break
             v_out = values[j_out]
+            if _fast is not None and n_r > 1:
+                raw_chain = _fast.fit_circles_chain(
+                    np.ascontiguousarray(b_hi, dtype=np.float64),
+                    np.ascontiguousarray(b_lo, dtype=np.float64),
+                    np.ascontiguousarray(radii_nm, dtype=np.int64),
+                    np.ascontiguousarray(target, dtype=np.float64),
+                    np.asarray(within, dtype=np.uint8),
+                    np.asarray(crosses, dtype=np.uint8),
+                    np.asarray(values, dtype=np.int64),
+                    np.asarray(inner, dtype=np.int64),
+                    np.ascontiguousarray(tail_hi, dtype=np.float64),
+                    np.ascontiguousarray(tail_lo, dtype=np.float64),
+                    int(n_r),
+                    int(m),
+                    int(len(values)),
+                    int(extra),
+                    int(pad),
+                    int(j_out),
+                    int(max_diff),
+                    float(tol),
+                    float(EXTRA_CIRCLE_COST),
+                )
+                if raw_chain is None:
+                    return None
+                last = raw_chain[-1][0]
+                chain = []
+                for i, b, lo_v, hi_v in raw_chain:
+                    if i < m:
+                        key, j = members[i], inner[i]
+                    else:
+                        key, j = ("extra", cx, cy, i), len(values) + n_new + (i - m)
+                    chain.append((key, j, int(radii_nm[b]), (lo_v, hi_v)))
+            else:
+                BIG = 10**6
+                best: list[dict[int, tuple[float, int, tuple[int, int]]]] = [dict() for _ in range(m + extra)]
+                starts = {0: (0.0, -1, (-BIG, BIG))}
+                for i in range(m + extra):
+                    j = inner[i] if i < m else None
+                    for a, (cost_a, _, (pv_lo, pv_hi)) in starts.items():
+                        a0 = max(a - pad, 0)
+                        h = float(b_hi[a0:a].max()) if a > a0 else -np.inf
+                        low = float(b_lo[a0:a].min()) if a > a0 else np.inf
+                        for b in range(a + 1, n_r):
+                            top = min(b - 1 + pad, n_r - 1)
+                            h = max(h, float(b_hi[b - 1:top + 1].max()))
+                            low = min(low, float(b_lo[b - 1:top + 1].min()))
+                            lo_v = math.ceil(h - tol - 1e-9) if h > -np.inf else -BIG
+                            hi_v = math.floor(low + tol + 1e-9) if low < np.inf else BIG
+                            if lo_v > hi_v:
+                                break  # the segment only grows from here
+                            if crosses[b]:
+                                break
+                            if not within[b]:
+                                if j is None:
+                                    continue
+                                lo_v, hi_v = max(lo_v, values[j]), min(hi_v, values[j])
+                            if i > 0:
+                                lo_v, hi_v = max(lo_v, pv_lo - max_diff), min(hi_v, pv_hi + max_diff)
+                            if lo_v > hi_v:
+                                continue
+                            step_cost = abs(radii_nm[b] - target[i]) if i < m else EXTRA_CIRCLE_COST
+                            cost = cost_a + step_cost
+                            if b not in best[i] or cost < best[i][b][0]:
+                                best[i][b] = (cost, a, (lo_v, hi_v))
+                    starts = best[i]
+                    if not starts:
+                        break
 
-            def tail_ok(b: int) -> bool:
-                k = max(b - pad, 0)
-                return tail_hi[k] - v_out <= tol + 1e-9 and v_out - tail_lo[k] <= tol + 1e-9
+                def tail_ok(b: int) -> bool:
+                    k = max(b - pad, 0)
+                    return tail_hi[k] - v_out <= tol + 1e-9 and v_out - tail_lo[k] <= tol + 1e-9
 
-            ends = [
-                (c + (m - 1 - i) * EXTRA_CIRCLE_COST if i < m - 1 else c, i, b)
-                for i in range(m + extra)
-                for b, (c, _, (lo_v, hi_v)) in best[i].items()
-                if lo_v - max_diff <= v_out <= hi_v + max_diff and tail_ok(b)
-            ]
-            if not ends:
-                return None
-            _, last, b = min(ends)
-            chain = []
-            for i in range(last, -1, -1):
-                cost, a, interval = best[i][b]
-                if i < m:
-                    key, j = members[i], inner[i]
-                else:
-                    key, j = ("extra", cx, cy, i), len(values) + n_new + (i - m)
-                chain.append((key, j, int(radii_nm[b]), interval))
-                b = a
-            chain.reverse()
+                ends = [
+                    (c + (m - 1 - i) * EXTRA_CIRCLE_COST if i < m - 1 else c, i, b)
+                    for i in range(m + extra)
+                    for b, (c, _, (lo_v, hi_v)) in best[i].items()
+                    if lo_v - max_diff <= v_out <= hi_v + max_diff and tail_ok(b)
+                ]
+                if not ends:
+                    return None
+                _, last, b = min(ends)
+                chain = []
+                for i in range(last, -1, -1):
+                    cost, a, interval = best[i][b]
+                    if i < m:
+                        key, j = members[i], inner[i]
+                    else:
+                        key, j = ("extra", cx, cy, i), len(values) + n_new + (i - m)
+                    chain.append((key, j, int(radii_nm[b]), interval))
+                    b = a
+                chain.reverse()
             # Values: as near the ones they replace as the chain allows, the
             # last within ``max_diff`` of the value outside.
             bounds = [list(iv) for _, _, _, iv in chain] + [[v_out, v_out]]
@@ -783,7 +870,7 @@ EDGE_DEG = 1e-9
 tested by GEOS; cells further off are placed by counting crossings."""
 
 
-RASTER_MIN_CELLS = 4000
+RASTER_MIN_CELLS = 64 if _fast is not None else 4000
 """Fewer cells than this in the rows a face spans: GEOS tests them faster."""
 
 
@@ -812,12 +899,16 @@ class _CellRows:
         np.add.at(has, (row, col + 1), 1)
         if has.max() > 1:
             return  # two cells at one place
-        self.cum = np.cumsum(has, axis=1)
-        self.start = np.concatenate([[0], np.cumsum(self.cum[:, -1])])
+        self.cum = np.ascontiguousarray(np.cumsum(has, axis=1), dtype=np.int64)
+        self.start = np.ascontiguousarray(np.concatenate([[0], np.cumsum(self.cum[:, -1])]), dtype=np.int64)
         # Rows one after the other, each from west to east: the cell at
         # (r, c) is then number start[r] + cum[r, c].
         if not np.array_equal(self.start[row] + self.cum[row, col], np.arange(self.n)):
             return
+        self.ux = np.ascontiguousarray(self.ux, dtype=np.float64)
+        self.uy = np.ascontiguousarray(self.uy, dtype=np.float64)
+        self._row = row
+        self._col = col
         self.ok = True
 
     def _cells(self, rows: np.ndarray, c0: np.ndarray, c1: np.ndarray) -> np.ndarray:
@@ -881,6 +972,41 @@ class _CellRows:
             x0, y0, x1, y1 = coords[:-1, 0][same], coords[:-1, 1][same], coords[1:, 0][same], coords[1:, 1][same]
         if len(coords) == 0 or not np.isfinite(coords).all():
             return None
+        if _fast is not None:
+            cl_arg = None if claimed is None else np.ascontiguousarray(claimed, dtype=np.uint8)
+            in_b, db_b = _fast.poly_inside_rows(
+                np.ascontiguousarray(x0, dtype=np.float64),
+                np.ascontiguousarray(y0, dtype=np.float64),
+                np.ascontiguousarray(x1, dtype=np.float64),
+                np.ascontiguousarray(y1, dtype=np.float64),
+                np.ascontiguousarray(coords[:, 0], dtype=np.float64),
+                np.ascontiguousarray(coords[:, 1], dtype=np.float64),
+                int(x0.size),
+                int(coords.shape[0]),
+                uy,
+                ux,
+                self.cum,
+                self.start,
+                cl_arg,
+                int(uy.size),
+                int(ux.size),
+                float(miny),
+                float(maxy),
+                float(EDGE_DEG),
+            )
+            inside = np.frombuffer(in_b, dtype=np.int64)
+            if not db_b:
+                return inside.copy()
+            doubt = np.unique(np.frombuffer(db_b, dtype=np.int64))
+            if claimed is not None:
+                doubt = doubt[~claimed[doubt]]
+            if doubt.size:
+                doubt = doubt[shapely.contains_xy(geom, self.x[doubt], self.y[doubt])]
+            if not doubt.size:
+                return inside.copy()
+            if not inside.size:
+                return doubt
+            return np.sort(np.concatenate([inside, doubt]))
         out = np.zeros(top - base, dtype=bool)
         doubt = []
         # Rows each edge counts for: lower end <= row < upper end.
@@ -1007,6 +1133,35 @@ _SIDE_IDS = itertools.count()
 """A number for each line's side samples, to look them up per face."""
 
 
+def _part_segments(part: SplitPart) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Cached segment endpoints ``(sx0, sy0, sx1, sy1)`` of a part's noding line."""
+    hit = part.memo.get("segs")
+    if hit is not None:
+        return hit
+    geom = part.noding if part.noding is not None else part.cutter
+    x0s, y0s, x1s, y1s = [], [], [], []
+    if geom is not None and not geom.is_empty:
+        for g in shapely.get_parts(geom).tolist():
+            c = shapely.get_coordinates(g)
+            if len(c) >= 2 and np.isfinite(c).all():
+                x0s.append(c[:-1, 0])
+                y0s.append(c[:-1, 1])
+                x1s.append(c[1:, 0])
+                y1s.append(c[1:, 1])
+    if x0s:
+        hit = (
+            np.ascontiguousarray(np.concatenate(x0s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(y0s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(x1s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(y1s), dtype=np.float64),
+        )
+    else:
+        empty = np.empty(0, dtype=np.float64)
+        hit = (empty, empty, empty, empty)
+    part.memo["segs"] = hit
+    return hit
+
+
 class _Face:
     """One face of the cut-up zone, with what depends on the face alone."""
 
@@ -1074,6 +1229,23 @@ class _PieceState:
         self.touch: dict = {}  # (region id, region id) -> the first, grown, meets the second
         self.keys: dict = {}  # small ints for (values, bands) and bands
         self.held: list = []  # objects whose ids are used as keys
+        self.cell_map = None
+        self.hi_c = None
+        self.lo_c = None
+        self.dx_min = 0.0
+        self.dy_min = 0.0
+        if _fast is not None and self.rows.ok and cells_x.size > 0:
+            ny, nx = self.rows.uy.size, self.rows.ux.size
+            if ny * nx <= 2_000_000:
+                cmap = np.full((ny, nx), -1, dtype=np.int64)
+                cmap[self.rows._row, self.rows._col] = np.arange(cells_x.size, dtype=np.int64)
+                if self.near_zone.size:
+                    cmap[self.rows._row[self.near_zone], self.rows._col[self.near_zone]] = -1
+                self.cell_map = np.ascontiguousarray(cmap, dtype=np.int64)
+                self.hi_c = np.ascontiguousarray(cells_hi, dtype=np.float64)
+                self.lo_c = np.ascontiguousarray(cells_lo, dtype=np.float64)
+                self.dx_min = float(np.diff(self.rows.ux).min()) if nx > 1 else 0.0
+                self.dy_min = float(np.diff(self.rows.uy).min()) if ny > 1 else 0.0
 
     def same(self, area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo) -> bool:
         g = self.given
@@ -1219,6 +1391,42 @@ def straight_piece(
         st = _PieceState(area_polygon, zone, cells_x, cells_y, cells_hi, cells_lo)
         if cache is not None:
             cache["state"] = st
+    limit = tol + 1e-9
+    # Sound C99 pre-filter: if any connected component of uncrossed adjacent
+    # grid cells admits no value in ``values``, no GEOS polygonization is needed.
+    if _fast is not None and st.cell_map is not None and values and parts:
+        segs = [_part_segments(p) for p in parts]
+        if len(segs) == 1:
+            sx0, sy0, sx1, sy1 = segs[0]
+        else:
+            sx0 = np.ascontiguousarray(np.concatenate([s[0] for s in segs]), dtype=np.float64)
+            sy0 = np.ascontiguousarray(np.concatenate([s[1] for s in segs]), dtype=np.float64)
+            sx1 = np.ascontiguousarray(np.concatenate([s[2] for s in segs]), dtype=np.float64)
+            sy1 = np.ascontiguousarray(np.concatenate([s[3] for s in segs]), dtype=np.float64)
+        vals_arr = np.asarray(values, dtype=np.int64)
+        max_dx = min(st.dx_min * 1.01, 0.49 * cell_size) if st.dx_min > 0.0 else 0.0
+        max_dy = min(st.dy_min * 1.01, 0.49 * cell_size) if st.dy_min > 0.0 else 0.0
+        if not _fast.snap_grid_prefilter(
+            st.rows.ux,
+            st.rows.uy,
+            st.cell_map,
+            int(st.rows.uy.size),
+            int(st.rows.ux.size),
+            st.hi_c,
+            st.lo_c,
+            vals_arr,
+            int(vals_arr.size),
+            sx0,
+            sy0,
+            sx1,
+            sy1,
+            int(sx0.size),
+            float(limit),
+            float(NEAR_LINE_DEG),
+            float(max_dx),
+            float(max_dy),
+        ):
+            return None
     faces = _cut_faces(st, zone, [p.noding if p.noding is not None else p.cutter for p in parts])
     if not faces:
         return None

@@ -48,6 +48,11 @@ from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point
 from .snapping import NM_KM, SplitPart, _faces, _km_to_deg, _open_cutter, circle_text
 
+try:
+    from . import _fast
+except ImportError:  # pragma: no cover - pure-Python fallback
+    _fast = None
+
 LINE_DIRECTIONS = 12
 """Directions of parallel lines tried, evenly spread over the half turn."""
 
@@ -217,29 +222,39 @@ class _Circles(_Family):
 
 
 def _fine_points(grid, step: float, detail: int = 1):
-    """Low-level points of the area on a finer lattice than the sample points, and their margin.
+    """Low-level points of the area on a fine lattice, and their margin.
 
-    The strips are planned on these: ``1 / 12`` of a grid step apart on a
-    grid of a fifth of a degree or coarser (where the split lines are
-    checked just as finely), an eighth of a step on a finer grid; with
-    ``detail`` 2, half that again. The margin is one such step corner to
-    corner: a point on a split line is no further than that from the
-    lattice points its value lies between.
+    The margin is one lattice step corner to corner: a point on a split
+    line is no further than that from the lattice points its value lies
+    between. Every candidate plan is still verified on the full check grid
+    and along its split lines by :func:`_build`.
     """
     kept = grid.__dict__.setdefault("_strip_points", {})
     got = kept.get(detail)
     if got is None:
-        f = (3 if step >= 0.2 else 2) * detail
-        x = np.linspace(grid.x[0], grid.x[-1], (grid.x.size - 1) * f + 1)
-        y = np.linspace(grid.y[0], grid.y[-1], (grid.y.size - 1) * f + 1)
-        margin = math.hypot(float(abs(x[1] - x[0])), float(abs(y[1] - y[0])))
-        xx, yy = np.meshgrid(x, y)
-        xx, yy = xx.ravel(), yy.ravel()
-        keep = shapely.contains_xy(grid.area.polygon.buffer(margin + 1.0 / 60), xx, yy)
-        xx, yy = xx[keep], yy[keep]
-        if not grid.no_low_ground:
-            low = grid._at(grid.elev, xx, yy) < grid.low_level_ft
-            xx, yy = xx[low], yy[low]
+        f = (2 if step >= 0.2 else 1) * detail
+        if f == 1:
+            dx = float(abs(grid.x[1] - grid.x[0])) if grid.x.size > 1 else 0.01
+            dy = float(abs(grid.y[1] - grid.y[0])) if grid.y.size > 1 else 0.01
+            margin = math.hypot(dx, dy)
+            keep = grid.cells if grid.no_low_ground else (
+                grid.low & shapely.contains_xy(grid.area.polygon.buffer(margin + 1.0 / 60), grid.xx, grid.yy)
+            )
+            xx = np.ascontiguousarray(grid.xx[keep], dtype=np.float64)
+            yy = np.ascontiguousarray(grid.yy[keep], dtype=np.float64)
+        else:
+            x = np.linspace(grid.x[0], grid.x[-1], (grid.x.size - 1) * f + 1)
+            y = np.linspace(grid.y[0], grid.y[-1], (grid.y.size - 1) * f + 1)
+            margin = math.hypot(float(abs(x[1] - x[0])), float(abs(y[1] - y[0])))
+            xx, yy = np.meshgrid(x, y)
+            xx, yy = xx.ravel(), yy.ravel()
+            keep = shapely.contains_xy(grid.area.polygon.buffer(margin + 1.0 / 60), xx, yy)
+            xx, yy = xx[keep], yy[keep]
+            if not grid.no_low_ground:
+                low = grid._at(grid.elev, xx, yy) < grid.low_level_ft
+                xx, yy = xx[low], yy[low]
+            xx = np.ascontiguousarray(xx, dtype=np.float64)
+            yy = np.ascontiguousarray(yy, dtype=np.float64)
         got = kept[detail] = (xx, yy, margin)
     return got
 
@@ -255,6 +270,28 @@ def _slab_stats(fam: _Family, f_cells, hi, lo, mid, margin_deg: float):
     levels = np.asarray(fam.levels, dtype=float)
     n = levels.size + 1
     m = (margin_deg + fam.slack) * fam.margin_scale
+    if _fast is not None and f_cells.size > 0:
+        H = np.empty(n, dtype=np.float64)
+        L = np.empty(n, dtype=np.float64)
+        count = np.empty(n, dtype=np.float64)
+        total = np.empty(n, dtype=np.float64)
+        level0 = float(levels[0]) if levels.size else 0.0
+        _fast.slab_stats(
+            np.ascontiguousarray(f_cells, dtype=np.float64),
+            np.ascontiguousarray(hi, dtype=np.float64),
+            np.ascontiguousarray(lo, dtype=np.float64),
+            np.ascontiguousarray(mid, dtype=np.float64),
+            int(f_cells.size),
+            int(n),
+            level0,
+            float(fam.width),
+            float(m),
+            H,
+            L,
+            count,
+            total,
+        )
+        return H, L, count, total
 
     def slab(f):
         # The levels are evenly spaced: the number of levels at or below f.
@@ -316,6 +353,37 @@ def _strip_table(H, L, count, total, nb_lo, nb_hi, tol, max_diff, mode, V, n_all
     """
     S = H.size
     nV = V.size
+    if _fast is not None and S > 0 and nV > 0:
+        dp = np.empty((S + 1, nV), dtype=np.float64)
+        arg = np.empty((S + 1, nV), dtype=np.int64)
+        mode_kind = 0 if mode[0] == "up" else 1 if mode[0] == "down" else 2
+        mode_step = int(mode[1]) if mode_kind == 2 else 0
+        block_a = int(block[0]) if block is not None else -1
+        block_b = int(block[1]) if block is not None else -1
+        bonus = np.ascontiguousarray(block[2], dtype=np.float64) if block is not None else None
+        _fast.strip_table(
+            np.ascontiguousarray(H, dtype=np.float64),
+            np.ascontiguousarray(L, dtype=np.float64),
+            np.ascontiguousarray(count, dtype=np.float64),
+            np.ascontiguousarray(total, dtype=np.float64),
+            np.ascontiguousarray(nb_lo, dtype=np.float64),
+            np.ascontiguousarray(nb_hi, dtype=np.float64),
+            np.ascontiguousarray(V, dtype=np.int64),
+            int(S),
+            int(nV),
+            float(tol),
+            int(max_diff),
+            mode_kind,
+            mode_step,
+            float(n_all),
+            block_a,
+            block_b,
+            bonus,
+            dp,
+            arg,
+        )
+        return dp, arg
+
     INF = float("inf")
     cn = np.concatenate([[0.0], np.cumsum(count)])
     cm = np.concatenate([[0.0], np.cumsum(total)])
@@ -438,13 +506,18 @@ def low_centres(fld, area: BaseGeometry, start, end, reach: float = CENTRE_REACH
     step = float(abs(fld.lon[1] - fld.lon[0]))
     r = max(int(round(1.5 / step)), 1)
     ny, nx = q.shape
-    pad = np.pad(q, r, constant_values=np.inf)
-    low = np.ones_like(q, dtype=bool)
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
-            if dx or dy:
-                low &= q <= pad[r + dy:r + dy + ny, r + dx:r + dx + nx]
-    low[0, :] = low[-1, :] = low[:, 0] = low[:, -1] = False  # a minimum at the edge is not a centre
+    if _fast is not None:
+        low_u8 = np.empty((ny, nx), dtype=np.uint8)
+        _fast.low_centres_min(np.ascontiguousarray(q, dtype=np.float64), int(ny), int(nx), int(r), low_u8)
+        low = low_u8.astype(bool)
+    else:
+        pad = np.pad(q, r, constant_values=np.inf)
+        low = np.ones_like(q, dtype=bool)
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                if dx or dy:
+                    low &= q <= pad[r + dy:r + dy + ny, r + dx:r + dx + nx]
+        low[0, :] = low[-1, :] = low[:, 0] = low[:, -1] = False  # a minimum at the edge is not a centre
     jj, ii = np.nonzero(low)
     order = np.argsort(q[jj, ii], kind="stable")
     out = []
@@ -684,6 +757,8 @@ def strip_piece(
             int(math.floor(lo.min() - tol)) - max_diff, int(math.ceil(hi.max() + tol)) + max_diff + 1
         )
         n_all = float(cx.size)
+        # Precompute line-family projections once instead of per (ring_fam, nm).
+        line_f_all = [lf.f(cx, cy) if lf.levels else None for lf in line_fams]
         plans = []
         for ring_fam in ring_fams:
             if not ring_fam.levels:
@@ -701,13 +776,15 @@ def strip_piece(
                 outside = f_r > radius - m_r
                 if not outside.any():
                     continue
-                ox, oy = cx[outside], cy[outside]
-                for line_fam in line_fams:
-                    if not line_fam.levels:
+                o_hi, o_lo, o_mid = hi[outside], lo[outside], mid[outside]
+                for line_fam, lf_proj in zip(line_fams, line_f_all):
+                    if lf_proj is None:
                         continue
                     H, L, count, total = _slab_stats(
-                        line_fam, line_fam.f(ox, oy), hi[outside], lo[outside], mid[outside], margin
+                        line_fam, lf_proj[outside], o_hi, o_lo, o_mid, margin
                     )
+                    if (np.ceil(H - tol - 1e-9) > np.floor(L + tol + 1e-9)).any():
+                        continue  # some slab admits no whole value: skip all 10 DP modes
                     levels = np.asarray(line_fam.levels)
                     at = float(line_fam.f(ring_fam.cx, ring_fam.cy))
                     reach = radius * math.hypot(ring_fam.dx * line_fam.nx, ring_fam.dy * line_fam.ny)
@@ -824,39 +901,61 @@ def _tuned_centres(lon, lat, x, y, hi, lo, tol, step, keep: int = 2) -> list[tup
     then the ``keep`` best.
     """
     thin = max(x.size // 12000, 1)
-    x, y, hi, lo = x[::thin], y[::thin], hi[::thin], lo[::thin]
+    x = np.ascontiguousarray(x[::thin], dtype=np.float64)
+    y = np.ascontiguousarray(y[::thin], dtype=np.float64)
+    hi = np.ascontiguousarray(hi[::thin], dtype=np.float64)
+    lo = np.ascontiguousarray(lo[::thin], dtype=np.float64)
     ring = RING_STEP_NM * NM_KM
 
-    def score(cx, cy):
-        dx, dy = _km_to_deg(cy)
-        k = (np.hypot((x - cx) / dx, (y - cy) / dy) / ring).astype(int)
-        n = int(k.max()) + 1
-        H, L = np.full(n, -np.inf), np.full(n, np.inf)
-        np.maximum.at(H, k, hi)
-        np.minimum.at(L, k, lo)
-        span = (H - L)[np.isfinite(H)]
-        over = int((span > 2 * tol - 1.0).sum())
-        strips, top, bottom = 1, -np.inf, np.inf
-        for h, low in zip(H.tolist(), L.tolist()):
-            if max(top, h) - min(bottom, low) > 2 * tol - 1.0:
-                strips, top, bottom = strips + 1, h, low
-            else:
-                top, bottom = max(top, h), min(bottom, low)
-        return over, strips, round(float(span.max()), 3)
+    def score_batch(cands: list[tuple[int, float, float]]):
+        if _fast is not None and cands and x.size > 0:
+            n_c = len(cands)
+            cxs = np.array([c[1] for c in cands], dtype=np.float64)
+            cys = np.array([c[2] for c in cands], dtype=np.float64)
+            over = np.empty(n_c, dtype=np.int64)
+            n_str = np.empty(n_c, dtype=np.int64)
+            span = np.empty(n_c, dtype=np.float64)
+            _fast.tuned_centres_score(
+                cxs, cys, x, y, hi, lo, int(n_c), int(x.size), float(tol), float(ring), over, n_str, span
+            )
+            return [
+                (int(over[i]), int(n_str[i]), round(float(span[i]), 3), cands[i][0], cands[i][1], cands[i][2])
+                for i in range(n_c)
+            ]
+        out_s = []
+        for manhattan, cx, cy in cands:
+            dx, dy = _km_to_deg(cy)
+            k = (np.hypot((x - cx) / dx, (y - cy) / dy) / ring).astype(int)
+            n = int(k.max()) + 1
+            H, L = np.full(n, -np.inf), np.full(n, np.inf)
+            np.maximum.at(H, k, hi)
+            np.minimum.at(L, k, lo)
+            sp = (H - L)[np.isfinite(H)]
+            ov = int((sp > 2 * tol - 1.0).sum())
+            strips, top, bottom = 1, -np.inf, np.inf
+            for h, low in zip(H.tolist(), L.tolist()):
+                if max(top, h) - min(bottom, low) > 2 * tol - 1.0:
+                    strips, top, bottom = strips + 1, h, low
+                else:
+                    top, bottom = max(top, h), min(bottom, low)
+            out_s.append((ov, strips, round(float(sp.max()), 3), manhattan, cx, cy))
+        return out_s
 
     coarse = 0.125 if step >= 0.2 else 0.1
-    scored = []
-    for oy in range(-4, 5):
-        for ox in range(-4, 5):
-            cx, cy = lon + ox * coarse, lat + oy * coarse
-            scored.append((*score(cx, cy), abs(ox) + abs(oy), cx, cy))
+    coarse_cands = [
+        (abs(ox) + abs(oy), lon + ox * coarse, lat + oy * coarse)
+        for oy in range(-4, 5)
+        for ox in range(-4, 5)
+    ]
+    scored = score_batch(coarse_cands)
     scored.sort()
     bx, by = scored[0][-2:]
-    fine = []
-    for oy in range(-3, 4):
-        for ox in range(-3, 4):
-            cx, cy = round(bx * 60 + 1.5 * ox) / 60, round(by * 60 + 1.5 * oy) / 60
-            fine.append((*score(cx, cy), abs(ox) + abs(oy), cx, cy))
+    fine_cands = [
+        (abs(ox) + abs(oy), round(bx * 60 + 1.5 * ox) / 60, round(by * 60 + 1.5 * oy) / 60)
+        for oy in range(-3, 4)
+        for ox in range(-3, 4)
+    ]
+    fine = score_batch(fine_cands)
     fine.sort()
     out = [(lon, lat)]
     for cand in [fine[0], *scored[:keep]]:
@@ -872,20 +971,17 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
 
     area = grid.area.polygon
     parts, values = layout.parts, layout.values
-    # The lines must not meet inside the zone: each strip lies between two.
-    for i, a in enumerate(parts):
-        for b in parts[i + 1:]:
-            if a.cutter.intersects(b.cutter):
-                return None
     if any(abs(values[a] - values[b]) > max_diff or values[a] == values[b] for _, a, b in layout.joins):
         return None
-    faces = _faces(zone, [p.noding if p.noding is not None else p.cutter for p in parts])
-    if not faces:
-        return None
-    reps = shapely.get_coordinates([f.representative_point() for f in faces])
-    face_strip = layout.strip_of(reps[:, 0], reps[:, 1])
-    if face_strip is None:
-        return None
+    uniq = sorted(set(values))
+    rank = {v: i for i, v in enumerate(uniq)}
+    lines: list[list] = [[] for _ in range(len(uniq) - 1)]
+    for pi, a, b in layout.joins:
+        lo_j, hi_j = sorted((rank[values[a]], rank[values[b]]))
+        if hi_j != lo_j + 1:
+            return None  # the message could not write this line
+        lines[lo_j].append(parts[pi].line)
+    # Fast cell-level feasibility check before any GEOS polygonization.
     cells = getattr(grid, "_strip_cells", None)
     if cells is None:
         # The sample points in the area itself (grid.cells reaches half a
@@ -896,28 +992,10 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
     cell_strip = layout.strip_of(cx, cy)
     if cell_strip is None:
         return None
-    uniq = sorted(set(values))
-    rank = {v: i for i, v in enumerate(uniq)}
-    lines: list[list] = [[] for _ in range(len(uniq) - 1)]
-    for pi, a, b in layout.joins:
-        lo_j, hi_j = sorted((rank[values[a]], rank[values[b]]))
-        if hi_j != lo_j + 1:
-            return None  # the message could not write this line
-        lines[lo_j].append(parts[pi].line)
     mid = (hi + lo) / 2
     cell_value = np.asarray(values)[cell_strip]
-    # Each strip inside the area, then each band: the strips of one value.
-    strip_polys = []
-    for s in range(len(values)):
-        mine = [f for f, fs in zip(faces, face_strip) if fs == s]
-        poly = shapely.make_valid(shapely.unary_union(mine).intersection(area)) if mine else Polygon()
-        if poly.is_empty or poly.area <= 1e-9:
-            return None
-        strip_polys.append(poly)
-    polys, bands = [], []
+    bands = []
     for v in uniq:
-        mine = [poly for poly, sv in zip(strip_polys, values) if sv == v]
-        poly = mine[0] if len(mine) == 1 else shapely.make_valid(shapely.unary_union(mine))
         sel = cell_value == v
         if sel.any():
             b_hi, b_lo = float(hi[sel].max()), float(lo[sel].min())
@@ -927,8 +1005,32 @@ def _build(grid, layout: _Layout, start, end, tol, max_diff, zone, fixed, make_p
             band = Band(v, lower, upper, v, b_hi, b_lo, float(mid[sel].min()), float(mid[sel].max()), int(sel.sum()))
         else:
             band = Band(v, v, v, v, float(v), float(v), np.nan, np.nan, 0)
-        polys.append(poly)
         bands.append(band)
+    # The lines must not meet inside the zone: each strip lies between two.
+    for i, a in enumerate(parts):
+        for b in parts[i + 1:]:
+            if a.cutter.intersects(b.cutter):
+                return None
+    faces = _faces(zone, [p.noding if p.noding is not None else p.cutter for p in parts])
+    if not faces:
+        return None
+    reps = shapely.get_coordinates([f.representative_point() for f in faces])
+    face_strip = layout.strip_of(reps[:, 0], reps[:, 1])
+    if face_strip is None:
+        return None
+    # Each strip inside the area, then each band: the strips of one value.
+    strip_polys = []
+    for s in range(len(values)):
+        mine = [f for f, fs in zip(faces, face_strip) if fs == s]
+        poly = shapely.make_valid(shapely.unary_union(mine).intersection(area)) if mine else Polygon()
+        if poly.is_empty or poly.area <= 1e-9:
+            return None
+        strip_polys.append(poly)
+    polys = []
+    for v in uniq:
+        mine = [poly for poly, sv in zip(strip_polys, values) if sv == v]
+        poly = mine[0] if len(mine) == 1 else shapely.make_valid(shapely.unary_union(mine))
+        polys.append(poly)
     # Between the sample points, along the lines.
     if not grid.no_low_ground:
         along = shapely.unary_union([p.cutter for p in parts])

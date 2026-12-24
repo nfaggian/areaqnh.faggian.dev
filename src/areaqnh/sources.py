@@ -172,15 +172,22 @@ def terrain_from_pressures(sp_hpa, msl_hpa, t2_k, iterations: int = 48):
     return 0.5 * (lo + hi)
 
 
+_LOW_GROUND_CACHE: dict = {}
+
+
 def _low_ground():
     """The bundled 0.02 degree mask of ground below 1,000 ft, or ``None``."""
+    if "mask" in _LOW_GROUND_CACHE:
+        return _LOW_GROUND_CACHE["mask"]
     from importlib import resources
 
     path = resources.files("areaqnh") / "data" / "low_ground.npz"
     try:
         with path.open("rb") as fh, np.load(fh) as data:
             low = np.unpackbits(data["low"], axis=1, count=int(data["ncols"])).astype(bool)
-            return data["lon"], data["lat"], low
+            out = (data["lon"], data["lat"], low)
+            _LOW_GROUND_CACHE["mask"] = out
+            return out
     except FileNotFoundError:
         return None
 
@@ -201,13 +208,18 @@ def low_level_heights(lon, lat, elev_ft, limit_ft: float = 1000.0, mask=None):
     if mask is None or limit_ft != 1000.0:
         return elev_ft
     mlon, mlat, low = mask
+    sat_hit = _LOW_GROUND_CACHE.get(("sat", id(low)))
+    if sat_hit is not None and sat_hit[0] is low:
+        sat = sat_hit[1]
+    else:
+        sat = np.zeros((low.shape[0] + 1, low.shape[1] + 1), dtype=np.int64)
+        sat[1:, 1:] = low.cumsum(0).cumsum(1)
+        if mask is _LOW_GROUND_CACHE.get("mask"):
+            _LOW_GROUND_CACHE[("sat", id(low))] = (low, sat)
     lon = np.asarray(lon, dtype=float)
     lat = np.asarray(lat, dtype=float)
     hx = 0.5 * float(np.abs(np.diff(lon)).min()) if lon.size > 1 else 0.0
     hy = 0.5 * float(np.abs(np.diff(lat)).min()) if lat.size > 1 else 0.0
-    # Summed-area table: any low pixel in a box is one lookup.
-    sat = np.zeros((low.shape[0] + 1, low.shape[1] + 1), dtype=np.int64)
-    sat[1:, 1:] = low.cumsum(0).cumsum(1)
     x0 = np.searchsorted(mlon, lon - hx, "left")
     x1 = np.searchsorted(mlon, lon + hx, "right")
     y0 = np.searchsorted(mlat, lat - hy, "left")
@@ -317,11 +329,11 @@ def field_from_ecmwf(fields: dict, run: np.datetime64, start, end) -> Field:
     xi = (hours - step_times[0]).astype(float)
 
     def interp(a):
-        flat = a.reshape(a.shape[0], -1)
-        res = np.empty((xi.size, flat.shape[1]))
-        for j in range(flat.shape[1]):
-            res[:, j] = np.interp(xi, x, flat[:, j])
-        return res.reshape((xi.size,) + a.shape[1:])
+        if x.size == 1:
+            return np.broadcast_to(a[0:1], (xi.size,) + a.shape[1:]).copy()
+        idx = np.clip(np.searchsorted(x, xi, side="right") - 1, 0, x.size - 2)
+        w = ((xi - x[idx]) / (x[idx + 1] - x[idx]))[:, None, None]
+        return a[idx] * (1.0 - w) + a[idx + 1] * w
 
     if orography is not None and orography[2].shape == msl.shape[1:]:
         elev_m = orography[2] / G0  # geopotential (m2/s2) to metres
