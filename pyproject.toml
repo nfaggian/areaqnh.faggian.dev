@@ -22,7 +22,7 @@ areaqnh = "areaqnh.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/areaqnh"]
 
-# Compiles src/areaqnh/_native.c when there is a C compiler.
+# Compiles src/areaqnh/_native.c and _fast.c when there is a C compiler.
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"
 
