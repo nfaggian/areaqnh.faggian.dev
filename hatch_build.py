@@ -1,9 +1,9 @@
-"""Compile the solver's small C kernels when the package is installed.
+"""Compile the solver's inner loops (``_kernels.c``) when the package is installed.
 
-They only make the solver faster: with no C compiler (or if compiling
-fails) the package installs without them and the solver takes its plain
-Python paths, which give the same forecasts. Set ``AREAQNH_NATIVE=0`` to
-leave them out on purpose.
+Without a C compiler or Python's own C headers, on Windows, or with
+``AREAQNH_NATIVE=0``, the package installs without them and the solver takes
+its numpy paths: the same forecasts, more slowly. Run this file to compile
+them for a checkout.
 """
 
 from __future__ import annotations
@@ -18,14 +18,44 @@ import sys
 import sysconfig
 from pathlib import Path
 
-SOURCE = "src/areaqnh/_native.c"
-FAST_SOURCE = "src/areaqnh/_fast.c"
+SOURCE = "src/areaqnh/_kernels.c"
+NOT_BUILT = "areaqnh: C code not built, using the numpy paths"
 
 MAC_SDK_DIRS = (
     Path("/Library/Developer/CommandLineTools/SDKs"),
     Path("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"),
 )
-_works: dict[str, Path] = {}  # the older macOS SDK that linked, kept for the second library
+
+
+def compile_kernels(root: Path) -> Path | None:
+    """Build the extension module beside its source; ``None`` when it can't be, or isn't wanted."""
+    source = root / SOURCE
+    for old in source.parent.glob("_kernels*.so"):
+        old.unlink()
+    compiler = _find_compiler()
+    if not compiler:
+        return None
+    include = Path(sysconfig.get_paths()["include"])
+    if not (include / "Python.h").exists():
+        print(f"{NOT_BUILT} (no Python.h in {include})", file=sys.stderr)
+        return None
+    target = source.with_name("_kernels" + sysconfig.get_config_var("EXT_SUFFIX"))
+    made = target.with_suffix(f".{os.getpid()}.tmp")
+    # areaqnh.native compares the hash, so that a library left over from
+    # another version of the source is not used.
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    command = [
+        *compiler, "-std=c11", "-O3", "-ffp-contract=off", "-fPIC", "-shared", "-fvisibility=hidden",
+        *(["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []),
+        f'-DSOURCE_SHA256="{digest}"', f"-I{include}", "-o", str(made), str(source), "-lm",
+    ]
+    error = _build_on_mac(command) if sys.platform == "darwin" else _run(command)
+    if error is not None:
+        made.unlink(missing_ok=True)
+        print(f"{NOT_BUILT}{_why(error)}", file=sys.stderr)
+        return None
+    made.replace(target)
+    return target
 
 
 def _find_compiler() -> list[str]:
@@ -35,7 +65,50 @@ def _find_compiler() -> list[str]:
     return shlex.split(os.environ.get("CC", "")) or [c for c in ("cc", "gcc", "clang") if shutil.which(c)][:1]
 
 
-def _named_mac_sdk() -> str | None:
+def _run(command: list[str], sdk: Path | None = None) -> Exception | None:
+    """What went wrong, or ``None``. ``sdk`` is the macOS SDK to build with, in place of the default."""
+    env = {**os.environ, "SDKROOT": str(sdk)} if sdk else None
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=300, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return exc
+    return None
+
+
+def _build_on_mac(command: list[str]) -> Exception | None:
+    """:func:`_run`, tried again with the older SDKs installed, newest first.
+
+    Apple has shipped macOS SDKs that its own linker can't read: macOS 27's
+    lists an architecture, arm64e.x1, that older linkers don't know. An SDK
+    that ``SDKROOT`` names is left alone.
+    """
+    error = _run(command)
+    if error is None or _named_sdk():
+        return error
+    for sdk in _older_sdks():
+        if _run(command, sdk) is None:
+            print(f"areaqnh: the default macOS SDK didn't work, so the C code is built with {sdk.name}",
+                  file=sys.stderr)
+            return None
+    return error
+
+
+def _why(error: Exception) -> str:
+    """The rest of the message for a build that failed: the compiler's own words, or what to do about the SDK."""
+    said = getattr(error, "stderr", None) or ""
+    unread = "tapi" in said or (".tbd" in said and "unknown architecture" in said)
+    if sys.platform != "darwin" or not unread:
+        return f" ({error})\n{said}"
+    named = _named_sdk()
+    sdk = f"the macOS SDK that SDKROOT names ({named})" if named else "the installed macOS SDK"
+    return (
+        f": Apple's linker can't read {sdk}, which is newer than the linker.\n"
+        "  To fix it, update Xcode or the Command Line Tools so that they match, or set SDKROOT to an older SDK\n"
+        f"  (see {MAC_SDK_DIRS[0]}), then build again. Until then the solver works, more slowly."
+    )
+
+
+def _named_sdk() -> str | None:
     """The SDK ``SDKROOT`` names, or ``None`` when it is unset or only names the default one.
 
     Apple's own ``make`` and ``python3`` can set ``SDKROOT`` to the default
@@ -48,7 +121,7 @@ def _named_mac_sdk() -> str | None:
     return None if Path(named).resolve() in defaults else named
 
 
-def _older_mac_sdks() -> list[Path]:
+def _older_sdks() -> list[Path]:
     """The versioned macOS SDKs installed, newest first, without the default one and any newer."""
     found: dict[tuple[int, ...], Path] = {}
     for folder in MAC_SDK_DIRS:
@@ -65,117 +138,9 @@ def _sdk_version(sdk: Path) -> tuple[int, ...]:
     return tuple(int(n) for n in m[1].split(".")) if m else ()
 
 
-def _sdk_unreadable(exc: Exception) -> bool:
-    """True when the linker could not read the macOS SDK, which is newer than it knows."""
-    said = getattr(exc, "stderr", "") or ""
-    return "tapi" in said or (".tbd" in said and "unknown architecture" in said)
-
-
-def _run(commands: list[list[str]], made: Path, target: Path, sdk: Path | None = None) -> Exception | None:
-    """Build ``target`` with the first of ``commands`` that works; the last one's error when none does."""
-    env = {} if sdk is None else {"env": {**os.environ, "SDKROOT": str(sdk)}}
-    error = None
-    for command in commands:
-        try:
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=300, **env)
-            made.replace(target)
-            return None
-        except (OSError, subprocess.SubprocessError) as exc:
-            error = exc
-            made.unlink(missing_ok=True)
-    return error
-
-
-def _compile(commands: list[list[str]], made: Path, target: Path, failed: str) -> Path | None:
-    """Build ``target`` with the first of ``commands`` that works; say ``failed`` and why when none does.
-
-    Apple has shipped macOS SDKs that its own linker can't read (macOS 27's
-    lists an architecture, arm64e.x1, that older linkers don't know). So on
-    a Mac a build that fails is tried again with the older SDKs installed,
-    newest first, unless ``SDKROOT`` already names one.
-    """
-    mac = sys.platform == "darwin"
-    named = _named_mac_sdk() if mac else None
-    retry = mac and not named
-    error = _run(commands, made, target, _works.get("sdk") if retry else None)
-    if error is None:
-        return target
-    if retry:
-        for sdk in _older_mac_sdks():
-            if _run(commands, made, target, sdk) is None:
-                _works["sdk"] = sdk
-                print(f"areaqnh: the default macOS SDK didn't work, so the C code is built with {sdk.name}",
-                      file=sys.stderr)
-                return target
-    if mac and _sdk_unreadable(error):
-        print(
-            f"{failed}: Apple's linker can't read "
-            + (f"the macOS SDK that SDKROOT names ({named})" if named else "the installed macOS SDK")
-            + ", which is newer than the linker.\n"
-            "  To fix it, update Xcode or the Command Line Tools so that they match, or set SDKROOT to an older SDK\n"
-            f"  (see {MAC_SDK_DIRS[0]}), then build again. Until then the solver works, more slowly.",
-            file=sys.stderr,
-        )
-        return None
-    print(f"{failed} ({error})", file=sys.stderr)
-    print(getattr(error, "stderr", "") or "", file=sys.stderr)
-    return None
-
-
-def compile_kernels(root: Path) -> Path | None:
-    """Build ``_native.c`` into a shared library beside it; ``None`` when it can't be."""
-    source = root / SOURCE
-    target = source.with_name("_kernels.so")  # not _native.so, which Python would import
-    target.unlink(missing_ok=True)
-    compiler = _find_compiler()
-    if not compiler:
-        return None
-    # The library carries the hash of its source, so that one left over from
-    # an older checkout is not used (see areaqnh._native).
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    made = target.with_suffix(f".{os.getpid()}.tmp")
-    command = [
-        *compiler, "-std=c11", "-O3", "-ffp-contract=off", "-fPIC", "-shared", "-fvisibility=hidden",
-        f'-DSOURCE_SHA256="{digest}"', "-o", str(made), str(source), "-lm",
-    ]
-    return _compile([command], made, target, "areaqnh: C kernels not built, using the plain Python paths")
-
-
-def compile_fast(root: Path) -> Path | None:
-    """Build ``_fast.c`` into a Python C extension beside it; ``None`` when it can't be."""
-    source = root / FAST_SOURCE
-    if not source.exists():
-        return None
-    ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
-    target = source.with_name(f"_fast{ext_suffix}")
-    for old in source.parent.glob("_fast*.so"):
-        old.unlink(missing_ok=True)
-    compiler = _find_compiler()
-    if not compiler:
-        return None
-    inc = sysconfig.get_paths().get("include")
-    if not inc or not (Path(inc) / "Python.h").exists():
-        return None
-    made = target.with_suffix(f".{os.getpid()}.tmp")
-    base = [
-        *compiler, "-std=c99", "-O3", "-ffp-contract=off", "-fPIC", "-shared",
-        f"-I{inc}", "-Wno-unused-parameter",
-    ]
-    if sys.platform == "darwin":
-        base += ["-undefined", "dynamic_lookup"]
-    attempts = [
-        [*base, "-fopenmp", "-o", str(made), str(source), "-lm"],
-        [*base, "-o", str(made), str(source), "-lm"],
-    ]
-    return _compile(attempts, made, target, "areaqnh: _fast C extension not built, using fallback")
-
-
 if __name__ == "__main__":
-    root = Path(__file__).resolve().parent
-    built = compile_kernels(root)
-    built_fast = compile_fast(root)
+    built = compile_kernels(Path(__file__).resolve().parent)
     print(f"built {built}" if built else "not built")
-    print(f"built {built_fast}" if built_fast else "fast not built")
     raise SystemExit(0 if built else 1)
 else:
     from hatchling.builders.hooks.plugin.interface import BuildHookInterface
@@ -185,8 +150,8 @@ else:
             if self.target_name != "wheel":
                 return
             root = Path(self.root)
-            for built in (compile_kernels(root), compile_fast(root)):
-                if built is not None:
-                    build_data["artifacts"].append(str(built.relative_to(root)))
-                    build_data["pure_python"] = False
-                    build_data["infer_tag"] = True
+            built = compile_kernels(root)
+            if built is not None:
+                build_data["artifacts"].append(str(built.relative_to(root)))
+                build_data["pure_python"] = False
+                build_data["infer_tag"] = True

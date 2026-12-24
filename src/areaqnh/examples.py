@@ -1,17 +1,12 @@
-"""Named examples: real past weather events, for showing and testing the solver.
+"""Real past weather events, saved with the package for showing and testing the solver.
 
-Each example is a short-range ECMWF IFS forecast (0.25 degree open data,
-CC BY 4.0, © ECMWF) of a well-known event, saved with the package so it
-runs without a network. The forecast comes from the run a forecaster
-would have had at the time (about 10 hours old at the start of the first
-window). The issued values are then checked against the next run's
-short-range forecast, sampled at aerodromes below 1,000 ft, as a stand-in
-for station observations, which are not openly archived.
+Each is a short-range ECMWF IFS forecast (0.25 degree open data, CC BY 4.0,
+© ECMWF) from the run a forecaster would have had, about 10 hours old at the
+start of the first window. The issued values are checked against the next
+run's short-range forecast at aerodromes below 1,000 ft, standing in for
+station observations, which are not openly archived.
 
-These are examples, not live forecasts. ``tools/build_examples.py``
-downloads the data again from ECMWF's copy on Google Cloud.
-
-File layout (``data/examples/<name>.npz``):
+``tools/build_examples.py`` writes ``data/examples/<name>.npz``:
 
 ``lon``, ``lat``, ``times``
     The grid (0.25 degree, :data:`areaqnh.zones.DOMAIN`) and hourly times.
@@ -33,11 +28,10 @@ from importlib import resources
 
 import numpy as np
 
-from .solver import Field
+from .model import Field
 from .verify import Observation
 
 DATA = resources.files("areaqnh") / "data" / "examples"
-ATTRIBUTION = "Forecast: ECMWF IFS open data (CC BY 4.0), © ECMWF"
 
 
 @dataclass(frozen=True)
@@ -56,7 +50,6 @@ class Example:
     """West, south, east, north: where the page zooms to."""
     areas: tuple[str, ...]
     """The zones the event affects most."""
-    kind: str = "real"
 
     @property
     def window_starts(self) -> list[np.datetime64]:
@@ -73,7 +66,7 @@ class Example:
             "windows": [w + "Z" for w in self.windows],
             "focus": list(self.focus),
             "areas": list(self.areas),
-            "kind": self.kind,
+            "kind": "real",
         }
 
 
@@ -147,28 +140,24 @@ NAMES = tuple(EXAMPLES)
 
 
 @lru_cache(maxsize=4)
-def _arrays(name: str) -> dict:
-    if name not in EXAMPLES:
-        raise KeyError(f"unknown example {name!r}; pick one of {', '.join(NAMES)}")
+def _arrays(name: str) -> dict[str, np.ndarray]:
     with resources.as_file(DATA / f"{name}.npz") as path, np.load(path) as data:
-        return {k: data[k] for k in data.files}
+        return {key: data[key] for key in data.files}
+
+
+def _hpa(centi_above_1000: np.ndarray) -> np.ndarray:
+    return 1000.0 + centi_above_1000.astype(float) / 100.0
 
 
 def field(name: str) -> Field:
     """The saved forecast for an example, hourly over its windows."""
-    a = _arrays(name)
-    fld = Field(
-        a["lon"],
-        a["lat"],
-        a["times"],
-        1000.0 + a["qnh_c"].astype(float) / 100.0,
-        a["elev_ft"].astype(float),
-    )
-    ex = EXAMPLES[name]
+    data = _arrays(name)
+    fld = Field(data["lon"], data["lat"], data["times"], _hpa(data["qnh_c"]), data["elev_ft"].astype(float))
+    example = EXAMPLES[name]
     fld.provenance = {
         "source": "example",
-        "run": ex.forecast_run + "Z",
-        "check_run": ex.check_run + "Z",
+        "run": example.forecast_run + "Z",
+        "check_run": example.check_run + "Z",
         "failed": [],
     }
     return fld
@@ -176,24 +165,18 @@ def field(name: str) -> Field:
 
 def check_observations(name: str) -> list[Observation]:
     """The later run's QNH at aerodromes below 1,000 ft, as observations."""
-    a = _arrays(name)
-    times = a["times"].astype("datetime64[m]")
-    out = []
-    for k, stn in enumerate(a["check_name"]):
-        for it, t in enumerate(times):
-            out.append(
-                Observation(
-                    t,
-                    float(a["check_lon"][k]),
-                    float(a["check_lat"][k]),
-                    float(a["check_elev_ft"][k]),
-                    round(1000.0 + float(a["check_qnh_c"][k, it]) / 100.0, 1),
-                    str(stn),
-                )
-            )
-    return out
+    data = _arrays(name)
+    times = data["times"].astype("datetime64[m]")
+    stations = zip(
+        data["check_name"], data["check_lon"], data["check_lat"], data["check_elev_ft"], _hpa(data["check_qnh_c"])
+    )
+    return [
+        Observation(t, float(lon), float(lat), float(elev_ft), round(float(qnh), 1), str(station))
+        for station, lon, lat, elev_ft, hourly_qnh in stations
+        for t, qnh in zip(times, hourly_qnh)
+    ]
 
 
 def catalogue() -> list[dict]:
     """Every example's description, for the page's picker."""
-    return [e.to_dict() for e in EXAMPLES.values()]
+    return [example.to_dict() for example in EXAMPLES.values()]

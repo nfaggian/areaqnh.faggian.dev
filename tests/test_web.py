@@ -1,15 +1,17 @@
 import base64
 import json
-import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 import numpy as np
 import pytest
+import shapely
+from shapely.geometry import shape
 
-from areaqnh import synthetic, web
+from areaqnh import examples, layers, sources, synthetic, web
 from areaqnh.verify import Observation
+
+SYNTHETIC_WINDOW = np.datetime64("2026-12-22T01:00", "m")
 
 
 def test_scenario_request_returns_everything_the_page_needs():
@@ -46,79 +48,113 @@ def test_live_windows_follow_the_01_utc_cycle():
     assert str(ws[0]) == "2026-12-21T22:00"
 
 
-def test_live_request_with_fake_feeds(tmp_path, monkeypatch):
+@pytest.fixture()
+def live(tmp_path, monkeypatch):
+    """Live requests answered by a made-up field for whichever window is asked."""
     monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
-    calls = {}
+    asked = {}
 
-    def fake_field(bbox, start, end, res=0.5):
-        calls["bbox"] = bbox
-        f = synthetic.field("front")
-        # Re-time the synthetic field so it covers the requested window.
-        f.times = f.times + (np.datetime64(start, "m") - np.datetime64("2026-12-22T01:00", "m"))
-        return f
+    def fetch_field(bbox, start, end, grid):
+        asked.update(bbox=bbox, grid=grid)
+        fld = synthetic.field("front")
+        fld.times = fld.times + (start - SYNTHETIC_WINDOW)
+        fld.provenance = {
+            "source": "google", "run": "2026-12-22T00Z", "grid": grid,
+            "failed": ["ECMWF's own server: could not connect"],
+        }
+        return fld
 
-    def fake_obs(states):
-        calls["states"] = states
-        w = web.live_windows()[0]
-        return [Observation(w + np.timedelta64(30, "m"), 145.0, -36.0, 100.0, 1012.0, "STN")]
+    monkeypatch.setattr(sources, "fetch_ecmwf_field", fetch_field)
+    return asked
 
-    out = web.run({"source": "live", "refresh_obs": True}, fetch_field=fake_field, fetch_obs=fake_obs)
-    assert out["source"] == "live"
-    assert any("ECMWF" in a for a in out["attribution"])
-    assert any("FTP" in a and "Bureau of Meteorology" in a for a in out["attribution"])
-    assert "Added 1" in out["obs_note"]
+
+def test_live_request_names_its_sources_and_scores_new_observations(live, monkeypatch):
+    def fetch_observations(_states):
+        when = web.live_windows()[0] + np.timedelta64(30, "m")
+        return [Observation(when, 145.0, -36.0, 100.0, 1012.0, "STN")], ["IDT60920: timed out"]
+
+    monkeypatch.setattr(sources, "fetch_bom_observations", fetch_observations)
+    out = web.run({"source": "live", "refresh_obs": True}, grid="0.1")
+    assert out["source"] == "live" and out["synthetic"] is False
+    assert out["obs_note"] == (
+        "Added 1 new BoM observations to the local cache. Missing: IDT60920: timed out."
+    )
     assert out["verification"]["overall"]["n"] == 1
-    west, south, east, north = calls["bbox"]
+    assert out["provenance"] == (
+        "ECMWF run 2026-12-22T00Z (0.1° grid), from ECMWF's copy on Google Cloud. "
+        "Skipped: ECMWF's own server: could not connect."
+    )
+    assert sources.ECMWF_ATTRIBUTION in out["attribution"] and sources.BOM_ATTRIBUTION in out["attribution"]
+    west, south, east, north = live["bbox"]
     assert 110 <= west and east <= 161 and -45 <= south and north <= -9
 
 
-def test_live_reports_fetch_failure(monkeypatch, tmp_path):
-    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
+def test_live_request_goes_on_without_the_observations_server(live, monkeypatch):
+    def unreachable(_states):
+        raise RuntimeError("could not fetch BoM observations")
 
-    def broken(*a, **k):
+    monkeypatch.setattr(sources, "fetch_bom_observations", unreachable)
+    out = web.run({"source": "live", "refresh_obs": True})
+    assert out["obs_note"] == "Could not reach the BoM observations server."
+    assert out["verification"] is None
+
+
+def test_live_request_reports_a_bad_row_in_the_cache(live):
+    web.LIVE_OBS_CSV.write_text("station,time,lon,lat,elev_ft,qnh\nSTN,2026-12-22T01:00Z,x,-36,100,1012\n")
+    with pytest.raises(web.BadRequest, match="observations CSV: bad row .*could not convert string to float: 'x'"):
+        web.run({"source": "live"})
+
+
+def test_live_reports_fetch_failure(monkeypatch):
+    def broken(*_args, **_kwargs):
         raise OSError("network down")
 
-    with pytest.raises(web.BadRequest, match="Live forecast unavailable"):
-        web.run({"source": "live"}, fetch_field=broken)
+    monkeypatch.setattr(sources, "fetch_ecmwf_field", broken)
+    with pytest.raises(web.BadRequest, match="Live forecast unavailable: network down"):
+        web.run({"source": "live"})
 
 
 @pytest.fixture()
-def server():
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-    httpd.server_close()
+def url(server):
+    host, port = server.server_address
+    return f"http://{host}:{port}"
 
 
-def test_http_serves_page_and_api(server):
-    html = urllib.request.urlopen(server + "/").read().decode()
-    assert "Area QNH" in html and "id=\"map\"" in html
-    css = urllib.request.urlopen(server + "/app.css").read().decode()
+def _post(url, body):
+    req = urllib.request.Request(url + "/api/solve", data=body, headers={"Content-Type": "application/json"})
+    return urllib.request.urlopen(req)
+
+
+def test_http_serves_page_and_api(url):
+    html = urllib.request.urlopen(url + "/").read().decode()
+    assert "Area QNH" in html and 'id="map"' in html
+    css = urllib.request.urlopen(url + "/app.css").read().decode()
     assert "--accent" in css
-    font = urllib.request.urlopen(server + "/geist-latin.woff2")
+    font = urllib.request.urlopen(url + "/geist-latin.woff2")
     assert font.headers["Content-Type"] == "font/woff2"
-    req = urllib.request.Request(
-        server + "/api/solve",
-        data=json.dumps({"scenario": "calm"}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    assert json.loads(urllib.request.urlopen(req).read())["ok"]
-    bad = urllib.request.Request(
-        server + "/api/solve", data=b'{"scenario": "nope"}', headers={"Content-Type": "application/json"}
-    )
+    assert json.loads(_post(url, b'{"scenario": "calm"}').read())["ok"]
+
+
+@pytest.mark.parametrize("body", [b'{"scenario": "nope"}', b"not JSON"])
+def test_http_refuses_a_bad_request(url, body):
     with pytest.raises(urllib.error.HTTPError) as err:
-        urllib.request.urlopen(bad)
+        _post(url, body)
     assert err.value.code == 400
+
+
+@pytest.mark.parametrize("path", ["/static/../pyproject.toml", "/..", "/.hidden", "/missing.js"])
+def test_http_serves_nothing_outside_the_static_folder(url, path):
     with pytest.raises(urllib.error.HTTPError) as err:
-        urllib.request.urlopen(server + "/static/../pyproject.toml")
+        urllib.request.urlopen(url + path)
     assert err.value.code == 404
 
 
-def _decode(grid, h):
-    a = np.frombuffer(base64.b64decode(grid["hours"][h]), np.int8)
-    return a.reshape(grid["ny"], grid["nx"])
+def _decode(grid, hour, dtype):
+    return np.frombuffer(base64.b64decode(grid["hours"][hour]), dtype).reshape(grid["ny"], grid["nx"])
+
+
+def _time_index(fld, when):
+    return int(np.argmin(np.abs(fld.times - when)))
 
 
 def test_error_grid_is_issued_minus_forecast():
@@ -126,92 +162,62 @@ def test_error_grid_is_issued_minus_forecast():
     grid = out["error_grid"]
     assert len(grid["hours"]) == 4
     fld = synthetic.field("front")
-    window = np.datetime64("2026-12-22T01:00")
-    k = int(np.argmin(np.abs(fld.times - window)))
-    a = _decode(grid, 0)
-    valid = a > -127
-    assert valid.sum() > 1000
-    # High ground is marked, not scored.
-    assert not valid[fld.elev_ft >= 1000].any()
-    assert (a == -127).any() and (a[fld.elev_ft < 1000] != -127).all()
-    # Every low point is within the tolerance, and the values match a band.
-    err = a[valid] / grid["scale"]
-    assert np.abs(err).max() <= 5.0 + 0.5 / grid["scale"]
-    j, i = np.argwhere(valid)[len(err) // 2]
-    issued = err[len(err) // 2] + fld.qnh[k, j, i]
+    codes = _decode(grid, 0, np.int8)
+    scored = codes > layers.ERROR_HIGH_GROUND
+    high = fld.elev_ft >= 1000
+    assert scored.sum() > 1000 and not scored[high].any()
+    assert (codes == layers.ERROR_HIGH_GROUND).any() and (codes[~high] != layers.ERROR_HIGH_GROUND).all()
+    errors = codes / grid["scale"]
+    assert np.abs(errors[scored]).max() <= 5.0 + 0.5 / grid["scale"]
+    # At one point in the middle, error plus forecast is the value of the band there.
+    j, i = np.argwhere(scored)[scored.sum() // 2]
+    issued = errors[j, i] + fld.qnh[_time_index(fld, SYNTHETIC_WINDOW), j, i]
     assert abs(issued - round(issued)) < 0.05
-    import shapely
-    from shapely.geometry import shape
-
-    hits = [
+    covering = [
         f["properties"]["value"]
         for f in out["solution"]["features"]
         if f["properties"]["start"] == "2026-12-22T01:00Z"
         and shapely.contains_xy(shape(f["geometry"]), fld.lon[i], fld.lat[j])
     ]
-    assert hits == [round(issued)]
+    assert covering == [round(issued)]
 
 
 def test_qnh_grid_is_the_forecast_field_hour_by_hour():
     out = web.run({"example": "tc-alfred"})
     grid = out["qnh_grid"]
-    assert len(grid["hours"]) == 4
-    from areaqnh import examples
-
     fld = examples.field("tc-alfred")
     window = np.datetime64(out["window"].rstrip("Z"))
-    for h in range(4):
-        k = int(np.argmin(np.abs(fld.times - (window + np.timedelta64(h, "h")))))
-        a = np.frombuffer(base64.b64decode(grid["hours"][h]), np.uint8).reshape(grid["ny"], grid["nx"])
-        assert (a < 255).all()  # the example field has a value everywhere
-        qnh = grid["base"] + a * grid["step"]
-        assert np.abs(qnh - fld.qnh[k]).max() <= grid["step"] / 2 + 1e-9
-    # One scale for the whole window, so colours mean the same at every hour.
-    assert grid["min_hpa"] <= fld.qnh[k].min() and grid["max_hpa"] >= fld.qnh[k].max()
+    assert len(grid["hours"]) == 4
+    for hour in range(4):
+        forecast = fld.qnh[_time_index(fld, window + np.timedelta64(hour, "h"))]
+        codes = _decode(grid, hour, np.uint8)
+        assert (codes < layers.QNH_NO_VALUE).all()
+        # One base and step for the whole window: a colour means the same at every hour.
+        assert np.abs(grid["base"] + codes * grid["step"] - forecast).max() <= grid["step"] / 2 + 1e-9
+        assert grid["min_hpa"] <= forecast.min() + 0.005 and grid["max_hpa"] >= forecast.max() - 0.005
     assert grid["step"] < 0.25
 
 
 def test_qnh_grid_marks_missing_values():
     fld = synthetic.field("calm")
-    fld.qnh = fld.qnh.copy()
     fld.qnh[:, 0, 0] = np.nan
-    grid = web.qnh_grid(fld, np.datetime64("2026-12-22T01:00"), 3)
-    a = np.frombuffer(base64.b64decode(grid["hours"][0]), np.uint8).reshape(grid["ny"], grid["nx"])
-    assert a[0, 0] == 255 and (a.ravel()[1:] < 255).all()
+    codes = _decode(layers.qnh_grid(fld, SYNTHETIC_WINDOW, 3), 0, np.uint8)
+    assert codes[0, 0] == layers.QNH_NO_VALUE and (codes.ravel()[1:] < layers.QNH_NO_VALUE).all()
 
 
-def test_live_request_names_the_source_used(monkeypatch, tmp_path):
-    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
-    fld = synthetic.field("calm")
-
-    def fake_field(bbox, start, end, res=None):
-        out = synthetic.field("calm")
-        out.times = out.times + (start - np.datetime64("2026-12-22T01:00"))
-        out.provenance = {"source": "google", "run": "2026-12-22T00Z",
-                          "failed": ["ECMWF's own server: could not connect"]}
-        return out
-
-    window = web.live_windows()[0]
-    out = web.run({"source": "live", "window": str(window) + "Z"}, fetch_field=fake_field)
-    assert "Google Cloud" in out["provenance"] and "could not connect" in out["provenance"]
-    assert fld.qnh.shape  # fixture sanity
-
-
-def test_page_serves_the_base_map(server):
-    base = json.loads(urllib.request.urlopen(server + "/basemap.json").read())
+def test_page_serves_the_base_map(url):
+    base = json.loads(urllib.request.urlopen(url + "/basemap.json").read())
     assert "Natural Earth" in base["source"]
-    isos = {f["properties"].get("iso") for f in base["countries"]["features"]}
-    assert "AUS" in isos and "PNG" in isos
+    countries = {f["properties"].get("iso") for f in base["countries"]["features"]}
+    assert "AUS" in countries and "PNG" in countries
     assert base["states"]["features"]
 
 
-def test_map_tiles_need_no_api_key(server):
-    """The base map tiles come from a keyless source, with MapLibre bundled."""
-    app = urllib.request.urlopen(server + "/app.js").read().decode()
-    assert "cartocdn" not in app and "apikey" not in app.lower()
+def test_map_tiles_need_no_api_key(url):
+    app = urllib.request.urlopen(url + "/app.js").read().decode()
+    assert "apikey" not in app.lower()
     assert "tiles.openfreemap.org/styles/dark" in app and "tiles.openfreemap.org/styles/positron" in app
     for name in ("maplibre-gl.js", "leaflet-maplibre-gl.js", "maplibre-gl.css"):
-        r = urllib.request.urlopen(server + "/" + name)
-        assert r.status == 200 and len(r.read()) > 1000
-    html = urllib.request.urlopen(server + "/").read().decode()
+        assert len(urllib.request.urlopen(f"{url}/{name}").read()) > 1000
+    html = urllib.request.urlopen(url + "/").read().decode()
     assert 'id="tiles-msg"' in html

@@ -1,0 +1,80 @@
+# Data and where it comes from
+
+The scripts in `tools/` rebuild every bundled file.
+
+## Forecasts
+
+ECMWF IFS open data, © ECMWF, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed here:
+cropped to Australia, converted to QNH and rounded.
+
+It is fetched from ECMWF's own server, or from its copies on Google Cloud,
+Amazon and Azure (`--mirror` picks one). Only the pressure and temperature
+fields needed are read, over 110–161°E and 9–45°S. The run used is the
+newest that started before the window and is at least 8 hours old (10 on
+the 0.1 degree grid). Steps three hours apart are interpolated to hourly
+values, which can't show a wiggle between them. Downloads are kept in
+`~/.cache/areaqnh`. `--provider open-meteo` uses
+[Open-Meteo](https://open-meteo.com)'s copy instead (CC BY 4.0).
+
+The past events and the hard cases in `tests/hardcases/data/` are ECMWF
+runs saved in this repository, under the same licence.
+
+## Observations
+
+Station QNH from the BoM's anonymous FTP service, © Commonwealth of
+Australia. Its terms allow personal, non-commercial use, so observations
+are kept on the machine that fetched them (`~/.cache/areaqnh/bom-obs.csv`)
+and none are in this repository. Each file holds only the latest
+observation: fetch every 10 minutes or so during a window to build up a set.
+
+## Zones
+
+The 31 zones (20 to 88) were traced by eye from the map in the BoM's note
+[Area QNH](https://www.bom.gov.au/aviation/data/education/area-qnh.pdf)
+(`tools/trace_area_qnh_zones.py`). The map was placed by 71 towns on it,
+with a median error of 6 km and a worst of 21 km. The official boundaries
+are in Airservices Australia's Planning Chart Australia, which isn't open
+data.
+
+## Named points
+
+1,998 Australian aerodromes and navaids from
+[OurAirports](https://ourairports.com/data/), in the public domain.
+Airservices' own location codes and waypoints, such as MARR in the BoM's
+examples, aren't openly licensed and aren't included.
+
+## Ground below 1,000 ft
+
+A 0.02 degree mask built from the
+[AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/): Mapzen;
+Australia terrain data © Commonwealth of Australia (Geoscience Australia)
+2017; ETOPO1, U.S. National Oceanic and Atmospheric Administration;
+GMTED2010 and SRTM, courtesy of the U.S. Geological Survey. It lets a
+valley inside a high model cell count.
+
+## Map
+
+Land and borders are from [Natural Earth](https://www.naturalearthdata.com),
+in the public domain. Tiles are from [OpenFreeMap](https://openfreemap.org),
+with © OpenStreetMap contributors' data, and are fetched by the browser.
+[Leaflet](https://leafletjs.com), [MapLibre GL JS](https://maplibre.org) and
+[maplibre-gl-leaflet](https://github.com/maplibre/maplibre-gl-leaflet) draw
+them.
+
+## Past events
+
+Each is solved from the run a forecaster would have had, about 10 hours
+old. It is checked against the next run, 6 hours later, at aerodromes below
+1,000 ft. That stands in for observations, which aren't openly archived.
+
+| Name | Event | Windows (UTC) | What makes it hard |
+| --- | --- | --- | --- |
+| `tc-zelia` | Severe Tropical Cyclone Zelia, Pilbara coast, 14 Feb 2025 | 04/07, 07/10 | a low near 976 hPa on the coast, 30 hPa across area 68 |
+| `tc-alfred` | Tropical Cyclone Alfred off south-east Queensland, 7 Mar 2025 | 04/07, 07/10 | a 994 hPa low just off the coast |
+| `ecl-july-2025` | East coast low off New South Wales, 1 Jul 2025 | 10/13, 13/16 | a 985 hPa low just offshore |
+| `troughs-dec-2025` | Three troughs at once, 20 Dec 2025 | 04/07, 07/10 | shallow troughs, so most zones keep one value |
+
+`areaqnh demo` solves three made-up fields: a cold front (`front`), a low
+that deepens more than 10 hPa in three hours (`deepening-low`), and a slack
+pattern (`calm`).

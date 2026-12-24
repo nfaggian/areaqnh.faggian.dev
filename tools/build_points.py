@@ -26,37 +26,33 @@ AIRPORT_TYPES = {"small_airport", "medium_airport", "large_airport"}
 NAVAID_TYPES = {"VOR", "VOR-DME", "VORTAC", "NDB", "NDB-DME", "DME", "TACAN"}
 
 
-def _rows(name: str):
-    with urllib.request.urlopen(BASE + name, timeout=120) as resp:
-        return list(csv.DictReader(io.StringIO(resp.read().decode("utf-8"))))
+def _australian_rows(name: str) -> list[dict[str, str]]:
+    with urllib.request.urlopen(BASE + name, timeout=120) as response:
+        rows = csv.DictReader(io.StringIO(response.read().decode("utf-8")))
+    return [row for row in rows if row["iso_country"] == "AU"]
+
+
+def _has_icao_code(row: dict[str, str]) -> bool:
+    ident = row["ident"]
+    return len(ident) == 4 and ident.startswith("Y") and ident.isalpha()
+
+
+def _point(row: dict[str, str], kind: str) -> tuple[str, str, float, float, str]:
+    return row["ident"], row["name"], float(row["latitude_deg"]), float(row["longitude_deg"]), kind
 
 
 def main() -> None:
-    out = []
-    for r in _rows("airports.csv"):
-        ident = r["ident"]
-        if (
-            r["iso_country"] == "AU"
-            and r["type"] in AIRPORT_TYPES
-            and len(ident) == 4
-            and ident.startswith("Y")
-            and ident.isalpha()
-        ):
-            out.append((ident, r["name"], float(r["latitude_deg"]), float(r["longitude_deg"]), "aerodrome"))
-    seen = {o[0] for o in out}
-    for r in _rows("navaids.csv"):
-        ident = r["ident"]
-        if r["iso_country"] == "AU" and r["type"] in NAVAID_TYPES and ident and ident not in seen:
-            out.append((ident, r["name"], float(r["latitude_deg"]), float(r["longitude_deg"]), r["type"]))
-            seen.add(ident)
-    out.sort()
-    OUT.parent.mkdir(parents=True, exist_ok=True)
+    airports = [r for r in _australian_rows("airports.csv") if r["type"] in AIRPORT_TYPES and _has_icao_code(r)]
+    points = {row["ident"]: _point(row, "aerodrome") for row in airports}
+    for row in _australian_rows("navaids.csv"):
+        if row["type"] in NAVAID_TYPES and row["ident"]:
+            points.setdefault(row["ident"], _point(row, row["type"]))
     with open(OUT, "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["name", "title", "lat", "lon", "kind"])
-        for ident, title, lat, lon, kind in out:
-            w.writerow([ident, title, f"{lat:.4f}", f"{lon:.4f}", kind])
-    print(f"wrote {len(out)} points to {OUT}")
+        writer = csv.writer(fh)
+        writer.writerow(["name", "title", "lat", "lon", "kind"])
+        for ident, title, lat, lon, kind in sorted(points.values()):
+            writer.writerow([ident, title, f"{lat:.4f}", f"{lon:.4f}", kind])
+    print(f"wrote {len(points)} points to {OUT}")
 
 
 if __name__ == "__main__":

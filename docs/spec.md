@@ -5,6 +5,22 @@ https://www.bom.gov.au/aviation/data/education/area-qnh.pdf). This file
 restates the rules in our own words and turns them into an optimisation
 problem.
 
+Where each step is in `src/areaqnh/`:
+
+| Step | Module |
+| --- | --- |
+| Sample points and the error of a value | `grid.py`, `cells.py` |
+| Bands of one area and period, and time splits | `bands.py`, `periods.py` |
+| Choosing among valid splits | `scoring.py` |
+| Neighbouring areas | `neighbours.py`, `constraints.py`, `solver.py` |
+| Final boundaries | `isobars.py`, `drawing.py` |
+| Straight splits and circles | `splits.py`, `lines.py`, `circles.py`, `faces.py` |
+| Leaving out drawings that can't win | `pointtest.py` |
+| Strips | `redraw.py`, `strips/` |
+| Final checks | `checks.py` |
+| Message | `message.py` |
+| Verification | `verify.py` |
+
 ## The product
 
 An Area QNH is a forecast altimeter setting for a defined area (the areas
@@ -56,7 +72,7 @@ QNH is worked out from it.
 Only points below 1,000 ft count (the "low-level points"). The rule is
 about every point, not only grid nodes, so the field is treated as bilinear
 between nodes and sampled 4 times finer than the grid in each direction
-(`solver.REFINE`). At a sample point, the highest value over the period is
+(`grid.REFINE`). At a sample point, the highest value over the period is
 the bilinear value of the nodes' highest values, and likewise the lowest
 and the elevation. The bilinear value of the nodes' maxima is never below
 the maximum over time of the bilinear field (the reverse for minima), so
@@ -124,8 +140,8 @@ late the last `i` may start. No banding is left out by this.
 Each band's preferred value (the one the neighbour step aims for) is the
 value in its accepted range with the least mean absolute error plus
 `value_worst` (default 0.25) times its worst-case error: near the median
-of its points, with some room kept for forecast error. Setting
-`value_worst` high gives the old rule, the smallest worst-case error.
+of its points, with some room kept for forecast error. With a high
+`value_worst` it is the value with the smallest worst-case error.
 
 ## Time subdivision
 
@@ -170,12 +186,13 @@ only decides which of them to issue; lower is better:
 Complexity is counted in bands and error in hPa. Each period keeps the
 fewest bands unless `max_extra_bands` is raised, in which case an extra
 band is taken when it cuts the area's mean error by more than its cost.
-Each split line is re-drawn as a straight line of up to three points
-through named points (aerodromes, navaids), at snap radii from 75 km down to none; every version that keeps the final values
-valid is scored and the lowest is used, so a named point beats a
-coordinate unless it costs more than about 0.25 hPa of the area's mean
-error. Then each point still written as a coordinate is tried on a named
-point of its own. See "Straight splits" below.
+Each split line is redrawn as a straight line of up to three points, moved
+onto named points (aerodromes, navaids) within a radius from 75 km down to
+none. Every version that keeps the final values valid is scored and the
+lowest is used, so a named point beats a coordinate unless it costs more
+than about 0.25 hPa of the area's mean error. Then each point still written
+as a coordinate is tried on a named point of its own. See "Straight splits"
+below.
 
 Weights are set with `--weights 'mae=2,unnamed=0.5'` on `areaqnh solve`
 and `areaqnh demo`, `split_weights` in a web request, or
@@ -187,19 +204,19 @@ After every area is solved, each band keeps the interval of values that
 satisfy its own cells. Bands that touch (inside an area, or across a shared
 area boundary) are linked by `|v_a - v_b| <= 5`. This is a system of
 difference constraints: interval propagation reaches a fixpoint that is
-non-empty exactly when a joint assignment exists. Values are then fixed
-one band at a time, each as close as possible to its own error-minimising
+non-empty exactly when a joint assignment exists. Values are then fixed one
+band at a time, each as close as possible to its own error-minimising
 value, re-propagating after each choice. If propagation empties an
 interval, the clashing area is re-banded to a tolerance 1 hPa stricter
 (narrower bands, each accepting more values under the real tolerance) and
-the step is retried, up to `tol - 1` stricter (4 hPa with no margin). A stricter level is never used
-when it would leave any period of that area with no banding (a fast-changing
-area whose range over an hour exceeds twice the stricter tolerance): the
-area keeps its last workable level and another area at the clash is tried.
-When nothing more can be tightened, the values are still fixed and
-issued, but the clash is listed in `Solution.conflicts`, `Solution.ok` is
-False and `areaqnh solve` exits with status 2, so a forecaster can set
-those areas by hand.
+the step is retried, up to `tol - 1` stricter (4 hPa with no margin). A
+stricter level is never used when it would leave any period of that area
+with no banding (a fast-changing area whose range over an hour exceeds
+twice the stricter tolerance): the area keeps its last workable level and
+another area at the clash is tried. When nothing more can be tightened, the
+values are still fixed and issued, but the clash is listed in
+`Solution.conflicts`, `Solution.ok` is False and `areaqnh solve` exits with
+status 2, so a forecaster can set those areas by hand.
 
 Once the clashes are resolved, every tightened area is relaxed again to the
 loosest level at which the whole solution still meets the neighbour rule
@@ -216,7 +233,7 @@ split draws a four-cornered box (the smallest rotated rectangle round the
 low sample points, grown by one grid step): the box keeps the banded value,
 and the rest of the area becomes a band of its own that accepts any value
 within 30 hPa of its median QNH, subject to the neighbour rule (also against
-the box). This applies only when the low ground takes one value, low-ground sample
+the box). This applies only when the low ground takes one value, its sample
 points are at most half of the area's sample points, the high ground is
 at least a tenth of the area, and every period of the area can be split
 this way. The message then reads, for
@@ -389,7 +406,7 @@ splits on the isobars and the neighbour rule still holds.
 
 **Strips, so that every area gets a forecast.** A split that could still
 only follow the isobars is not a valid forecast, and it is not issued.
-The area is drawn again the other way round (`strips.py`): the shape of
+The area is drawn again the other way round (`strips/`): the shape of
 the split is fixed first and the area is banded along it.
 
 * *Parallel lines*: twelve directions, lines of two points half a grid
@@ -465,24 +482,20 @@ area is cut into polygons (`pointtest.py`).
   drawing tried first, as when every one is drawn.
 
 Both leave out only drawings that would not have been issued, so the
-forecast is the same with or without them. `tests/test_native.py` draws
+forecast is the same with or without them. `tests/test_pointtest.py` draws
 everything and holds each drawing against what the test said of it. With
 the solver record on, every drawing that holds is still drawn, since the
 Solver tab shows its score.
 
 ## Compiled code
 
-The parts that take the most time are in C, in two files compiled when
-the package is installed (`hatch_build.py`):
+The inner loops that take the most time are in C, in `_kernels.c`, which is
+compiled when the package is installed (`hatch_build.py`). `native.py`
+passes numpy arrays to them.
 
-* `_native.c`: the point test and the inner loops of the strips.
-* `_fast.c`: the banding programme, the circle fit, which sample points lie
-  in a polygon or near a line, the checks along split lines, the errors of
-  each band, and the refining of the field.
-
-Without them (no C compiler, Windows, or `AREAQNH_NATIVE=0`) the solver
-takes plain Python paths instead and gives the same forecast, more slowly.
-Without `_native.c` there is no point test, so every drawing is cut up.
+Without the C code (no compiler, Windows, or `AREAQNH_NATIVE=0`) the solver
+takes numpy paths instead and gives the same forecast, more slowly. There
+is then no point test, so every drawing is cut up.
 
 ## Solving options
 
@@ -560,7 +573,7 @@ the solver's choices can turn on those bits where two options tie.
 
 * Python 3.11+, numpy, shapely, contourpy; `ecmwf-opendata` and `eccodes`
   (the `live` extra) for downloading the forecast.
-* Time-split candidates use whole hours, matching the HH/HH format.
+* Time splits are on whole hours, matching the HH/HH format.
 * The low-level threshold is strictly below 1,000 ft.
 * Zones are approximate, traced from the BoM guide's map
   (`tools/trace_area_qnh_zones.py`); split-line points are OurAirports

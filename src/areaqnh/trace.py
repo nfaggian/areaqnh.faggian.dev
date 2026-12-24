@@ -1,17 +1,14 @@
-"""A record of how the solver reached its answer, for the page's solver view.
+"""A record of how the solver reached its answer, for the page's Solver tab.
 
 Off unless a solve runs inside :func:`recording`. While it is on, the solver
-writes down what it tried at each step: the time splits and bandings it
-scored (:func:`areaqnh.solver._band_area`), every split drawing it tried and
-why each was kept or dropped (:func:`areaqnh.solver._snap_parts`), and the
-changes the neighbour rule forced on an area (:func:`areaqnh.solver._solve`).
-Only the record is written: nothing the solver computes reads it back, so a
-solve gives the same forecast with the record on or off (the hard-case tests
-check this).
+writes down the time splits and bandings it scored, every split drawing it
+tried with why each was kept or dropped, and the changes the neighbour rule
+forced on an area. The solver never reads the record back, so a solve gives
+the same forecast with it on or off.
 
-Records about one piece travel on the piece itself (``Piece.trace``), so
-they survive the copies the solver makes. Records about the whole window go
-in the :class:`Trace`.
+Records about one piece travel on the piece itself (``Piece.trace``), so they
+survive the copies the solver makes. Records about the whole window go in the
+:class:`Trace`.
 """
 
 from __future__ import annotations
@@ -29,11 +26,16 @@ class Trace:
     events: list[dict] = field(default_factory=list)
     """What the neighbour step changed, in order: ``{"area", "kind", "text"}``."""
     areas: dict[str, dict] = field(default_factory=dict)
-    """Per area, set when the solve ends: ``tighten`` (hPa), ``split_high``
-    and ``time_splits`` (the table :func:`time_split_table` builds)."""
+    """Per area, set when the solve ends: ``tighten`` (hPa its banding was made
+    stricter by), ``split_high`` (whether its high ground was split off) and
+    ``time_splits`` (each way of splitting the window, scored)."""
 
     def event(self, area: str, kind: str, text: str) -> None:
         self.events.append({"area": str(area), "kind": kind, "text": text})
+
+    def clear(self) -> None:
+        self.events.clear()
+        self.areas.clear()
 
 
 _current: contextvars.ContextVar[Trace | None] = contextvars.ContextVar("areaqnh_trace", default=None)
@@ -47,22 +49,22 @@ def active() -> Trace | None:
 @contextlib.contextmanager
 def recording():
     """Record what every solve inside the block does; yields the :class:`Trace`."""
-    t = Trace()
-    token = _current.set(t)
+    record = Trace()
+    token = _current.set(record)
     try:
-        yield t
+        yield record
     finally:
         _current.reset(token)
 
 
 def coords(geom, digits: int = 3, tolerance: float = 0.0) -> list:
-    """A line's or ring's coordinates as ``[[lon, lat], ...]`` (each part for a multi-line)."""
+    """A list of ``[[lon, lat], ...]``, one for each part of a line or polygon outline."""
     if geom is None or geom.is_empty:
         return []
     if tolerance:
         geom = geom.simplify(tolerance, preserve_topology=False)
     if hasattr(geom, "geoms"):
-        return [c for g in geom.geoms for c in coords(g, digits)]
+        return [part for g in geom.geoms for part in coords(g, digits)]
     if geom.geom_type == "Polygon":
         geom = geom.exterior
     if geom.geom_type not in ("LineString", "LinearRing"):
@@ -71,26 +73,31 @@ def coords(geom, digits: int = 3, tolerance: float = 0.0) -> list:
 
 
 class SnapLog:
-    """The split drawings one call of :func:`~areaqnh.solver._snap_parts` tried."""
+    """The split drawings tried for one piece from one guide line."""
 
     def __init__(self, guide: str, guide_lines):
         self.guide = guide
-        self.guide_lines = [c for g in guide_lines for c in coords(g, tolerance=0.01)]
+        self.guide_lines = [part for line in guide_lines for part in coords(line, tolerance=0.01)]
         self.tried: list[dict] = []
         self.counts: dict[str, int] = {}
         self.chosen: int | None = None
+        """Index in ``tried`` of the drawing issued."""
 
     def add(self, tier: str, parts, values, score, why: str | None, step: str, drawn=None) -> int:
-        """One drawing tried: the lines offered, or what they drew (``drawn``,
-        a :class:`~areaqnh.snapping.StraightPiece`) when they got that far:
-        a line that cuts off no band of its own is dropped there."""
+        """Log one drawing; returns its index in ``tried``, or -1 past the limit.
+
+        ``parts`` and ``values`` are the lines offered. ``drawn`` (a
+        :class:`areaqnh.faces.Drawing`) is what they gave when they
+        got that far: a line that cuts off no band of its own is dropped
+        there. ``why`` names the rule that was broken, ``None`` if all held.
+        """
         outcome = "held" if why is None else why
-        offered = len(parts)
-        if drawn is not None:
-            parts, values = drawn.parts, drawn.values
         self.counts[outcome] = self.counts.get(outcome, 0) + 1
         if len(self.tried) >= MAX_CANDIDATES:
             return -1
+        offered = len(parts)
+        if drawn is not None:
+            parts, values = drawn.parts, drawn.values
         self.tried.append({
             "tier": tier,
             "step": step,
