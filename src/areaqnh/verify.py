@@ -109,20 +109,13 @@ def verify(
     feats = []
     for f in solution_geojson["features"]:
         p = f["properties"]
-        geom = shape(f["geometry"])
-        if not geom.is_valid:
-            geom = shapely.make_valid(geom)
-        grown = geom.buffer(1e-6, quad_segs=2)
-        shapely.prepare(grown)
         feats.append(
             {
                 "area": str(p["area_id"]),
                 "start": np.datetime64(p["start"].rstrip("Z"), "m"),
                 "end": np.datetime64(p["end"].rstrip("Z"), "m"),
                 "value": int(p["value"]),
-                "geom": geom,
-                "grown": grown,
-                "bounds": grown.bounds,
+                "geom": shapely.make_valid(shape(f["geometry"])),
                 "period": p.get("period", ""),
             }
         )
@@ -135,19 +128,12 @@ def verify(
             continue
         if ob.elev_ft >= low_level_ft:
             continue
-        ox, oy = float(ob.lon), float(ob.lat)
-        pt = None
-        match = []
-        for f in feats:
-            if not (f["start"] <= ob.time <= f["end"]):
-                continue
-            b = f["bounds"]
-            if not b or ox < b[0] or ox > b[2] or oy < b[1] or oy > b[3]:
-                continue
-            if pt is None:
-                pt = shapely.Point(ox, oy)
-            if f["grown"].covers(pt):
-                match.append(f)
+        pt = shapely.Point(ob.lon, ob.lat)
+        match = [
+            f
+            for f in feats
+            if f["start"] <= ob.time <= f["end"] and f["geom"].buffer(1e-6).covers(pt)
+        ]
         if not match:
             unmatched += 1
             continue
@@ -176,10 +162,7 @@ def verify(
             continue
         if abs(a["value"] - b["value"]) <= max_diff:
             continue
-        ab, bb = a["bounds"], b["bounds"]
-        if not ab or not bb or bb[0] > ab[2] or bb[2] < ab[0] or bb[1] > ab[3] or bb[3] < ab[1]:
-            continue
-        if a["grown"].intersects(b["geom"]):
+        if a["geom"].buffer(1e-6).intersects(b["geom"]):
             violations.append(
                 f"area {a['area']} {a['period']} ({a['value']}) touches "
                 f"area {b['area']} {b['period']} ({b['value']})"
