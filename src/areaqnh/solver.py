@@ -2411,40 +2411,6 @@ def _solve(
         for aid in sorted({p.area_id for p in final if CURVED_SPLIT in p.warnings}):
             kept_level, kept_extra = tighten[aid], extra
             before = curved(final)
-            if workers > 1:
-                # Pre-band and reconcile all candidate tightening levels for
-                # ``aid``, then finalise their un-cached pieces in parallel.
-                probe_levels = []
-                lvl = kept_level + TIGHTEN_STEP
-                while aid not in stuck and lvl <= max_tighten + 1e-9:
-                    if not all(p.bands for p in banded(aid, lvl)):
-                        break
-                    probe_levels.append(lvl)
-                    lvl += TIGHTEN_STEP
-                if len(probe_levels) > 1:
-                    jobs: dict = {}
-                    for plvl in probe_levels:
-                        tighten[aid] = plvl
-                        extra = {e for e in kept_extra if aid not in (e[0][0], e[1][0])}
-                        pieces, conflict = reconcile_all()
-                        if conflict is not None:
-                            continue
-                        for p in pieces:
-                            if p.high_ground_split or len({int(b.value) for b in p.bands}) < 2:
-                                continue
-                            k_fin = _finalise_key(p, "edges")
-                            if k_fin not in drawn:
-                                jobs.setdefault(k_fin, (p, "edges"))
-                    tighten[aid], extra = kept_level, kept_extra
-                    if len(jobs) > 1:
-                        items = list(jobs.items())
-                        made = _in_workers(
-                            _finalise_job,
-                            len(items),
-                            workers,
-                            (grids, [v for _, v in items], tol, max_diff, points, weights),
-                        )
-                        drawn.update(zip((k for k, _ in items), made))
             while can_tighten(aid):
                 tighten[aid] += TIGHTEN_STEP
                 extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
