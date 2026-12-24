@@ -25,6 +25,25 @@ jobs:
       - run: python -c "from areaqnh import _native; assert _native.lib is not None"
       - run: AREAQNH_NATIVE=0 pytest -q -m "not slow" tests/test_solver.py tests/test_strips.py tests/test_hard_cases.py
 
+  # `make install` compiles the C kernels, does nothing when they are up to
+  # date, and compiles them again when a C file changes or one goes missing.
+  makefile:
+    runs-on: ubuntu-latest
+    env:
+      LOADS: from areaqnh import _fast, _native; assert _native.lib is not None
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: make install
+      - run: .venv/bin/python -c "$LOADS"
+      - run: make -q install
+      - run: sleep 1; touch src/areaqnh/_fast.c; ! make -q install
+      - run: rm src/areaqnh/_kernels.so; make install
+      - run: .venv/bin/python -c "$LOADS"
+      - run: make -q install
+
   # The hard-case test set on the 0.1 degree grid, one job per case so
   # they run side by side. Every pull request runs these too.
   hard-cases-0p1:
