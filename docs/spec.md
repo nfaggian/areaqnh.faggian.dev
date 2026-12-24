@@ -432,6 +432,15 @@ drawn over its own period, the area's window is split in time again
 areas side by side are taken in turn: up to three in every order, more in
 the given order and its reverse, until one order leaves none out.
 
+An area still left out is tried once more, with circles only. Round a
+cyclone the QNH can change by the whole tolerance within a few miles, so
+circles can hold round only a few centres a minute or two apart. This time
+every third minute of latitude and longitude within a quarter of a degree
+of the low is judged as a centre, then every minute round the best four,
+with circles a nautical mile apart; and circles inside lines are tried out
+to every tenth mile from 50 to 300 NM, with lines in 36 directions. That
+takes a few seconds, so it is left until nothing else holds.
+
 Only if all of that fails does the piece get no forecast (`AREA 68: NIL`
 in the message); it is then reported as a conflict, like a neighbour
 clash, for a forecaster to set by hand. No hard case in the test set

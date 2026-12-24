@@ -229,3 +229,17 @@ def test_low_centres_finds_the_low_and_not_the_edge_of_the_field():
     assert found and math.hypot(found[0][0] - 147.5, found[0][1] + 35.0) < 0.6
     flat = _field(lambda x, y, h: 1012.0 + 0.5 * (x - 140.0))
     assert strips.low_centres(flat, shapely.box(141.0, -39.0, 146.0, -31.0), T0, T1) == []
+
+
+def test_centre_search_finds_the_one_minute_that_fits():
+    """Circles can hold round a single minute of a cyclone's position, well off the grid node."""
+    asked = []
+
+    def misfit(x, y):
+        asked.append((x, y))
+        off = np.hypot(x * 60 - (118 * 60 + 50), y * 60 + (20 * 60 + 40))
+        return (int(np.ceil(off)), off > 0.5, off)
+
+    found = strips._searched_centres(118.75, -20.75, misfit)
+    assert found[0] == pytest.approx((118 + 50 / 60, -(20 + 40 / 60)))
+    assert len(found) == 4 and len(asked) == len(set(asked)) < 200

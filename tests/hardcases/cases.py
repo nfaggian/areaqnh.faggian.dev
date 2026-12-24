@@ -4,7 +4,8 @@ Each case is a window (or two) that has been hard for the solver, or that
 once exposed a bug. ``why`` says what it guards. Real cases replay an
 ECMWF IFS open-data run saved in ``data/`` (see
 ``tools/build_hard_cases.py``); synthetic cases use the made-up fields in
-:mod:`areaqnh.synthetic`.
+:mod:`areaqnh.synthetic`; example cases are the past events bundled with
+the package, over every zone, as the web page solves them.
 
 ECMWF's 0.1 degree open data starts on 21 October 2026, so the cases
 before then are on the 0.25 degree grid only.
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from areaqnh import zones
+from areaqnh import examples, zones
 
 ALL = None
 """``areas=ALL`` solves every zone, as the live page does."""
@@ -35,7 +36,7 @@ class Case:
     """ECMWF run (UTC) the fields come from."""
     grids: tuple[str, ...] = ("0.25",)
     scenario: str = ""
-    """Synthetic scenario name, for ``kind="synthetic"``."""
+    """Scenario name for ``kind="synthetic"``, or past event for ``kind="example"``."""
     rings_allowed: bool = False
     """A closed split (WITHIN or a circle) is expected here, e.g. round a cyclone's eye."""
     watch: tuple[str, ...] = ()
@@ -241,6 +242,34 @@ CASES: dict[str, Case] = {
             scenario="front",
             windows=("1", "4"),
             watch=("30", "21"),
+        ),
+        # --- The past events on the web page ------------------------------
+        # The same weather as the first four cases, but from the smaller
+        # files that ship with the package (model terrain, no finer low
+        # ground), so the numbers differ by up to 3 hPa, and over every zone.
+        *(
+            Case(
+                name=f"example-{e.name}",
+                title=f"{e.title}, {e.when}, as on the web page",
+                why=why,
+                kind="example",
+                run=e.forecast_run,
+                scenario=e.name,
+                windows=e.windows,
+                rings_allowed=e.name != "troughs-dec-2025",
+                watch=watch,
+            )
+            for e, why, watch in (
+                (
+                    examples.EXAMPLES["tc-zelia"],
+                    "Area 68 was left with no forecast at 07/10: circles hold round only a few centres, "
+                    "a minute or two apart, and farther out only inside a line that parts off the south-east.",
+                    ("68",),
+                ),
+                (examples.EXAMPLES["tc-alfred"], "What the page shows for this event.", ("40", "24", "20")),
+                (examples.EXAMPLES["ecl-july-2025"], "What the page shows for this event.", ("20", "21", "24")),
+                (examples.EXAMPLES["troughs-dec-2025"], "What the page shows for this event.", ()),
+            )
         ),
     )
 }

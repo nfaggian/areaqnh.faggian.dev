@@ -30,7 +30,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "src"))
     sys.path.insert(0, str(ROOT / "tests"))
 
-from areaqnh import sources, synthetic, zones  # noqa: E402
+from areaqnh import examples, sources, synthetic, zones  # noqa: E402
 from areaqnh.solver import Field, solve  # noqa: E402
 
 from hardcases import rules  # noqa: E402
@@ -97,6 +97,8 @@ def load_field(name: str, grid: str) -> Field:
     case = CASES[name]
     if case.kind == "synthetic":
         return synthetic.field(case.scenario)
+    if case.kind == "example":
+        return examples.field(case.scenario)
     start, end = case.span()
     return sources.field_from_ecmwf(raw_fields(case, grid), np.datetime64(case.run, "m"), start, end)
 

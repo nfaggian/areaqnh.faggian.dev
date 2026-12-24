@@ -267,7 +267,8 @@ slack pattern (`calm`). Open them on the page with `/?example=front`.
 ## Tests
 
 Every change to the solver runs against a fixed set of the hardest
-windows in `tests/hardcases/`: the four past events; five days from
+windows in `tests/hardcases/`: the four past events, both on ECMWF's own
+grid fields and as the web page shows them over every zone; five days from
 October to December 2026 (the tightest gradients over the Bight, Bass
 Strait and the east coast, the hottest afternoon, and Area 66's clash
 with its neighbours), each on both grids; and two made-up fields that
