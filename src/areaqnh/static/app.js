@@ -417,11 +417,11 @@
       }).catch((e) => { throw j.abort.signal.aborted ? e : Object.assign(new Error('Could not reach the solver: ' + e.message), { offline: true }); });
       const json = await readSolve(res, j);
       if (job !== j) return;
-      job = null;
-      endProgress(j);
       data = json;
       if (opts.hour != null) hour = opts.hour; else if (opts.newSource) hour = 0;
-      renderAll();
+      renderAll(); // drawing the map is the last step, so its time counts too
+      job = null;
+      endProgress(j);
       const fails = json.conflicts.length;
       const sum = fails ? `${fails} area${fails > 1 ? 's' : ''} flagged` : 'All areas issued';
       pill(fails ? 'warn' : 'ok', sum); announce(sum);
@@ -872,7 +872,7 @@
     const lo = Math.min(...vals), hi = Math.max(...vals);
     const bg = css('--bg'), text = css('--text'), muted = css('--muted'), cell = css('--cell');
 
-    if (data.error_grid) drawError();
+    if (shown.error && data.error_grid) drawError(); // a large picture: only when it is on
     if (shown.qnh && data.qnh_grid) drawQnh();
 
     // isobars for this hour (falls back to the window mean)
