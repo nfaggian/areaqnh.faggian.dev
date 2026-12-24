@@ -28,7 +28,7 @@ def test_points_handles_empty_thinning_and_infeasible_single_value():
 
     # Area with many low-level cells -> thinned to <= MAX_DOTS + 1 and positive gap on steep gradient.
     area = next(a for a in synthetic.areas() if a.id == "41")
-    grid = _AreaGrid(fld, area, 1000.0, refine_factor=4)
+    grid = _AreaGrid(fld, area, 1000.0, factor=4)
     pts, one = _points(grid, start, end, 0.5)
     assert pts["n"] > MAX_DOTS
     assert len(pts["dots"]) <= MAX_DOTS + 1

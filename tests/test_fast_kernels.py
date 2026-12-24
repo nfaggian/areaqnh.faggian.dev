@@ -462,18 +462,18 @@ def test_tidy_regions_step_matches_pure_python(monkeypatch):
     bs = solve_bands(hi[grid.cells], lo[grid.cells])
     assert bs is not None and len(bs) >= 2
     vals = [b.value for b in bs]
-    mid = (hi + lo) / 2.0
-    mids = [0.5 * (bs[i].m_max + bs[i + 1].m_min) for i in range(len(bs) - 1)]
-    lab = np.where(grid.inside, np.searchsorted(mids, mid), -1).astype(np.int64)
+    mid = ((hi + lo) / 2.0).copy()
     # Inject a tiny stray pocket inside the area to trigger folding.
-    ys, xs = np.nonzero(lab == 0)
+    thresholds = (np.asarray(vals[:-1], dtype=float) + np.asarray(vals[1:], dtype=float)) / 2.0
+    lab0 = np.where(grid.inside, np.searchsorted(thresholds, mid, side="left"), -1)
+    ys, xs = np.nonzero(lab0 == 0)
     if ys.size > 5:
-        lab[ys[0], xs[0]] = 1
+        mid[ys[0], xs[0]] = float(vals[1])
     for edges in (True, False):
-        got_c = _tidy_regions(grid, lab, hi, lo, vals, 5.0, 5, edges=edges)
+        got_c = _tidy_regions(grid, mid, vals, hi, lo, 5.0, 5, edges=edges)
         with monkeypatch.context() as m:
             m.setattr(solver, "_fast", None)
-            got_py = _tidy_regions(grid, lab, hi, lo, vals, 5.0, 5, edges=edges)
+            got_py = _tidy_regions(grid, mid, vals, hi, lo, 5.0, 5, edges=edges)
         assert np.array_equal(got_c, got_py)
 
 
