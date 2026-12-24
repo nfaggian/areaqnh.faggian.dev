@@ -1,6 +1,6 @@
 """Area QNH solver: whole-hPa area forecasts that meet the BoM ±5 hPa rules."""
 
-from .bands import Band, solve_bands
+from .bands import Band
 from .geometry import Gazetteer, Location
 from .solver import Area, Field, Piece, Solution, load_areas, solve, solve_area
 from .verify import Observation, verify
@@ -17,7 +17,6 @@ __all__ = [
     "load_areas",
     "solve",
     "solve_area",
-    "solve_bands",
     "verify",
 ]
 __version__ = "0.1.0"

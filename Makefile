@@ -4,17 +4,15 @@ BIN    := $(VENV)/bin
 HOST   ?= 127.0.0.1
 PORT   ?= 8000
 
-# The compiled C kernels, for this checkout and this .venv's Python. The
-# stamp lists the files the last build made.
-C_SOURCES := src/areaqnh/_native.c src/areaqnh/_fast.c
-C_STAMP   := $(VENV)/c-kernels
+# Names the C library that the last build made for this .venv's Python.
+C_STAMP := $(VENV)/c-kernels
 
 .PHONY: help install test lint serve demo clean
 
 help:  ## Show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-# AREAQNH_NATIVE=0 here because the C kernels are compiled below, once.
+# AREAQNH_NATIVE=0 here because the C code is compiled below, once.
 $(BIN)/areaqnh: pyproject.toml
 	@if command -v uv >/dev/null 2>&1; then \
 		uv venv --allow-existing --python '>=3.11' $(VENV) && \
@@ -25,18 +23,18 @@ $(BIN)/areaqnh: pyproject.toml
 	fi
 	@touch $@
 
-# Compiled again when a C file or the build script is newer (after a git
-# pull, say), or when one of the two libraries is missing. With no C
-# compiler this carries on, and the solver runs without them, more slowly.
-$(C_STAMP): $(C_SOURCES) hatch_build.py $(BIN)/areaqnh
+# Compiled again when the source or the build script is newer (after a git
+# pull, say), or when the library is missing. With no C compiler this
+# carries on, and the solver runs without it, more slowly.
+$(C_STAMP): src/areaqnh/_kernels.c hatch_build.py $(BIN)/areaqnh
 	@$(BIN)/python hatch_build.py || true
-	@ls src/areaqnh/_kernels.so src/areaqnh/_fast*.so > $@ 2>/dev/null || true
+	@ls src/areaqnh/_kernels*.so > $@ 2>/dev/null || true
 
-ifneq ($(words $(wildcard $(shell cat $(C_STAMP) 2>/dev/null))),2)
+ifeq ($(wildcard $(shell cat $(C_STAMP) 2>/dev/null)),)
 .PHONY: $(C_STAMP)
 endif
 
-install: $(C_STAMP)  ## Create or update .venv and compile the C kernels
+install: $(C_STAMP)  ## Create or update .venv and compile the C code
 
 test: install  ## Run the test suite
 	$(BIN)/pytest -q

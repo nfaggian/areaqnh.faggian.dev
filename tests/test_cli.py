@@ -1,7 +1,3 @@
-"""Tests for the areaqnh CLI subcommands (solve, verify, demo, example, serve, fetch-*)."""
-
-from __future__ import annotations
-
 import json
 from types import SimpleNamespace
 
@@ -13,173 +9,128 @@ from areaqnh.labels import areas_geojson
 from areaqnh.verify import Observation
 
 
-def test_cli_solve_writes_geojson_and_supports_flags(tmp_path, capsys):
-    fld = synthetic.field("calm")
-    fld_path = tmp_path / "calm.npz"
-    fld.save(fld_path)
-    areas_path = tmp_path / "areas.geojson"
-    areas_path.write_text(json.dumps(areas_geojson(synthetic.areas())))
-    gaz_path = tmp_path / "gaz.csv"
-    gaz_path.write_text("name,lat,lon\nYAAA,-34.0,141.0\n")
-    out_geo = tmp_path / "sol.geojson"
-
-    rc = cli.main([
-        "solve",
-        "--field", str(fld_path),
-        "--areas", str(areas_path),
-        "--gazetteer", str(gaz_path),
-        "--window", "2026-12-22T01:00Z",
-        "--geojson", str(out_geo),
-        "--amd",
-        "--margin", "0.5",
-    ])
-    assert rc == 0
-    captured = capsys.readouterr()
-    assert "AMD AREA QNH" in captured.out
-    geo = json.loads(out_geo.read_text())
-    assert geo["type"] == "FeatureCollection" and len(geo["features"]) > 0
-
-    # Also test --no-points path.
-    rc2 = cli.main([
-        "solve",
-        "--field", str(fld_path),
-        "--areas", str(areas_path),
-        "--no-points",
-        "--window", "2026-12-22T01:00Z",
-    ])
-    assert rc2 == 0
+@pytest.fixture()
+def calm_field(tmp_path):
+    path = tmp_path / "calm.npz"
+    synthetic.field("calm").save(path)
+    return str(path)
 
 
-def test_cli_solve_returns_2_on_conflicts(tmp_path, monkeypatch, capsys):
-    fld = synthetic.field("calm")
-    fld_path = tmp_path / "calm.npz"
-    fld.save(fld_path)
-    areas_path = tmp_path / "areas.geojson"
-    areas_path.write_text(json.dumps(areas_geojson(synthetic.areas())))
+def _solve(field, *options):
+    return cli.main(["solve", "--field", field, "--window", "2026-12-22T01:00Z", *options])
 
-    fake_piece = SimpleNamespace(area_id="41", period="01/04", warnings=["no straight split"])
-    fake_sol = SimpleNamespace(
+
+def test_solve_takes_areas_and_points_of_your_own(calm_field, tmp_path, capsys):
+    areas = tmp_path / "areas.geojson"
+    areas.write_text(json.dumps(areas_geojson(synthetic.areas()[:3])))
+    gazetteer = tmp_path / "gaz.csv"
+    gazetteer.write_text("name,lat,lon\nYAAA,-34.0,141.0\n")
+    out = tmp_path / "sol.geojson"
+    options = ["--areas", str(areas), "--gazetteer", str(gazetteer), "--geojson", str(out), "--margin", "0.5"]
+    assert _solve(calm_field, *options, "--amd") == 0
+    message = capsys.readouterr().out
+    assert message.startswith("AMD AREA QNH 01/04") and message.count("AREA 2") == 3
+    assert {f["properties"]["area_id"] for f in json.loads(out.read_text())["features"]} == {"20", "21", "22"}
+
+
+def test_solve_without_points_writes_coordinates(tmp_path, capsys):
+    path = tmp_path / "front.npz"
+    synthetic.field("front").save(path)
+    assert _solve(str(path), "--no-points") == 0
+    message = capsys.readouterr().out
+    assert " OF " in message and "/Y" not in message
+
+
+def test_solve_exits_with_2_on_a_conflict(calm_field, monkeypatch, capsys):
+    solution = SimpleNamespace(
         ok=False,
         conflicts=["area 41 01/04: clash"],
-        pieces=[fake_piece],
+        pieces=[SimpleNamespace(area_id="41", period="01/04", warnings=["no straight split"])],
         messages=lambda **_kw: "AREA QNH ...",
-        to_geojson=lambda: {"type": "FeatureCollection", "features": []},
     )
-    monkeypatch.setattr(cli, "solve", lambda *a, **k: fake_sol)
-    rc = cli.main(["solve", "--field", str(fld_path), "--areas", str(areas_path), "--window", "2026-12-22T01:00Z"])
-    assert rc == 2
-    err = capsys.readouterr().err
-    assert "WARNING: area 41" in err
-    assert "note: area 41" in err
+    monkeypatch.setattr(cli, "solve", lambda *_args, **_kwargs: solution)
+    assert _solve(calm_field) == 2
+    assert capsys.readouterr().err == "WARNING: area 41 01/04: clash\nnote: area 41 01/04: no straight split\n"
 
 
-def test_cli_demo_and_verify_round_trip(tmp_path, capsys):
-    out_dir = tmp_path / "demo"
-    rc = cli.main(["demo", "--out", str(out_dir), "calm"])
-    assert rc == 0
-    assert (out_dir / "areas.geojson").exists()
-    assert (out_dir / "calm.npz").exists()
-    assert (out_dir / "calm.txt").exists()
-    assert (out_dir / "calm.geojson").exists()
-    assert (out_dir / "calm-obs.csv").exists()
-    assert (out_dir / "calm-verify.json").exists()
+def test_solve_takes_weights(calm_field):
+    assert _solve(calm_field, "--weights", "mae=2") == 0
+    with pytest.raises(SystemExit, match="--weights: unknown split weight 'nope'"):
+        _solve(calm_field, "--weights", "nope=1")
+
+
+def test_demo_writes_files_that_verify_reads(tmp_path, capsys):
+    assert cli.main(["demo", "--out", str(tmp_path), "calm"]) == 0
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "areas.geojson", "calm.npz", "calm.txt", "calm.geojson", "calm-obs.csv", "calm-verify.json",
+    }
     capsys.readouterr()
-
-    rc_v = cli.main([
-        "verify",
-        "--solution", str(out_dir / "calm.geojson"),
-        "--obs", str(out_dir / "calm-obs.csv"),
-    ])
-    assert rc_v == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["overall"]["n"] > 0
-    assert report["overall"]["hit_rate"] >= 0.9
+    files = ["--solution", str(tmp_path / "calm.geojson"), "--obs", str(tmp_path / "calm-obs.csv")]
+    assert cli.main(["verify", *files]) == 0
+    overall = json.loads(capsys.readouterr().out)["overall"]
+    assert overall["n"] > 0 and overall["hit_rate"] >= 0.9
 
 
-def test_cli_example_unknown_and_save_field(tmp_path, monkeypatch, capsys):
-    rc = cli.main(["example", "no-such-example"])
-    assert rc == 1
-    assert "unknown example" in capsys.readouterr().err
-
-    saved = tmp_path / "saved"
-    saved.mkdir()
-    name = examples.NAMES[0]
-    monkeypatch.setattr(cli, "example_report", lambda n, m, g: f"report:{n}:{m}")
-    monkeypatch.setattr(examples, "field", lambda _n: synthetic.field("calm"))
-    rc_ok = cli.main(["example", name, "--save-field", str(saved)])
-    assert rc_ok == 0
-    assert f"report:{name}:0.0" in capsys.readouterr().out
-    assert (saved / f"{name}.npz").exists()
+def test_example_reports_each_window_and_saves_the_field(tmp_path, capsys):
+    name = "troughs-dec-2025"
+    assert cli.main(["example", name, "--save-field", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert examples.EXAMPLES[name].title in text
+    assert "AREA QNH 04/07" in text and "AREA QNH 07/10" in text
+    assert "within ±5 hPa" in text
+    assert (tmp_path / f"{name}.npz").exists()
 
 
-def test_cli_serve_forwards_arguments(monkeypatch):
+def test_example_refuses_an_unknown_name(capsys):
+    assert cli.main(["example", "nope"]) == 1
+    assert "unknown example 'nope'" in capsys.readouterr().err
+
+
+def test_serve_passes_its_options_on(monkeypatch):
     seen = {}
-
-    def fake_serve(host, port, verbose=False, grid="0.25"):
-        seen.update(host=host, port=port, verbose=verbose, grid=grid)
-
-    monkeypatch.setattr(web, "serve", fake_serve)
-    rc = cli.main(["serve", "--host", "0.0.0.0", "--port", "9090", "--verbose", "--grid", "0.1"])
-    assert rc == 0
+    monkeypatch.setattr(web, "serve", lambda host, port, **options: seen.update(host=host, port=port, **options))
+    assert cli.main(["serve", "--host", "0.0.0.0", "--port", "9090", "--verbose", "--grid", "0.1"]) == 0
     assert seen == {"host": "0.0.0.0", "port": 9090, "verbose": True, "grid": "0.1"}
 
 
-def test_cli_fetch_field_ecmwf_and_open_meteo(tmp_path, monkeypatch, capsys):
+def test_fetch_field_from_either_provider(tmp_path, monkeypatch, capsys):
     fld = synthetic.field("calm")
-    fld.provenance = {"source": "ecmwf", "run": "2026-12-22T00:00Z", "grid": "0.25", "failed": ["aws: timeout"]}
-    monkeypatch.setattr(sources, "fetch_ecmwf_field", lambda bbox, s, e, source, grid: fld)
-    monkeypatch.setattr(sources, "fetch_open_meteo_field", lambda bbox, s, e, res: fld)
-
-    out1 = tmp_path / "ecmwf.npz"
-    rc1 = cli.main([
-        "fetch-field", "--provider", "ecmwf", "--bbox", "110,-45,155,-10",
-        "--window", "2026-12-22T01:00Z", "--out", str(out1),
-    ])
-    assert rc1 == 0 and out1.exists()
-    txt1 = capsys.readouterr().out
-    assert "ECMWF run 2026-12-22T00:00Z" in txt1
-    assert "skipped aws: timeout" in txt1
-
-    out2 = tmp_path / "om.npz"
-    rc2 = cli.main([
-        "fetch-field", "--provider", "open-meteo", "--res", "1.0",
-        "--window", "2026-12-22T01:00Z", "--out", str(out2),
-    ])
-    assert rc2 == 0 and out2.exists()
+    fld.provenance = {"source": "aws", "run": "2026-12-22T00Z", "grid": "0.25", "failed": ["google: timeout"]}
+    monkeypatch.setattr(sources, "fetch_ecmwf_field", lambda bbox, start, end, source, grid: fld)
+    monkeypatch.setattr(sources, "fetch_open_meteo_field", lambda bbox, start, end, res: fld)
+    out = tmp_path / "field.npz"
+    fetch = ["fetch-field", "--window", "2026-12-22T01:00Z", "--out", str(out)]
+    assert cli.main([*fetch, "--bbox", "110,-45,155,-10"]) == 0
+    text = capsys.readouterr().out
+    assert "ECMWF run 2026-12-22T00Z (0.25° grid) from ECMWF's copy on Amazon Web Services" in text
+    assert "skipped google: timeout" in text and sources.ECMWF_ATTRIBUTION in text
+    assert out.exists()
+    assert cli.main([*fetch, "--provider", "open-meteo", "--res", "1.0"]) == 0
     assert sources.OPEN_METEO_ATTRIBUTION in capsys.readouterr().out
 
 
-def test_cli_fetch_obs_and_check_sources(tmp_path, monkeypatch, capsys):
-    class ObsList(list):
-        failed = ["WA: 404"]
+OBSERVATION = Observation(np.datetime64("2026-12-22T01:00"), 145.0, -37.8, 100.0, 1013.0, "YMML")
 
-    obs = ObsList([Observation(np.datetime64("2026-12-22T01:00"), 145.0, -37.8, 100.0, 1013.0, "YMML")])
-    monkeypatch.setattr(sources, "fetch_bom_observations", lambda states: obs)
-    monkeypatch.setattr(sources, "append_observations", lambda path, items: len(items))
-    rc = cli.main(["fetch-obs", "--states", "VIC", "--out", str(tmp_path / "obs.csv")])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "1 stations reported QNH" in out
-    assert "could not fetch WA: 404" in out
 
-    # check-sources: all OK -> 0
-    monkeypatch.setattr(web, "live_windows", lambda: [np.datetime64("2026-12-22T01:00")])
-    monkeypatch.setattr(
-        sources, "check_ecmwf_sources",
-        lambda s, e: [{"name": "ECMWF", "ok": True, "seconds": 0.4, "detail": "ready"}],
-    )
+def test_fetch_obs_adds_to_the_cache(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sources, "fetch_bom_observations", lambda states: ([OBSERVATION], ["WA: 404"]))
+    path = tmp_path / "obs.csv"
+    assert cli.main(["fetch-obs", "--states", "VIC,WA", "--out", str(path)]) == 0
+    text = capsys.readouterr().out
+    assert f"1 stations reported QNH; 1 new rows in {path}" in text
+    assert "could not fetch WA: 404" in text and sources.BOM_ATTRIBUTION in text
+
+
+def test_check_sources_fails_when_the_observations_do(monkeypatch, capsys):
+    row = {"name": "ECMWF", "ok": True, "seconds": 0.4, "detail": "ready"}
+    monkeypatch.setattr(sources, "check_ecmwf_sources", lambda start, end: [row])
+    monkeypatch.setattr(sources, "fetch_bom_observations", lambda states: ([OBSERVATION], []))
     assert cli.main(["check-sources"]) == 0
     assert "1 of 1 forecast sources answered" in capsys.readouterr().out
 
-    # check-sources: BoM failure -> 1
-    monkeypatch.setattr(
-        sources, "fetch_bom_observations",
-        lambda _states: (_ for _ in ()).throw(RuntimeError("ftp down")),
-    )
+    def down(_states):
+        raise RuntimeError("ftp down")
+
+    monkeypatch.setattr(sources, "fetch_bom_observations", down)
     assert cli.main(["check-sources"]) == 1
     assert "FAIL BoM observations" in capsys.readouterr().out
-
-
-def test_cli_weights_error_raises_system_exit():
-    with pytest.raises(SystemExit, match="--weights"):
-        cli._weights(SimpleNamespace(weights="bad_key=1"))

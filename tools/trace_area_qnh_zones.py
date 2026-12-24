@@ -6,19 +6,15 @@ education note https://www.bom.gov.au/aviation/data/education/area-qnh.pdf
 boundaries are in Airservices Australia's Planning Chart Australia, which
 isn't openly published as data.
 
-How this works:
+Boundary corners were read by eye off a 954 x 822 pixel picture of that map.
+Neighbouring zones share corner points, so the zones tile without gaps or
+overlaps. 71 towns marked on the same map, with their known coordinates, fit
+a quadratic pixel -> (lon, lat) transform by least squares, which places the
+corners.
 
-1. Boundary corners were read by eye off a screenshot of that map
-   (954 x 822 pixels). Neighbouring zones share corner points, so the
-   zones tile without gaps or overlaps.
-2. 71 towns marked on the same map, with their known coordinates, fit a
-   quadratic pixel -> (lon, lat) transform by least squares.
-3. Each zone polygon is transformed and written as GeoJSON.
-
-The towns fit with a median error of about 6 km (worst about 21 km);
-expect boundary errors of tens of km, since the map is small, its lines
-are a few pixels wide, and the corners were judged by eye. Good enough to lay out
-a solver domain; not for navigation.
+The towns fit with a median error of about 6 km (worst about 21 km). Expect
+boundary errors of tens of km, since the map is small, its lines are a few
+pixels wide, and the corners were judged by eye. Not for navigation.
 
 Run from the repo root:  python tools/trace_area_qnh_zones.py
 """
@@ -34,7 +30,7 @@ import numpy as np
 OUT = Path(__file__).resolve().parents[1] / "src" / "areaqnh" / "data" / "area_qnh_zones.geojson"
 
 # Town dots on the map (pixel x, y) and their coordinates (lon, lat).
-CONTROL = {
+TOWNS = {
     "Darwin": ((404, 109), (130.84, -12.46)),
     "Kununurra": ((365, 172), (128.74, -15.78)),
     "Halls Creek": ((346, 220), (127.67, -18.23)),
@@ -108,8 +104,8 @@ CONTROL = {
     "Albany": ((165, 564), (117.88, -35.02)),
 }
 
-# Boundary corners (pixel x, y). Shared by every zone that touches them.
-N = {
+# Boundary corners (pixel x, y), shared by every zone that touches them.
+CORNERS = {
     # north-west
     "nw_a": (62, 214), "nw_b": (22, 234), "nw_c": (75, 272), "nw_d": (160, 215),
     "nw_e": (175, 215), "nw_f": (170, 156), "nw_g": (277, 137), "nw_h": (292, 82),
@@ -175,62 +171,61 @@ ZONES = {
 }
 
 
-def design(x, y):
-    x = np.asarray(x, float) / 1000
-    y = np.asarray(y, float) / 1000
+JUNCTION_PX = 1.5
+"""How near an edge a corner of another zone must be to count as on it."""
+
+
+def design(pixels: np.ndarray) -> np.ndarray:
+    """The terms of the quadratic transform at each ``(x, y)``."""
+    x, y = pixels[:, 0] / 1000, pixels[:, 1] / 1000
     return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y])
 
 
-def fit():
-    px = np.array([c[0] for c in CONTROL.values()], float)
-    ll = np.array([c[1] for c in CONTROL.values()], float)
-    A = design(px[:, 0], px[:, 1])
-    coef, *_ = np.linalg.lstsq(A, ll, rcond=None)
-    pred = A @ coef
-    err_km = [
-        111.2 * math.hypot((p[0] - t[0]) * math.cos(math.radians(t[1])), p[1] - t[1])
-        for p, t in zip(pred, ll)
+def fit() -> tuple[np.ndarray, list[float]]:
+    """The transform's coefficients, and how far (km) it puts each town from its place."""
+    pixels = np.array([pixel for pixel, _ in TOWNS.values()], float)
+    lonlat = np.array([place for _, place in TOWNS.values()], float)
+    coefficients, *_ = np.linalg.lstsq(design(pixels), lonlat, rcond=None)
+    error_km = [
+        111.2 * math.hypot((fitted[0] - lon) * math.cos(math.radians(lat)), fitted[1] - lat)
+        for fitted, (lon, lat) in zip(design(pixels) @ coefficients, lonlat)
     ]
-    return coef, err_km
+    return coefficients, error_km
 
 
-def with_junctions(names: list[str], tol_px: float = 1.5) -> list[str]:
-    """Add corners of other zones that sit on this zone's edges (T-junctions),
-    so neighbouring zones share every vertex and tile without slivers."""
-    out = []
+def with_junctions(names: list[str]) -> list[str]:
+    """Add the corners of other zones that sit on this zone's edges, so that
+    neighbouring zones share every vertex and tile without slivers."""
+    ring = []
     for a, b in zip(names, names[1:] + names[:1]):
-        out.append(a)
-        (ax, ay), (bx, by) = N[a], N[b]
+        (ax, ay), (bx, by) = CORNERS[a], CORNERS[b]
         dx, dy = bx - ax, by - ay
-        length2 = dx * dx + dy * dy
+        length = math.hypot(dx, dy)
         on_edge = []
-        for n, (px, py) in N.items():
-            if n in (a, b):
-                continue
-            t = ((px - ax) * dx + (py - ay) * dy) / length2
-            if 0 < t < 1:
-                dist = abs((px - ax) * dy - (py - ay) * dx) / math.sqrt(length2)
-                if dist <= tol_px:
-                    on_edge.append((t, n))
-        out.extend(n for _, n in sorted(on_edge))
-    return out
+        for name, (px, py) in CORNERS.items():
+            along = ((px - ax) * dx + (py - ay) * dy) / length**2
+            distance = abs((px - ax) * dy - (py - ay) * dx) / length
+            if name not in (a, b) and 0 < along < 1 and distance <= JUNCTION_PX:
+                on_edge.append((along, name))
+        ring += [a, *(name for _, name in sorted(on_edge))]
+    return ring
 
 
 def main() -> None:
-    coef, err_km = fit()
-    print(f"control points: {len(err_km)}, median error {np.median(err_km):.0f} km, "
-          f"90th percentile {np.percentile(err_km, 90):.0f} km, max {max(err_km):.0f} km")
-    feats = []
-    for zid, names in ZONES.items():
-        pts = np.array([N[n] for n in with_junctions(names)], float)
-        lonlat = design(pts[:, 0], pts[:, 1]) @ coef
-        ring = [[round(float(lo), 3), round(float(la), 3)] for lo, la in lonlat]
-        ring.append(ring[0])
-        feats.append(
+    coefficients, error_km = fit()
+    print(
+        f"control points: {len(error_km)}, median error {np.median(error_km):.0f} km, "
+        f"90th percentile {np.percentile(error_km, 90):.0f} km, max {max(error_km):.0f} km"
+    )
+    features = []
+    for zone_id, names in ZONES.items():
+        pixels = np.array([CORNERS[name] for name in with_junctions(names)], float)
+        ring = [[round(float(lon), 3), round(float(lat), 3)] for lon, lat in design(pixels) @ coefficients]
+        features.append(
             {
                 "type": "Feature",
-                "properties": {"id": zid},
-                "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": {"id": zone_id},
+                "geometry": {"type": "Polygon", "coordinates": [[*ring, ring[0]]]},
             }
         )
     doc = {
@@ -244,11 +239,10 @@ def main() -> None:
             "Airservices Australia's Planning Chart Australia. Generated by "
             "tools/trace_area_qnh_zones.py."
         ),
-        "features": feats,
+        "features": features,
     }
-    OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(doc, indent=1) + "\n")
-    print(f"wrote {len(feats)} zones to {OUT}")
+    print(f"wrote {len(features)} zones to {OUT}")
 
 
 if __name__ == "__main__":

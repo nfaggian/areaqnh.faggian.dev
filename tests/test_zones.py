@@ -9,17 +9,16 @@ EXPECTED = {
 }
 
 
-def test_all_bom_zones_present_valid_and_tiling():
+def test_all_31_zones_tile_without_overlaps_or_holes():
     areas = zones.load_zones()
     assert {a.id for a in areas} == EXPECTED
     assert all(a.polygon.is_valid and a.polygon.area > 0 for a in areas)
     union = shapely.unary_union([a.polygon for a in areas])
-    # Shared corners: no overlaps and no holes between zones.
     assert abs(union.area - sum(a.polygon.area for a in areas)) < 1e-6
     assert union.geom_type == "Polygon" and len(union.interiors) == 0
     west, south, east, north = union.bounds
-    d = zones.DOMAIN
-    assert d[0] <= west and east <= d[2] and d[1] <= south and north <= d[3]
+    assert zones.DOMAIN[0] <= west and east <= zones.DOMAIN[2]
+    assert zones.DOMAIN[1] <= south and north <= zones.DOMAIN[3]
 
 
 def test_towns_fall_in_the_zones_the_bom_map_shows():
@@ -33,7 +32,7 @@ def test_towns_fall_in_the_zones_the_bom_map_shows():
         "Melbourne": (144.96, -37.81, "30"),
         "Hobart": (147.33, -42.88, "70"),
         "Brisbane": (153.03, -27.47, "40"),
-        "Dubbo-ish": (147.5, -32.5, "22"),
+        "Nyngan": (147.2, -31.6, "22"),
         "Tamworth": (150.93, -31.08, "20"),
         "Port Hedland": (118.63, -20.38, "68"),
         "Broome": (122.23, -17.95, "69"),

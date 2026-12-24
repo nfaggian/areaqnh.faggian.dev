@@ -1,23 +1,23 @@
 """The hard cases: weather windows every solver change is tested against.
 
 Each case is a window (or two) that has been hard for the solver, or that
-once exposed a bug. ``why`` says what it guards. Real cases replay an
-ECMWF IFS open-data run saved in ``data/`` (see
-``tools/build_hard_cases.py``); synthetic cases use the made-up fields in
-:mod:`areaqnh.synthetic`; example cases are the past events bundled with
-the package, over every zone, as the web page solves them.
+once exposed a bug; ``why`` says what it guards. ECMWF cases replay a saved
+IFS open-data run (``data/``, written by ``tools/build_hard_cases.py``).
+Example cases are the past events bundled with the package, over every zone,
+as the web page solves them. Synthetic cases use the made-up fields in
+:mod:`areaqnh.synthetic`.
 
-ECMWF's 0.1 degree open data starts on 21 October 2026, so the cases
-before then are on the 0.25 degree grid only.
+ECMWF's 0.1 degree open data starts on 21 October 2026, so earlier cases are
+on the 0.25 degree grid only.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
-from areaqnh import examples, zones
+from areaqnh import examples, sources, zones
 
 ALL = None
 """``areas=ALL`` solves every zone, as the live page does."""
@@ -43,12 +43,6 @@ class Case:
     """Zones whose band counts are kept as their own baselines."""
     terrain_check: bool = False
     """Compare terrain worked out from the pressures with ECMWF's orography (0.1 only)."""
-    known: dict = field(default_factory=dict)
-    """Rules this case is known to break on main, ``{(grid, window, rule): why}``.
-    Each is an expected failure; once the solver is fixed the test passes,
-    and fails until the entry is removed (strict)."""
-    slow: tuple[str, ...] = ()
-    """Grids on which this case is slow enough to run in the separate CI job."""
 
     def window_starts(self) -> list[np.datetime64]:
         return [np.datetime64(w, "m") for w in self.windows]
@@ -59,11 +53,7 @@ class Case:
 
     def steps(self) -> list[int]:
         """3-hourly forecast steps (hours) covering every window."""
-        run = np.datetime64(self.run, "h")
-        start, end = self.span()
-        s0 = int((np.datetime64(start, "h") - run).astype(int)) // 3 * 3
-        s1 = -(-int((np.datetime64(end, "h") - run).astype(int)) // 3) * 3
-        return list(range(s0, s1 + 1, 3))
+        return sources.forecast_steps(np.datetime64(self.run, "h"), *self.span())
 
     def area_ids(self) -> list[str]:
         if self.areas is ALL:
@@ -91,18 +81,18 @@ def data_name(case: str, grid: str) -> str:
 
 def _neighbours(*ids: str) -> tuple[str, ...]:
     """The zones given and every zone touching them, in numeric order."""
-    polys = {a.id: a.polygon for a in zones.load_zones()}
-    out = set(ids)
+    polygons = {a.id: a.polygon for a in zones.load_zones()}
+    found = set(ids)
     for i in ids:
-        grown = polys[i].buffer(1e-3)
-        out |= {j for j, p in polys.items() if grown.intersects(p)}
-    return tuple(sorted(out, key=int))
+        grown = polygons[i].buffer(1e-3)
+        found |= {j for j, polygon in polygons.items() if grown.intersects(polygon)}
+    return tuple(sorted(found, key=int))
 
 
 CASES: dict[str, Case] = {
     c.name: c
     for c in (
-        # --- Past events (0.25 degree only) -------------------------------
+        # Past events
         Case(
             name="tc-zelia",
             title="TC Zelia crosses the Pilbara coast, 14 Feb 2025",
@@ -148,7 +138,7 @@ CASES: dict[str, Case] = {
             windows=("2025-12-20T04:00", "2025-12-20T07:00"),
             watch=("60", "53", "22"),
         ),
-        # --- 0.1 degree era (both grids) ---------------------------------
+        # Late 2026, on both grids
         Case(
             name="today-22dec",
             title="Area 66 plateau, 22 Dec 2026 00Z run",
@@ -161,7 +151,6 @@ CASES: dict[str, Case] = {
             windows=("2026-12-22T07:00", "2026-12-22T10:00"),
             grids=("0.25", "0.1"),
             watch=("66",),
-            slow=("0.1",),
         ),
         Case(
             name="bight-heat-low-21dec",
@@ -176,7 +165,6 @@ CASES: dict[str, Case] = {
             areas=_neighbours("50", "53", "62", "52", "85"),
             grids=("0.25", "0.1"),
             terrain_check=True,
-            slow=("0.1",),
             watch=("50", "53", "62"),
         ),
         Case(
@@ -187,7 +175,6 @@ CASES: dict[str, Case] = {
             windows=("2026-12-06T04:00", "2026-12-06T07:00"),
             areas=_neighbours("30", "70", "21"),
             grids=("0.25", "0.1"),
-            slow=("0.1",),
             watch=("30", "70"),
         ),
         Case(
@@ -198,7 +185,6 @@ CASES: dict[str, Case] = {
             windows=("2026-12-18T04:00", "2026-12-18T07:00"),
             areas=_neighbours("20", "24", "40"),
             grids=("0.25", "0.1"),
-            slow=("0.1",),
             watch=("20", "24", "40"),
         ),
         Case(
@@ -213,10 +199,9 @@ CASES: dict[str, Case] = {
             windows=("2026-11-22T04:00",),
             grids=("0.25", "0.1"),
             terrain_check=True,
-            slow=("0.1",),
             watch=("66", "64"),
         ),
-        # --- Synthetic fields that exposed bugs ---------------------------
+        # Made-up fields that exposed bugs
         Case(
             name="synthetic-deepening-low",
             title="Made-up low deepening fast off the NSW coast",
@@ -243,8 +228,7 @@ CASES: dict[str, Case] = {
             windows=("1", "4"),
             watch=("30", "21"),
         ),
-        # --- The past events on the web page ------------------------------
-        # The same weather as the first four cases, but from the smaller
+        # The past events on the web page: the same weather as the first four cases, but from the smaller
         # files that ship with the package (model terrain, no finer low
         # ground), so the numbers differ by up to 3 hPa, and over every zone.
         *(

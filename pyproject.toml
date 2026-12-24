@@ -5,7 +5,16 @@ build-backend = "hatchling.build"
 [project]
 name = "areaqnh"
 version = "0.1.0"
-description = "Solver for Bureau of Meteorology style Area QNH forecasts"
+description = "Works out Area QNH forecasts for Australia from a forecast pressure field"
+authors = [{ name = "Nathan Faggian" }]
+keywords = ["aviation", "weather", "forecasting", "QNH", "Australia", "optimisation"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: C",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+]
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -16,13 +25,18 @@ dependencies = ["numpy>=1.26", "shapely>=2.0", "contourpy>=1.2"]
 live = ["ecmwf-opendata>=0.3", "eccodes>=2.37"]
 dev = ["pytest>=8", "ruff>=0.6", "ecmwf-opendata>=0.3", "eccodes>=2.37"]
 
+[project.urls]
+Source = "https://github.com/nfaggian/areaqnh.faggian.dev"
+Issues = "https://github.com/nfaggian/areaqnh.faggian.dev/issues"
+Specification = "https://github.com/nfaggian/areaqnh.faggian.dev/blob/main/docs/spec.md"
+
 [project.scripts]
 areaqnh = "areaqnh.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/areaqnh"]
 
-# Compiles src/areaqnh/_native.c and _fast.c when there is a C compiler.
+# Compiles src/areaqnh/_kernels.c when there is a C compiler.
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"
 
@@ -41,13 +55,6 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "B"]
 ignore = ["B905"]
 
-[tool.ruff.lint.per-file-ignores]
-# The closures these flag are called in the same loop iteration (memoised
-# lookups and the circle-fitting search), so a late-bound loop variable is
-# what they want.
-"src/areaqnh/snapping.py" = ["B023"]
-"src/areaqnh/strips.py" = ["B023"]
-
 [tool.ruff.lint.isort]
 known-first-party = ["areaqnh"]
-known-local-folder = ["hardcases", "test_progress", "test_trace"]
+known-local-folder = ["ecmwf_run", "forecasts", "hardcases", "helpers"]

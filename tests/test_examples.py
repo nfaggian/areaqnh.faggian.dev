@@ -1,15 +1,13 @@
-"""The real past-event examples: data loads, and the solver handles them.
+"""The past events shipped with the package, and the forecasts they get.
 
-These check properties that should hold whatever banding the solver
-chooses, so they keep working as the solver improves. Each test solves
-only the zones an event affects, to keep the suite quick.
+The checks hold whatever banding the solver chooses. Each solves only the
+zones an event affects most.
 """
 
 import numpy as np
 import pytest
 
-from areaqnh import examples, web, zones
-from areaqnh.cli import example_report, main
+from areaqnh import examples, sources, web, zones
 from areaqnh.solver import solve, solve_area
 from areaqnh.verify import verify
 
@@ -19,20 +17,17 @@ def all_zones():
     return {a.id: a for a in zones.load_zones()}
 
 
-def test_catalogue_covers_the_hard_cases():
-    names = set(examples.NAMES)
-    assert {"tc-zelia", "tc-alfred", "ecl-july-2025", "troughs-dec-2025"} <= names
+def test_runs_and_windows_are_ones_a_forecaster_would_have_had():
     for ex in examples.EXAMPLES.values():
-        assert ex.kind == "real"
         assert np.datetime64(ex.check_run) > np.datetime64(ex.forecast_run)
-        # The run used must be published before the first window starts.
+        # Published before the first window starts.
         assert np.datetime64(ex.forecast_run) + np.timedelta64(8, "h") <= ex.window_starts[0]
         for w in ex.window_starts:
             assert (w.astype("datetime64[h]").astype(int) - 1) % 3 == 0  # 01, 04, 07 ... UTC
 
 
 @pytest.mark.parametrize("name", examples.NAMES)
-def test_example_data(name):
+def test_saved_data_covers_the_windows_and_the_domain(name):
     ex = examples.EXAMPLES[name]
     fld = examples.field(name)
     assert fld.lon[0] == zones.DOMAIN[0] and fld.lat[-1] == zones.DOMAIN[3]
@@ -64,24 +59,23 @@ def test_each_event_is_where_it_should_be():
 
 @pytest.mark.parametrize("name", examples.NAMES)
 def test_event_zones_meet_the_rules(name, all_zones):
-    """Every banding issued in the event's zones is within ±5 hPa, and
-    touching bands of neighbouring zones differ by at most 5 hPa."""
+    """Every band is within ±5 hPa and within 5 hPa of the next, and an area
+    with no value is reported, never silently dropped."""
     ex = examples.EXAMPLES[name]
     fld = examples.field(name)
     areas = [all_zones[a] for a in ex.areas]
     for start in ex.window_starts:
         sol = solve(fld, areas, start)
         for p in sol.pieces:
-            if p.bands:
-                # An area with no ground below 1,000 ft has no points for
-                # the ±5 hPa rule to hold at; its value follows its neighbours.
-                if not any(w.startswith("no ground below 1,000 ft") for w in p.warnings):
-                    assert p.max_error <= 5 + 1e-9, (name, p.area_id, p.period)
-                for a, b in zip(p.bands, p.bands[1:]):
-                    assert abs(a.value - b.value) <= 5
-            else:
-                # An empty piece must be reported, never silently dropped.
+            if not p.bands:
                 assert any(p.area_id in c for c in sol.conflicts)
+                continue
+            # An area with no ground below 1,000 ft has no points for the
+            # ±5 hPa rule to hold at; its value follows its neighbours.
+            if not any(w.startswith("no ground below 1,000 ft") for w in p.warnings):
+                assert p.max_error <= 5 + 1e-9, (name, p.area_id, p.period)
+            for a, b in zip(p.bands, p.bands[1:]):
+                assert abs(a.value - b.value) <= 5
 
 
 @pytest.mark.parametrize(
@@ -133,7 +127,7 @@ def test_web_serves_examples():
     assert out["windows"] == ["2025-12-20T04:00Z", "2025-12-20T07:00Z"]
     assert out["window"] == "2025-12-20T04:00Z"
     assert "Past event, not the live forecast" in out["provenance"]
-    assert examples.ATTRIBUTION in out["attribution"]
+    assert sources.ECMWF_ATTRIBUTION in out["attribution"]
     assert out["verification"]["overall"]["n"] > 1000
     assert out["synthetic"] is False
     out = web.run({"example": "troughs-dec-2025", "window": "2025-12-20T07:00Z"})
@@ -148,10 +142,3 @@ def test_catalogue_for_the_page():
     cat = examples.catalogue()
     assert [c["name"] for c in cat] == list(examples.NAMES)
     assert all(c["windows"] and c["title"] and c["summary"] and len(c["focus"]) == 4 for c in cat)
-
-
-def test_cli_example_report(capsys):
-    text = example_report("troughs-dec-2025")
-    assert "Three troughs" in text and "AREA QNH 04/07" in text and "AREA QNH 07/10" in text
-    assert "within ±5 hPa" in text
-    assert main(["example", "nope"]) == 1

@@ -1,10 +1,10 @@
 """An independent check of a solution against the BoM Area QNH rules.
 
 This deliberately does not reuse the solver's own checks or its sample
-points. It samples the forecast field (bilinear between grid nodes, linear
-between hours) on its own lattice, offset from the solver's, plus points
-hugging every band boundary on both sides, which is where values between
-grid points have gone wrong before.
+points. It samples the forecast field (bilinear between grid nodes) on its
+own lattice, offset from the solver's, plus points hugging every band
+boundary on both sides, where values between grid points are most likely to
+be out.
 
 Rules (BoM Area QNH guide, as written up in ``docs/spec.md``):
 
@@ -17,24 +17,24 @@ Rules (BoM Area QNH guide, as written up in ``docs/spec.md``):
 * **message**: the text has a line for every zone (and every time-split
   part), every band value, and a clause for every separate piece of every
   band; a piece the text leaves under ``REST`` must hold ±5 hPa at REST's
-  value;
-* **split shapes**: split lines are straight lines between a few named
-  points or coordinates; closed splits (circles) only where needed, such
-  as round a cyclone. This is reported, not enforced (see
-  ``SPLIT_SHAPES_ENFORCED``). The solver itself never issues a split that
-  follows the isobars; ``tests/test_hard_cases.py`` checks that every
-  zone gets a forecast.
+  value.
+
+The shapes of the split lines are noted too: straight lines between a few
+points, and circles only where a case expects them, such as round a cyclone.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, MultiLineString, Point
+from shapely.geometry import LineString
 from shapely.geometry.base import BaseGeometry
+
+from areaqnh.message import plan
 
 TOL_HPA = 5.0
 MAX_DIFF_HPA = 5
@@ -43,28 +43,25 @@ EPS = 1e-6
 
 STRAIGHT_MAX_CORNERS = 8
 """An open split line with more corners than this follows the isobar rather
-than running straight between named points. A loose bound: issued lines
-have at most three points (``A/B/C``)."""
+than running straight. A loose bound: issued lines have at most three points
+(``A/B/C``)."""
 
-SPLIT_SHAPES_ENFORCED = False
-"""While False the split-shape check only reports (as an expected failure
-in ``tests/test_hard_cases.py``)."""
+
+def _no_violations() -> dict[str, list[str]]:
+    return {"accuracy": [], "neighbours": [], "coverage": [], "message": []}
 
 
 @dataclass
 class Report:
     """What the check found for one solved window."""
 
-    violations: dict[str, list[str]] = field(
-        default_factory=lambda: {"accuracy": [], "neighbours": [], "coverage": [], "message": []}
-    )
+    violations: dict[str, list[str]] = field(default_factory=_no_violations)
     split_notes: list[str] = field(default_factory=list)
+    """Split lines that are neither straight nor a circle the case expects."""
     worst_error: float = 0.0
     """Worst error at low-level points, over every band (hPa)."""
-    points_checked: int = 0
     curved_parts: int = 0
     rings: int = 0
-    straight_parts: int = 0
 
     @property
     def ok(self) -> bool:
@@ -75,9 +72,6 @@ class Report:
         if not bad:
             return "all rules met"
         return "; ".join(f"{k}: {len(v)} ({v[0]})" for k, v in bad.items())
-
-
-# --- field sampling ------------------------------------------------------
 
 
 def _bilinear(fld, x: np.ndarray, y: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -115,51 +109,39 @@ def lattice(fld, geom: BaseGeometry, per_cell: int) -> tuple[np.ndarray, np.ndar
 
 def edge_points(fld, geom: BaseGeometry, per_cell: int = 12) -> tuple[np.ndarray, np.ndarray]:
     """Points just inside ``geom``'s boundary, ``per_cell`` per grid step along it."""
-    dx = float(fld.lon[1] - fld.lon[0])
-    inner = geom.buffer(-1e-4)
-    if inner.is_empty:
-        return np.empty(0), np.empty(0)
-    pts = []
-    for ring in _rings(inner):
-        n = max(int(ring.length / (dx / per_cell)), 4)
-        d = np.linspace(0.0, ring.length, n, endpoint=False)
-        pts.append(shapely.get_coordinates(shapely.line_interpolate_point(ring, d)))
-    if not pts:
-        return np.empty(0), np.empty(0)
-    xy = np.concatenate(pts)
+    spacing = float(fld.lon[1] - fld.lon[0]) / per_cell
+    points = [np.empty((0, 2))]
+    for polygon in _polygons(geom.buffer(-1e-4)):
+        for ring in (polygon.exterior, *polygon.interiors):
+            n = max(int(ring.length / spacing), 4)
+            along = np.linspace(0.0, ring.length, n, endpoint=False)
+            points.append(shapely.get_coordinates(shapely.line_interpolate_point(ring, along)))
+    xy = np.concatenate(points)
     return xy[:, 0], xy[:, 1]
 
 
-def _rings(geom) -> list[LineString]:
-    polys = list(geom.geoms) if hasattr(geom, "geoms") else [geom]
-    out = []
-    for p in polys:
-        if p.geom_type != "Polygon":
-            continue
-        out.append(p.exterior)
-        out.extend(p.interiors)
-    return out
+def _polygons(geom: BaseGeometry, min_area: float = 0.0) -> list:
+    parts = getattr(geom, "geoms", [geom])
+    return [p for p in parts if p.geom_type == "Polygon" and p.area > min_area]
 
 
-def worst_error(fld, geom: BaseGeometry, value: float, start, end, per_cell: int):
-    """Worst ``|value - QNH|`` at low points in ``geom`` over ``[start, end]``.
+def _lines(geom: BaseGeometry | None) -> list[LineString]:
+    return [g for g in getattr(geom, "geoms", [geom]) if isinstance(g, LineString) and not g.is_empty]
 
-    Returns ``(error, number of points)``.
-    """
+
+def worst_error(fld, geom: BaseGeometry, value: float, start, end, per_cell: int) -> float:
+    """Worst ``|value - QNH|`` (hPa) at low points in ``geom`` over ``[start, end]``."""
     if geom.is_empty:
-        return 0.0, 0
+        return 0.0
     x1, y1 = lattice(fld, geom, per_cell)
     x2, y2 = edge_points(fld, geom)
     x, y = np.concatenate([x1, x2]), np.concatenate([y1, y2])
-    if x.size == 0:
-        return 0.0, 0
     low = _bilinear(fld, x, y, fld.elev_ft) < LOW_FT
     x, y = x[low], y[low]
     if x.size == 0:
-        return 0.0, 0
-    idx = fld.period_slice(start, end)
-    q = _bilinear(fld, x, y, fld.qnh[idx])  # (time, point)
-    return float(np.max(np.maximum(q.max(axis=0) - value, value - q.min(axis=0)))), int(x.size)
+        return 0.0
+    qnh = _bilinear(fld, x, y, fld.qnh[fld.period_slice(start, end)])
+    return float(np.max(np.abs(qnh - value)))
 
 
 def has_low_ground(fld, geom: BaseGeometry, per_cell: int) -> bool:
@@ -167,142 +149,120 @@ def has_low_ground(fld, geom: BaseGeometry, per_cell: int) -> bool:
     return bool(x.size) and bool((_bilinear(fld, x, y, fld.elev_ft) < LOW_FT).any())
 
 
-# --- the rules -----------------------------------------------------------
-
-
-def _overlap(a, b) -> bool:
-    return a.start < b.end and b.start < a.end
-
-
-def _parts(geom) -> list[LineString]:
-    if geom is None or geom.is_empty:
-        return []
-    if isinstance(geom, MultiLineString) or hasattr(geom, "geoms"):
-        return [g for g in geom.geoms if g.geom_type == "LineString"]
-    return [geom] if geom.geom_type == "LineString" else []
-
-
-def _faces(poly) -> list:
-    polys = list(poly.geoms) if hasattr(poly, "geoms") else [poly]
-    return [p for p in polys if p.geom_type == "Polygon" and p.area > 1e-9]
-
-
-def check(sol, fld, areas, gazetteer=None, per_cell: int | None = None,
-          rings_allowed: bool = False) -> Report:
+def check(sol, fld, areas, gazetteer=None, rings_allowed: bool = False) -> Report:
     """Check ``sol`` (solved from ``fld`` over ``areas``) against every rule."""
-    from areaqnh.message import plan
+    per_cell = 6 if float(fld.lon[1] - fld.lon[0]) > 0.15 else 3
+    zones = {a.id: a.polygon for a in areas}
+    report = Report()
+    _check_coverage(report.violations["coverage"], sol, zones)
+    _check_accuracy(report, sol, fld, zones, per_cell)
+    _check_neighbours(report.violations["neighbours"], sol)
+    _check_message(report.violations["message"], sol, fld, zones, gazetteer, per_cell)
+    _note_split_shapes(report, sol, rings_allowed)
+    return report
 
-    if per_cell is None:
-        per_cell = 6 if float(fld.lon[1] - fld.lon[0]) > 0.15 else 3
-    rep = Report()
-    acc, nb, cov, msg = (rep.violations[k] for k in ("accuracy", "neighbours", "coverage", "message"))
-    polys = {a.id: a.polygon for a in areas}
-    pieces = list(sol.pieces)
 
-    # Coverage: every zone, the whole window, bands tiling the zone.
-    for aid, poly in polys.items():
-        mine = sorted((p for p in pieces if p.area_id == aid), key=lambda p: p.start)
-        if not mine:
-            cov.append(f"area {aid}: no forecast")
+def _pieces_of(sol, area_id: str) -> list:
+    return sorted((p for p in sol.pieces if p.area_id == area_id), key=lambda p: p.start)
+
+
+def _check_coverage(broken: list[str], sol, zones: dict) -> None:
+    for area_id, zone in zones.items():
+        pieces = _pieces_of(sol, area_id)
+        if not pieces:
+            broken.append(f"area {area_id}: no forecast")
             continue
-        if mine[0].start != sol.window_start or mine[-1].end != sol.window_end:
-            cov.append(f"area {aid}: pieces cover {mine[0].start}..{mine[-1].end}, not the window")
-        for a, b in zip(mine, mine[1:]):
+        if pieces[0].start != sol.window_start or pieces[-1].end != sol.window_end:
+            broken.append(f"area {area_id}: pieces cover {pieces[0].start}..{pieces[-1].end}, not the window")
+        for a, b in zip(pieces, pieces[1:]):
             if a.end != b.start:
-                cov.append(f"area {aid}: gap or overlap in time at {a.end}/{b.start}")
-        for p in mine:
-            if not p.bands:
-                cov.append(f"area {aid} {p.period}: no value")
+                broken.append(f"area {area_id}: gap or overlap in time at {a.end}/{b.start}")
+        for piece in pieces:
+            where = f"area {area_id} {piece.period}"
+            if not piece.bands:
+                broken.append(f"{where}: no value")
                 continue
-            union = shapely.unary_union([b.polygon for b in p.bands])
-            missing = poly.difference(union).area / poly.area
-            if missing > 1e-3:
-                cov.append(f"area {aid} {p.period}: bands leave {missing:.1%} of the zone uncovered")
-            total = sum(b.polygon.area for b in p.bands)
-            if total - union.area > 1e-3 * poly.area:
-                cov.append(f"area {aid} {p.period}: bands overlap")
-    for c in sol.conflicts:
-        cov.append(f"solver conflict: {c}")
+            union = shapely.unary_union([b.polygon for b in piece.bands])
+            uncovered = zone.difference(union).area / zone.area
+            if uncovered > 1e-3:
+                broken.append(f"{where}: bands leave {uncovered:.1%} of the zone uncovered")
+            if sum(b.polygon.area for b in piece.bands) - union.area > 1e-3 * zone.area:
+                broken.append(f"{where}: bands overlap")
+    broken += [f"solver conflict: {conflict}" for conflict in sol.conflicts]
 
-    # Accuracy, at this check's own points.
-    for p in pieces:
-        no_low = any(w.startswith("no ground below 1,000 ft") for w in p.warnings)
-        for b in p.bands:
-            err, n = worst_error(fld, b.polygon, b.value, p.start, p.end, per_cell)
-            rep.points_checked += n
-            if no_low and has_low_ground(fld, polys.get(p.area_id, b.polygon), per_cell):
-                acc.append(f"area {p.area_id} {p.period}: treated as having no low ground, but it has")
-            if not no_low:
-                rep.worst_error = max(rep.worst_error, err)
-                if err > TOL_HPA + EPS:
-                    acc.append(f"area {p.area_id} {p.period}: {b.value} is {err:.2f} hPa out")
 
-    # Neighbours: every pair of touching bands over the same time.
-    nodes = [(pi, j, b) for pi, p in enumerate(pieces) for j, b in enumerate(p.bands)]
-    grown = {(pi, j): b.polygon.buffer(EPS) for pi, j, b in nodes}
-    for x in range(len(nodes)):
-        pa, ja, a = nodes[x]
-        for y in range(x + 1, len(nodes)):
-            pb, jb, b = nodes[y]
-            if abs(a.value - b.value) <= MAX_DIFF_HPA:
+def _check_accuracy(report: Report, sol, fld, zones: dict, per_cell: int) -> None:
+    broken = report.violations["accuracy"]
+    for piece in sol.pieces:
+        where = f"area {piece.area_id} {piece.period}"
+        no_low_ground = any(w.startswith("no ground below 1,000 ft") for w in piece.warnings)
+        if no_low_ground and has_low_ground(fld, zones[piece.area_id], per_cell):
+            broken.append(f"{where}: treated as having no low ground, but it has")
+        for band in piece.bands:
+            if no_low_ground:
                 continue
-            same_area = pieces[pa].area_id == pieces[pb].area_id
-            if pa != pb and (same_area or not _overlap(pieces[pa], pieces[pb])):
-                continue
-            if grown[(pa, ja)].intersects(b.polygon):
-                nb.append(
-                    f"area {pieces[pa].area_id} {pieces[pa].period} {a.value} touches "
-                    f"area {pieces[pb].area_id} {pieces[pb].period} {b.value}"
-                )
+            error = worst_error(fld, band.polygon, band.value, piece.start, piece.end, per_cell)
+            report.worst_error = max(report.worst_error, error)
+            if error > TOL_HPA + EPS:
+                broken.append(f"{where}: {band.value} is {error:.2f} hPa out")
 
-    # Message: a line per zone and part, a clause per band piece.
-    text = sol.messages(gazetteer)
-    lines = text.splitlines()
-    for aid in polys:
-        mine = [p for p in pieces if p.area_id == aid]
-        got = [ln for ln in lines if ln.startswith(f"AREA {aid}:")]
-        if len(got) != max(len(mine), 1):
-            msg.append(f"area {aid}: {len(got)} message lines for {len(mine)} pieces")
+
+def _check_neighbours(broken: list[str], sol) -> None:
+    """Every pair of touching bands, in one piece or in two areas over the same time."""
+    issued = [(piece, band, band.polygon.buffer(EPS)) for piece in sol.pieces for band in piece.bands]
+    for (p, a, grown), (q, b, _) in itertools.combinations(issued, 2):
+        same_time = p.start < q.end and q.start < p.end
+        related = p is q or (p.area_id != q.area_id and same_time)
+        if related and abs(a.value - b.value) > MAX_DIFF_HPA and grown.intersects(b.polygon):
+            broken.append(f"area {p.area_id} {p.period} {a.value} touches area {q.area_id} {q.period} {b.value}")
+
+
+def _check_message(broken: list[str], sol, fld, zones: dict, gazetteer, per_cell: int) -> None:
+    lines = sol.messages(gazetteer).splitlines()
+    for area_id in zones:
+        pieces = _pieces_of(sol, area_id)
+        written = [line for line in lines if line.startswith(f"AREA {area_id}:")]
+        if len(written) != max(len(pieces), 1):
+            broken.append(f"area {area_id}: {len(written)} message lines for {len(pieces)} pieces")
             continue
-        for p, ln in zip(sorted(mine, key=lambda p: p.start), got):
-            if not p.bands:
-                continue
-            if len(mine) > 1 and f": {p.period} " not in ln:
-                msg.append(f"area {aid} {p.period}: line does not give its period")
-            clauses, unwritten = plan(p)
-            body = ln.split(":", 1)[1]
-            written = [int(v) for v in re.findall(r"(?:^|[ ,])(\d{3,4})(?=,|$)", body)]
-            if written != [c.value for c in clauses]:
-                msg.append(f"area {aid} {p.period}: text values {written} != clauses "
-                           f"{[c.value for c in clauses]}")
-            missing = {b.value for b in p.bands} - set(written)
-            for face, value, rest in unwritten:
-                err, _ = worst_error(fld, face, rest, p.start, p.end, per_cell)
-                if err > TOL_HPA + EPS:
-                    msg.append(f"area {aid} {p.period}: a piece of {value} is left under "
-                               f"REST {rest}, {err:.2f} hPa out")
-                missing.discard(value)
-            if missing:
-                msg.append(f"area {aid} {p.period}: values {sorted(missing)} not in the text")
-            n_faces = sum(len(_faces(c.face)) for c in clauses if c.face is not None)
-            n_pieces = sum(len(_faces(b.polygon)) for b in p.bands if b.value != clauses[-1].value)
-            if n_faces + len(unwritten) < n_pieces:
-                msg.append(f"area {aid} {p.period}: {n_pieces} band pieces but "
-                           f"{n_faces + len(unwritten)} described")
+        for piece, line in zip(pieces, written):
+            if len(pieces) > 1 and f": {piece.period} " not in line:
+                broken.append(f"area {area_id} {piece.period}: line does not give its period")
+            if piece.bands:
+                broken += _message_line_faults(piece, line, fld, per_cell)
 
-    # Split shapes (reported until enforced).
-    for p in pieces:
-        for line in p.lines:
-            for part in _parts(line):
-                closed = part.is_closed or Point(part.coords[0]).distance(Point(part.coords[-1])) < 1e-6
-                corners = len(part.coords)
-                if closed:
-                    rep.rings += 1
-                    if not rings_allowed:
-                        rep.split_notes.append(f"area {p.area_id} {p.period}: closed split ({corners} corners)")
-                elif corners > STRAIGHT_MAX_CORNERS:
-                    rep.curved_parts += 1
-                    rep.split_notes.append(f"area {p.area_id} {p.period}: split follows the isobar ({corners} corners)")
-                else:
-                    rep.straight_parts += 1
-    return rep
+
+def _message_line_faults(piece, line: str, fld, per_cell: int) -> list[str]:
+    """What one message line leaves out or gets wrong."""
+    where = f"area {piece.area_id} {piece.period}"
+    faults = []
+    clauses, unwritten = plan(piece)
+    values = [int(v) for v in re.findall(r"(?:^|[ ,])(\d{3,4})(?=,|$)", line.split(":", 1)[1])]
+    if values != [c.value for c in clauses]:
+        faults.append(f"{where}: text values {values} != clauses {[c.value for c in clauses]}")
+    missing = {b.value for b in piece.bands} - set(values)
+    for face, value, rest in unwritten:
+        error = worst_error(fld, face, rest, piece.start, piece.end, per_cell)
+        if error > TOL_HPA + EPS:
+            faults.append(f"{where}: a piece of {value} is left under REST {rest}, {error:.2f} hPa out")
+        missing.discard(value)
+    if missing:
+        faults.append(f"{where}: values {sorted(missing)} not in the text")
+    described = sum(len(_polygons(c.face, 1e-9)) for c in clauses if c.face is not None) + len(unwritten)
+    separate = sum(len(_polygons(b.polygon, 1e-9)) for b in piece.bands if b.value != clauses[-1].value)
+    if described < separate:
+        faults.append(f"{where}: {separate} band pieces but {described} described")
+    return faults
+
+
+def _note_split_shapes(report: Report, sol, rings_allowed: bool) -> None:
+    for piece in sol.pieces:
+        for line in (part for split in piece.lines for part in _lines(split)):
+            where, corners = f"area {piece.area_id} {piece.period}", len(line.coords)
+            if shapely.Point(line.coords[0]).distance(shapely.Point(line.coords[-1])) < 1e-6:
+                report.rings += 1
+                if not rings_allowed:
+                    report.split_notes.append(f"{where}: closed split ({corners} corners)")
+            elif corners > STRAIGHT_MAX_CORNERS:
+                report.curved_parts += 1
+                report.split_notes.append(f"{where}: split follows the isobar ({corners} corners)")

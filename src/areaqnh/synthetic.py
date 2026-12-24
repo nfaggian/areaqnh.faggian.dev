@@ -1,26 +1,22 @@
-"""Synthetic pressure fields and observations for demos and tests.
-
-The pressure fields are made up. The areas are the approximate Area QNH
-zones traced from the BoM guide (see :mod:`areaqnh.zones`).
-"""
+"""Made-up pressure fields and observations, over the real zones, for demos and tests."""
 
 from __future__ import annotations
 
 import numpy as np
 import shapely
 
-from .solver import Area, Field
+from .model import LOW_LEVEL_FT, Area, Field
+from .verify import Observation
 from .zones import DOMAIN, load_zones
 
 DAY = np.datetime64("2026-12-22T00:00", "m")
 SCENARIOS = ("calm", "front", "deepening-low")
-
-
-def grid(step: float = 0.25):
-    west, south, east, north = DOMAIN
-    lon = np.round(np.arange(west, east + step / 2, step), 6)
-    lat = np.round(np.arange(south, north + step / 2, step), 6)
-    return lon, lat
+GRID_STEP_DEG = 0.25
+TIME_STEP_MIN = 30
+HOURS = 7
+STATIONS = 80
+FORECAST_ERROR_HPA = 1.5
+OBSERVATION_NOISE_HPA = 0.5
 
 
 def areas() -> list[Area]:
@@ -38,19 +34,23 @@ def terrain(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
 
 
 def _blob(xx, yy, x0, y0, sx, sy=None):
+    """A bell-shaped bump of height 1 at ``(x0, y0)``."""
     sy = sx if sy is None else sy
     return np.exp(-(((xx - x0) / sx) ** 2 + ((yy - y0) / sy) ** 2) / 2)
 
 
-def field(scenario: str = "front", step_minutes: int = 30, day=DAY) -> Field:
-    lon, lat = grid()
-    times = day + np.arange(0, 7 * 60 + 1, step_minutes).astype("timedelta64[m]")
-    hours = (times - day).astype(float) / 60.0
+def field(scenario: str) -> Field:
+    """One scenario's forecast, half-hourly from 00Z to 07Z on :data:`DAY`."""
+    west, south, east, north = DOMAIN
+    lon = np.round(np.arange(west, east + GRID_STEP_DEG / 2, GRID_STEP_DEG), 6)
+    lat = np.round(np.arange(south, north + GRID_STEP_DEG / 2, GRID_STEP_DEG), 6)
     xx, yy = np.meshgrid(lon, lat)
-    t = hours[:, None, None]
+    minutes = np.arange(0, HOURS * 60 + 1, TIME_STEP_MIN)
+    times = DAY + minutes.astype("timedelta64[m]")
+    t = (minutes / 60.0)[:, None, None]
 
     if scenario == "calm":
-        q = 1014.0 + 0.15 * (xx - 135) - 0.12 * (yy + 27) + 0.4 * np.sin(t / 3) + 0 * t
+        q = 1014.0 + 0.15 * (xx - 135) - 0.12 * (yy + 27) + 0.4 * np.sin(t / 3)
     elif scenario == "front":
         # A high over the Bight, a heat low over the Pilbara and a cold front
         # (trough line tilted NW-SE) crossing the south-east, moving east.
@@ -67,52 +67,38 @@ def field(scenario: str = "front", step_minutes: int = 30, day=DAY) -> Field:
         # An east coast low off New South Wales deepening fast, so some
         # points fall more than 10 hPa in 3 hours.
         depth = 3.0 + 4.5 * t
-        q = (
-            1016.0
-            + 0.1 * (xx - 135)
-            - depth * _blob(xx, yy, 155.0, -31.8, 1.1)
-            + 0 * t
-        )
+        q = 1016.0 + 0.1 * (xx - 135) - depth * _blob(xx, yy, 155.0, -31.8, 1.1)
     else:
         raise ValueError(f"unknown scenario {scenario!r}; pick one of {SCENARIOS}")
     return Field(lon, lat, times, q, terrain(lon, lat))
 
 
-def observations(
-    fld: Field,
-    n_stations: int = 80,
-    forecast_error_sd: float = 1.5,
-    noise_sd: float = 0.5,
-    seed: int = 0,
-):
-    """Station observations from a perturbed copy of the forecast field.
+def observations(fld: Field, seed: int = 0) -> list[Observation]:
+    """Hourly observations at random low-level points inside the zones.
 
-    The "truth" is the forecast plus a smooth error field (bias that varies
-    over the domain) and independent noise, sampled hourly at random
-    low-level stations.
+    The "truth" is the forecast plus an error that varies smoothly over the
+    domain, and noise of its own at each reading.
     """
-    from .verify import Observation
-
     rng = np.random.default_rng(seed)
     xx, yy = np.meshgrid(fld.lon, fld.lat)
     phase = rng.uniform(0, 2 * np.pi, 2)
-    smooth = forecast_error_sd * np.sin(xx / 2.0 + phase[0]) * np.cos(yy / 2.0 + phase[1])
+    error = FORECAST_ERROR_HPA * np.sin(xx / 2.0 + phase[0]) * np.cos(yy / 2.0 + phase[1])
     inside = shapely.contains_xy(shapely.unary_union([a.polygon for a in areas()]), xx, yy)
-    low = np.argwhere((fld.elev_ft < 1000) & inside)
-    picks = low[rng.choice(len(low), size=n_stations, replace=False)]
-    hourly = [i for i, t in enumerate(fld.times) if int((t - t.astype("datetime64[h]")).astype(int)) == 0]
-    obs = []
-    for k, (iy, ix) in enumerate(picks):
-        for it in hourly:
-            truth = fld.qnh[it, iy, ix] + smooth[iy, ix] + rng.normal(0, noise_sd)
-            obs.append(
+    low = np.argwhere((fld.elev_ft < LOW_LEVEL_FT) & inside)
+    stations = low[rng.choice(len(low), size=STATIONS, replace=False)]
+    on_the_hour = np.nonzero(fld.times == fld.times.astype("datetime64[h]"))[0]
+    readings = []
+    for k, (j, i) in enumerate(stations):
+        for h in on_the_hour:
+            truth = fld.qnh[h, j, i] + error[j, i] + rng.normal(0, OBSERVATION_NOISE_HPA)
+            readings.append(
                 Observation(
-                    fld.times[it],
-                    float(fld.lon[ix]),
-                    float(fld.lat[iy]),
-                    float(fld.elev_ft[iy, ix]),
+                    fld.times[h],
+                    float(fld.lon[i]),
+                    float(fld.lat[j]),
+                    float(fld.elev_ft[j, i]),
                     round(float(truth), 1),
                     f"STN{k:03d}",
                 )
             )
-    return obs
+    return readings
