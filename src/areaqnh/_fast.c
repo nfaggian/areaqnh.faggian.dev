@@ -1678,6 +1678,530 @@ static PyObject *py_bilinear_uniform(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* -------------------------------------------------------------------------
+ * 13. points_in_poly: exact ray-casting PIP with boundary doubt flag
+ *     out_state[k] = 1 (inside), 0 (outside), -1 (within eps of edge/vertex)
+ * ------------------------------------------------------------------------- */
+static PyObject *py_points_in_poly(PyObject *self, PyObject *args) {
+    PyObject *x0_obj, *y0_obj, *x1_obj, *y1_obj, *px_obj, *py_obj, *out_obj;
+    Py_ssize_t n_edges, n_pts;
+    double eps;
+    if (!PyArg_ParseTuple(args, "OOOOnOOnOd",
+                          &x0_obj, &y0_obj, &x1_obj, &y1_obj, &n_edges,
+                          &px_obj, &py_obj, &n_pts, &out_obj, &eps))
+        return NULL;
+
+    Py_buffer bx0, by0, bx1, by1, bpx, bpy, bout;
+    if (get_buf(x0_obj, &bx0, 0) < 0 || get_buf(y0_obj, &by0, 0) < 0 ||
+        get_buf(x1_obj, &bx1, 0) < 0 || get_buf(y1_obj, &by1, 0) < 0 ||
+        get_buf(px_obj, &bpx, 0) < 0 || get_buf(py_obj, &bpy, 0) < 0 ||
+        get_buf(out_obj, &bout, 1) < 0)
+        return NULL;
+
+    const double *x0 = (const double *)bx0.buf;
+    const double *y0 = (const double *)by0.buf;
+    const double *x1 = (const double *)bx1.buf;
+    const double *y1 = (const double *)by1.buf;
+    const double *px = (const double *)bpx.buf;
+    const double *py = (const double *)bpy.buf;
+    int8_t *out = (int8_t *)bout.buf;
+
+    Py_BEGIN_ALLOW_THREADS
+    double eps2 = eps * eps;
+    for (Py_ssize_t k = 0; k < n_pts; k++) {
+        double qx = px[k], qy = py[k];
+        int inside = 0;
+        int doubt = 0;
+        for (Py_ssize_t e = 0; e < n_edges; e++) {
+            double ax = x0[e], ay = y0[e], bx = x1[e], by = y1[e];
+            double minx = ax < bx ? ax : bx;
+            double maxx = ax < bx ? bx : ax;
+            double miny = ay < by ? ay : by;
+            double maxy = ay < by ? by : ay;
+            if (qx >= minx - eps && qx <= maxx + eps &&
+                qy >= miny - eps && qy <= maxy + eps) {
+                if (seg_dist2_le(qx, qy, ax, ay, bx, by, eps2)) {
+                    doubt = 1;
+                    break;
+                }
+            }
+            if (fabs(qy - ay) <= eps || fabs(qy - by) <= eps) {
+                if (maxx >= qx - eps) {
+                    doubt = 1;
+                    break;
+                }
+            } else if ((ay > qy) != (by > qy)) {
+                double xc = ax + (qy - ay) * (bx - ax) / (by - ay);
+                if (fabs(xc - qx) <= eps) {
+                    doubt = 1;
+                    break;
+                }
+                if (xc > qx) inside ^= 1;
+            }
+        }
+        out[k] = doubt ? (int8_t)-1 : (int8_t)inside;
+    }
+    Py_END_ALLOW_THREADS
+
+    PyBuffer_Release(&bx0); PyBuffer_Release(&by0);
+    PyBuffer_Release(&bx1); PyBuffer_Release(&by1);
+    PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+    PyBuffer_Release(&bout);
+    Py_RETURN_NONE;
+}
+
+/* -------------------------------------------------------------------------
+ * 14. points_within_segments / any_point_within_segments: exact C99 dwithin
+ * ------------------------------------------------------------------------- */
+static PyObject *py_points_within_segments(PyObject *self, PyObject *args) {
+    PyObject *px_obj, *py_obj, *sx0_obj, *sy0_obj, *sx1_obj, *sy1_obj, *out_obj;
+    Py_ssize_t n_pts, n_segs;
+    double dist;
+    if (!PyArg_ParseTuple(args, "OOnOOOOnOd",
+                          &px_obj, &py_obj, &n_pts,
+                          &sx0_obj, &sy0_obj, &sx1_obj, &sy1_obj, &n_segs,
+                          &out_obj, &dist))
+        return NULL;
+
+    Py_buffer bpx, bpy, bsx0, bsy0, bsx1, bsy1, bout;
+    if (get_buf(px_obj, &bpx, 0) < 0 || get_buf(py_obj, &bpy, 0) < 0 ||
+        get_buf(sx0_obj, &bsx0, 0) < 0 || get_buf(sy0_obj, &bsy0, 0) < 0 ||
+        get_buf(sx1_obj, &bsx1, 0) < 0 || get_buf(sy1_obj, &bsy1, 0) < 0 ||
+        get_buf(out_obj, &bout, 1) < 0)
+        return NULL;
+
+    const double *px = (const double *)bpx.buf;
+    const double *py = (const double *)bpy.buf;
+    const double *sx0 = (const double *)bsx0.buf;
+    const double *sy0 = (const double *)bsy0.buf;
+    const double *sx1 = (const double *)bsx1.buf;
+    const double *sy1 = (const double *)bsy1.buf;
+    uint8_t *out = (uint8_t *)bout.buf;
+
+    double *sb = (double *)malloc((size_t)(n_segs > 0 ? n_segs : 1) * 4 * sizeof(double));
+    if (!sb) {
+        PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+        PyBuffer_Release(&bsx0); PyBuffer_Release(&bsy0);
+        PyBuffer_Release(&bsx1); PyBuffer_Release(&bsy1);
+        PyBuffer_Release(&bout);
+        return PyErr_NoMemory();
+    }
+
+    Py_BEGIN_ALLOW_THREADS
+    double d2 = dist * dist;
+    for (Py_ssize_t s = 0; s < n_segs; s++) {
+        double ax = sx0[s], ay = sy0[s], bx = sx1[s], by = sy1[s];
+        sb[4 * s + 0] = (ax < bx ? ax : bx) - dist;
+        sb[4 * s + 1] = (ax < bx ? bx : ax) + dist;
+        sb[4 * s + 2] = (ay < by ? ay : by) - dist;
+        sb[4 * s + 3] = (ay < by ? by : ay) + dist;
+    }
+    #pragma omp parallel for schedule(static) if(n_pts >= 4096 && n_segs >= 4)
+    for (Py_ssize_t k = 0; k < n_pts; k++) {
+        double qx = px[k], qy = py[k];
+        uint8_t hit = 0;
+        for (Py_ssize_t s = 0; s < n_segs; s++) {
+            if (qx < sb[4 * s + 0] || qx > sb[4 * s + 1] ||
+                qy < sb[4 * s + 2] || qy > sb[4 * s + 3])
+                continue;
+            if (seg_dist2_le(qx, qy, sx0[s], sy0[s], sx1[s], sy1[s], d2)) {
+                hit = 1;
+                break;
+            }
+        }
+        out[k] = hit;
+    }
+    Py_END_ALLOW_THREADS
+
+    free(sb);
+    PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+    PyBuffer_Release(&bsx0); PyBuffer_Release(&bsy0);
+    PyBuffer_Release(&bsx1); PyBuffer_Release(&bsy1);
+    PyBuffer_Release(&bout);
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_any_point_within_segments(PyObject *self, PyObject *args) {
+    PyObject *px_obj, *py_obj, *sx0_obj, *sy0_obj, *sx1_obj, *sy1_obj;
+    Py_ssize_t n_pts, n_segs;
+    double dist;
+    if (!PyArg_ParseTuple(args, "OOnOOOOn" "d",
+                          &px_obj, &py_obj, &n_pts,
+                          &sx0_obj, &sy0_obj, &sx1_obj, &sy1_obj, &n_segs,
+                          &dist))
+        return NULL;
+
+    Py_buffer bpx, bpy, bsx0, bsy0, bsx1, bsy1;
+    if (get_buf(px_obj, &bpx, 0) < 0 || get_buf(py_obj, &bpy, 0) < 0 ||
+        get_buf(sx0_obj, &bsx0, 0) < 0 || get_buf(sy0_obj, &bsy0, 0) < 0 ||
+        get_buf(sx1_obj, &bsx1, 0) < 0 || get_buf(sy1_obj, &bsy1, 0) < 0)
+        return NULL;
+
+    const double *px = (const double *)bpx.buf;
+    const double *py = (const double *)bpy.buf;
+    const double *sx0 = (const double *)bsx0.buf;
+    const double *sy0 = (const double *)bsy0.buf;
+    const double *sx1 = (const double *)bsx1.buf;
+    const double *sy1 = (const double *)bsy1.buf;
+
+    double *sb = (double *)malloc((size_t)(n_segs > 0 ? n_segs : 1) * 4 * sizeof(double));
+    if (!sb) {
+        PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+        PyBuffer_Release(&bsx0); PyBuffer_Release(&bsy0);
+        PyBuffer_Release(&bsx1); PyBuffer_Release(&bsy1);
+        return PyErr_NoMemory();
+    }
+
+    int found = 0;
+    Py_BEGIN_ALLOW_THREADS
+    double d2 = dist * dist;
+    for (Py_ssize_t s = 0; s < n_segs; s++) {
+        double ax = sx0[s], ay = sy0[s], bx = sx1[s], by = sy1[s];
+        sb[4 * s + 0] = (ax < bx ? ax : bx) - dist;
+        sb[4 * s + 1] = (ax < bx ? bx : ax) + dist;
+        sb[4 * s + 2] = (ay < by ? ay : by) - dist;
+        sb[4 * s + 3] = (ay < by ? by : ay) + dist;
+    }
+    for (Py_ssize_t k = 0; k < n_pts && !found; k++) {
+        double qx = px[k], qy = py[k];
+        for (Py_ssize_t s = 0; s < n_segs; s++) {
+            if (qx < sb[4 * s + 0] || qx > sb[4 * s + 1] ||
+                qy < sb[4 * s + 2] || qy > sb[4 * s + 3])
+                continue;
+            if (seg_dist2_le(qx, qy, sx0[s], sy0[s], sx1[s], sy1[s], d2)) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    free(sb);
+    PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+    PyBuffer_Release(&bsx0); PyBuffer_Release(&bsy0);
+    PyBuffer_Release(&bsx1); PyBuffer_Release(&bsy1);
+    return PyBool_FromLong(found);
+}
+
+/* -------------------------------------------------------------------------
+ * 15. near_lines_rows: exact C99 replacement for _near_lines with _CellRows
+ * ------------------------------------------------------------------------- */
+static int cmp_i64(const void *a, const void *b) {
+    int64_t va = *(const int64_t *)a;
+    int64_t vb = *(const int64_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static PyObject *py_near_lines_rows(PyObject *self, PyObject *args) {
+    PyObject *sx0_obj, *sy0_obj, *sx1_obj, *sy1_obj;
+    PyObject *uy_obj, *ux_obj, *cum_obj, *start_obj, *px_obj, *py_obj;
+    Py_ssize_t n_segs, n_rows, n_cols, n_cells;
+    double dist;
+    if (!PyArg_ParseTuple(args, "OOOOnOOOOnnOOn" "d",
+                          &sx0_obj, &sy0_obj, &sx1_obj, &sy1_obj, &n_segs,
+                          &uy_obj, &ux_obj, &cum_obj, &start_obj, &n_rows, &n_cols,
+                          &px_obj, &py_obj, &n_cells, &dist))
+        return NULL;
+
+    Py_buffer bsx0, bsy0, bsx1, bsy1, buy, bux, bcum, bstart, bpx, bpy;
+    if (get_buf(sx0_obj, &bsx0, 0) < 0 || get_buf(sy0_obj, &bsy0, 0) < 0 ||
+        get_buf(sx1_obj, &bsx1, 0) < 0 || get_buf(sy1_obj, &bsy1, 0) < 0 ||
+        get_buf(uy_obj, &buy, 0) < 0 || get_buf(ux_obj, &bux, 0) < 0 ||
+        get_buf(cum_obj, &bcum, 0) < 0 || get_buf(start_obj, &bstart, 0) < 0 ||
+        get_buf(px_obj, &bpx, 0) < 0 || get_buf(py_obj, &bpy, 0) < 0)
+        return NULL;
+
+    const double *sx0 = (const double *)bsx0.buf;
+    const double *sy0 = (const double *)bsy0.buf;
+    const double *sx1 = (const double *)bsx1.buf;
+    const double *sy1 = (const double *)bsy1.buf;
+    const double *uy = (const double *)buy.buf;
+    const double *ux = (const double *)bux.buf;
+    const int64_t *cum = (const int64_t *)bcum.buf;
+    const int64_t *start = (const int64_t *)bstart.buf;
+    const double *px = (const double *)bpx.buf;
+    const double *py = (const double *)bpy.buf;
+
+    uint8_t *seen = (uint8_t *)calloc((size_t)(n_cells > 0 ? n_cells : 1), 1);
+    I64Vec hits = {NULL, 0, 0};
+    int oom = (!seen);
+
+    Py_BEGIN_ALLOW_THREADS
+    double d2 = dist * dist;
+    Py_ssize_t stride = n_cols + 1;
+    for (Py_ssize_t s = 0; s < n_segs && !oom; s++) {
+        double ax = sx0[s], ay = sy0[s], bx = sx1[s], by = sy1[s];
+        double miny = ay < by ? ay : by;
+        double maxy = ay < by ? by : ay;
+        Py_ssize_t r0 = lower_bound_d(uy, n_rows, miny - 2.0 * dist);
+        Py_ssize_t r1 = upper_bound_d(uy, n_rows, maxy + 2.0 * dist);
+        if (r1 <= r0) continue;
+        double west = (ax < bx ? ax : bx) - 2.0 * dist;
+        double east = (ax < bx ? bx : ax) + 2.0 * dist;
+        double dx = bx - ax, dy = by - ay;
+        if (dy != 0.0) {
+            double half = 2.0 * dist * hypot(dx, dy) / fabs(dy) + 1e-9;
+            double slope = dx / dy;
+            for (Py_ssize_t r = r0; r < r1 && !oom; r++) {
+                double xc = ax + (uy[r] - ay) * slope;
+                double lo_x = xc - half;
+                if (lo_x < west) lo_x = west;
+                double hi_x = xc + half;
+                if (hi_x > east) hi_x = east;
+                Py_ssize_t c0 = lower_bound_d(ux, n_cols, lo_x);
+                Py_ssize_t c1 = upper_bound_d(ux, n_cols, hi_x);
+                if (c1 <= c0) continue;
+                int64_t lo_i = start[r] + cum[r * stride + c0];
+                int64_t hi_i = start[r] + cum[r * stride + c1];
+                for (int64_t idx = lo_i; idx < hi_i; idx++) {
+                    if (!seen[idx] && seg_dist2_le(px[idx], py[idx], ax, ay, bx, by, d2)) {
+                        seen[idx] = 1;
+                        if (vec_push(&hits, idx) < 0) { oom = 1; break; }
+                    }
+                }
+            }
+        } else {
+            Py_ssize_t c0 = lower_bound_d(ux, n_cols, west);
+            Py_ssize_t c1 = upper_bound_d(ux, n_cols, east);
+            if (c1 > c0) {
+                for (Py_ssize_t r = r0; r < r1 && !oom; r++) {
+                    int64_t lo_i = start[r] + cum[r * stride + c0];
+                    int64_t hi_i = start[r] + cum[r * stride + c1];
+                    for (int64_t idx = lo_i; idx < hi_i; idx++) {
+                        if (!seen[idx] && seg_dist2_le(px[idx], py[idx], ax, ay, bx, by, d2)) {
+                            seen[idx] = 1;
+                            if (vec_push(&hits, idx) < 0) { oom = 1; break; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!oom && hits.len > 1) {
+        qsort(hits.data, hits.len, sizeof(int64_t), cmp_i64);
+    }
+    Py_END_ALLOW_THREADS
+
+    PyObject *ret = NULL;
+    if (oom) {
+        PyErr_NoMemory();
+    } else {
+        ret = PyBytes_FromStringAndSize(
+            (const char *)hits.data, (Py_ssize_t)(hits.len * sizeof(int64_t)));
+    }
+    free(seen);
+    free(hits.data);
+    PyBuffer_Release(&bsx0); PyBuffer_Release(&bsy0);
+    PyBuffer_Release(&bsx1); PyBuffer_Release(&bsy1);
+    PyBuffer_Release(&buy); PyBuffer_Release(&bux);
+    PyBuffer_Release(&bcum); PyBuffer_Release(&bstart);
+    PyBuffer_Release(&bpx); PyBuffer_Release(&bpy);
+    return ret;
+}
+
+/* -------------------------------------------------------------------------
+ * 16. piece_error_stats / band_error_stats: zero-alloc C99 ErrorStats
+ * ------------------------------------------------------------------------- */
+static PyObject *py_piece_error_stats(PyObject *self, PyObject *args) {
+    PyObject *vals_obj, *cb_obj, *samp_obj;
+    Py_ssize_t n_vals, n_cells, n_times;
+    if (!PyArg_ParseTuple(args, "OnOOnn",
+                          &vals_obj, &n_vals, &cb_obj, &samp_obj, &n_cells, &n_times))
+        return NULL;
+
+    Py_buffer bval, bcb, bsamp;
+    if (get_buf(vals_obj, &bval, 0) < 0 || get_buf(cb_obj, &bcb, 0) < 0 ||
+        get_buf(samp_obj, &bsamp, 0) < 0)
+        return NULL;
+
+    const int64_t *vals = (const int64_t *)bval.buf;
+    const int64_t *cb = (const int64_t *)bcb.buf;
+    const double *samp = (const double *)bsamp.buf;
+
+    double abs_sum = 0.0, signed_sum = 0.0, worst = 0.0;
+    Py_ssize_t count = 0;
+
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < n_cells; i++) {
+        int64_t b = cb[i];
+        if (b < 0 || b >= n_vals) continue;
+        double v = (double)vals[b];
+        const double *row = samp + i * n_times;
+        for (Py_ssize_t t = 0; t < n_times; t++) {
+            double e = v - row[t];
+            double ae = fabs(e);
+            abs_sum += ae;
+            signed_sum += e;
+            if (ae > worst) worst = ae;
+        }
+        count += n_times;
+    }
+    Py_END_ALLOW_THREADS
+
+    PyBuffer_Release(&bval); PyBuffer_Release(&bcb); PyBuffer_Release(&bsamp);
+    return Py_BuildValue("(dddn)", abs_sum, signed_sum, worst, count);
+}
+
+static PyObject *py_band_error_stats(PyObject *self, PyObject *args) {
+    PyObject *cb_obj, *samp_obj;
+    Py_ssize_t target_band, n_cells, n_times;
+    double val;
+    if (!PyArg_ParseTuple(args, "dOnOnn",
+                          &val, &cb_obj, &target_band, &samp_obj, &n_cells, &n_times))
+        return NULL;
+
+    Py_buffer bcb, bsamp;
+    if (get_buf(cb_obj, &bcb, 0) < 0 || get_buf(samp_obj, &bsamp, 0) < 0)
+        return NULL;
+
+    const int64_t *cb = (const int64_t *)bcb.buf;
+    const double *samp = (const double *)bsamp.buf;
+
+    double abs_sum = 0.0, signed_sum = 0.0, worst = 0.0;
+    Py_ssize_t count = 0;
+
+    Py_BEGIN_ALLOW_THREADS
+    for (Py_ssize_t i = 0; i < n_cells; i++) {
+        if (cb[i] != target_band) continue;
+        const double *row = samp + i * n_times;
+        for (Py_ssize_t t = 0; t < n_times; t++) {
+            double e = val - row[t];
+            double ae = fabs(e);
+            abs_sum += ae;
+            signed_sum += e;
+            if (ae > worst) worst = ae;
+        }
+        count += n_times;
+    }
+    Py_END_ALLOW_THREADS
+
+    PyBuffer_Release(&bcb); PyBuffer_Release(&bsamp);
+    return Py_BuildValue("(dddn)", abs_sum, signed_sum, worst, count);
+}
+
+/* -------------------------------------------------------------------------
+ * 17. poly_mask_grid: exact scanline PIP over a dense increasing (ny, nx) grid
+ *     out_mask[r * nx + c]: 0 = outside, 1 = inside, 2 = doubt (ask GEOS)
+ * ------------------------------------------------------------------------- */
+static PyObject *py_poly_mask_grid(PyObject *self, PyObject *args) {
+    PyObject *x0_obj, *y0_obj, *x1_obj, *y1_obj, *vx_obj, *vy_obj;
+    PyObject *ux_obj, *uy_obj, *out_obj;
+    Py_ssize_t n_edges, n_verts, n_rows, n_cols;
+    double edge_deg;
+
+    if (!PyArg_ParseTuple(args, "OOOOOOnnOOnndO",
+                          &x0_obj, &y0_obj, &x1_obj, &y1_obj, &vx_obj, &vy_obj,
+                          &n_edges, &n_verts,
+                          &ux_obj, &uy_obj, &n_rows, &n_cols, &edge_deg, &out_obj))
+        return NULL;
+
+    Py_buffer bx0, by0, bx1, by1, bvx, bvy, bux, buy, bout;
+    if (get_buf(x0_obj, &bx0, 0) < 0 || get_buf(y0_obj, &by0, 0) < 0 ||
+        get_buf(x1_obj, &bx1, 0) < 0 || get_buf(y1_obj, &by1, 0) < 0 ||
+        get_buf(vx_obj, &bvx, 0) < 0 || get_buf(vy_obj, &bvy, 0) < 0 ||
+        get_buf(ux_obj, &bux, 0) < 0 || get_buf(uy_obj, &buy, 0) < 0 ||
+        get_buf(out_obj, &bout, 1) < 0)
+        return NULL;
+
+    const double *x0 = (const double *)bx0.buf;
+    const double *y0 = (const double *)by0.buf;
+    const double *x1 = (const double *)bx1.buf;
+    const double *y1 = (const double *)by1.buf;
+    const double *vx = (const double *)bvx.buf;
+    const double *vy = (const double *)bvy.buf;
+    const double *ux = (const double *)bux.buf;
+    const double *uy = (const double *)buy.buf;
+    uint8_t *out = (uint8_t *)bout.buf;
+
+    Py_ssize_t total = n_rows * n_cols;
+    uint8_t *flips = (uint8_t *)calloc((size_t)(total + 1), 1);
+    if (!flips) {
+        PyBuffer_Release(&bx0); PyBuffer_Release(&by0);
+        PyBuffer_Release(&bx1); PyBuffer_Release(&by1);
+        PyBuffer_Release(&bvx); PyBuffer_Release(&bvy);
+        PyBuffer_Release(&bux); PyBuffer_Release(&buy);
+        PyBuffer_Release(&bout);
+        return PyErr_NoMemory();
+    }
+
+    Py_BEGIN_ALLOW_THREADS
+    memset(out, 0, (size_t)total);
+
+    for (Py_ssize_t e = 0; e < n_edges; e++) {
+        double ay = y0[e], by = y1[e];
+        if (ay == by) continue;
+        double lo_y = ay < by ? ay : by;
+        double hi_y = ay < by ? by : ay;
+        Py_ssize_t ra = lower_bound_d(uy, n_rows, lo_y);
+        Py_ssize_t rb = lower_bound_d(uy, n_rows, hi_y);
+        if (rb <= ra) continue;
+        double ax = x0[e], bx = x1[e];
+        double slope = (bx - ax) / (by - ay);
+        for (Py_ssize_t r = ra; r < rb; r++) {
+            double xc = ax + (uy[r] - ay) * slope;
+            Py_ssize_t cl = upper_bound_d(ux, n_cols, xc - edge_deg);
+            Py_ssize_t cr = lower_bound_d(ux, n_cols, xc + edge_deg);
+            if (cr < n_cols) {
+                flips[r * n_cols + cr] ^= 1;
+            }
+            for (Py_ssize_t c = cl; c < cr; c++) {
+                out[r * n_cols + c] = 2;
+            }
+        }
+    }
+
+    /* Corners on a row */
+    int any_on = 0;
+    for (Py_ssize_t i = 0; i < n_verts; i++) {
+        Py_ssize_t r = lower_bound_d(uy, n_rows, vy[i]);
+        if (r < n_rows && uy[r] == vy[i]) {
+            any_on = 1;
+            Py_ssize_t c0 = lower_bound_d(ux, n_cols, vx[i] - edge_deg);
+            Py_ssize_t c1 = upper_bound_d(ux, n_cols, vx[i] + edge_deg);
+            for (Py_ssize_t c = c0; c < c1; c++) {
+                out[r * n_cols + c] = 2;
+            }
+        }
+    }
+
+    /* Horizontal edges on a row */
+    if (any_on) {
+        for (Py_ssize_t e = 0; e < n_edges; e++) {
+            if (y0[e] != y1[e]) continue;
+            Py_ssize_t r = lower_bound_d(uy, n_rows, y0[e]);
+            if (r < n_rows && uy[r] == y0[e]) {
+                double lx = x0[e] < x1[e] ? x0[e] : x1[e];
+                double rx = x0[e] < x1[e] ? x1[e] : x0[e];
+                Py_ssize_t c0 = lower_bound_d(ux, n_cols, lx - edge_deg);
+                Py_ssize_t c1 = upper_bound_d(ux, n_cols, rx + edge_deg);
+                for (Py_ssize_t c = c0; c < c1; c++) {
+                    out[r * n_cols + c] = 2;
+                }
+            }
+        }
+    }
+
+    for (Py_ssize_t r = 0; r < n_rows; r++) {
+        uint8_t parity = 0;
+        Py_ssize_t row = r * n_cols;
+        for (Py_ssize_t c = 0; c < n_cols; c++) {
+            parity ^= flips[row + c];
+            if (out[row + c] != 2) {
+                out[row + c] = parity;
+            }
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    free(flips);
+    PyBuffer_Release(&bx0); PyBuffer_Release(&by0);
+    PyBuffer_Release(&bx1); PyBuffer_Release(&by1);
+    PyBuffer_Release(&bvx); PyBuffer_Release(&bvy);
+    PyBuffer_Release(&bux); PyBuffer_Release(&buy);
+    PyBuffer_Release(&bout);
+    Py_RETURN_NONE;
+}
+
 /* Module registration */
 static PyMethodDef FastMethods[] = {
     {"chamfer_distance", py_chamfer_distance, METH_VARARGS, "Exact 8-neighbour chamfer distance."},
@@ -1692,6 +2216,13 @@ static PyMethodDef FastMethods[] = {
     {"snap_grid_prefilter", py_snap_grid_prefilter, METH_VARARGS, "Sound grid feasibility pre-filter."},
     {"fit_circles_chain", py_fit_circles_chain, METH_VARARGS, "Exact DP for fit_circles."},
     {"bilinear_uniform", py_bilinear_uniform, METH_VARARGS, "Fast uniform-grid bilinear interpolation."},
+    {"points_in_poly", py_points_in_poly, METH_VARARGS, "Exact ray-casting PIP with boundary doubt flag."},
+    {"points_within_segments", py_points_within_segments, METH_VARARGS, "Exact point-to-segment distance mask."},
+    {"any_point_within_segments", py_any_point_within_segments, METH_VARARGS, "Early-exit point-to-segment distance test."},
+    {"near_lines_rows", py_near_lines_rows, METH_VARARGS, "Cells near line segments using _CellRows."},
+    {"piece_error_stats", py_piece_error_stats, METH_VARARGS, "Zero-alloc piece error statistics."},
+    {"band_error_stats", py_band_error_stats, METH_VARARGS, "Zero-alloc single-band error statistics."},
+    {"poly_mask_grid", py_poly_mask_grid, METH_VARARGS, "Exact scanline PIP over a dense rectangular grid."},
     {NULL, NULL, 0, NULL}
 };
 

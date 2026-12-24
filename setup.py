@@ -9,6 +9,11 @@ import tempfile
 
 from setuptools import Extension, setup
 
+try:
+    from setuptools.command.editable_wheel import editable_wheel as _EditableWheel
+except ImportError:  # pragma: no cover - older setuptools
+    _EditableWheel = None
+
 
 def _supports_flag(cc: str, flag: str) -> bool:
     """Return True if the C compiler accepts ``flag`` for a trivial link."""
@@ -31,6 +36,27 @@ def _supports_flag(cc: str, flag: str) -> bool:
             return False
 
 
+cmdclass: dict = {}
+if _EditableWheel is not None:
+
+    class _EditableWheelInplace(_EditableWheel):
+        """Also place the compiled extension inside ``src/areaqnh/``.
+
+        Tools that prepend ``src/`` to ``sys.path`` (such as pytest with
+        ``pythonpath = ["src", "tests"]`` or ``python tests/hardcases/run.py``)
+        bypass the PEP 660 editable finder and import directly from ``src/``.
+        Running ``build_ext --inplace`` ensures ``areaqnh._fast`` is always
+        found there as well.
+        """
+
+        def run(self) -> None:
+            super().run()
+            self.reinitialize_command("build_ext", inplace=True)
+            self.run_command("build_ext")
+
+    cmdclass["editable_wheel"] = _EditableWheelInplace
+
+
 extra_compile_args: list[str] = []
 extra_link_args: list[str] = []
 
@@ -44,6 +70,7 @@ else:
         extra_link_args.append("-fopenmp")
 
 setup(
+    cmdclass=cmdclass,
     ext_modules=[
         Extension(
             "areaqnh._fast",
@@ -52,5 +79,5 @@ setup(
             extra_link_args=extra_link_args,
             optional=True,
         )
-    ]
+    ],
 )

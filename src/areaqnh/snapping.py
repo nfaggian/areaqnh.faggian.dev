@@ -421,6 +421,7 @@ def fit_circles(
             # The same, only for points inside the outermost closed isobar: past
             # the last circle these must take the value outside the rings.
             outer_poly = shapely.make_valid(Polygon(contour_parts[members[-1]]))
+            shapely.prepare(outer_poly)
             in_scope = inside & shapely.contains_xy(outer_poly, cells_x, cells_y)
             s_hi = np.full(n_r + 1, -np.inf)
             s_lo = np.full(n_r + 1, np.inf)
@@ -476,6 +477,7 @@ def fit_circles(
         if avoid is None or avoid.is_empty:
             crosses = [False] * len(ring_km)
         else:
+            shapely.prepare(avoid)
             dx_c, dy_c = _km_to_deg(cy)
             ax0, ay0, ax1, ay1 = avoid.bounds
             # Quick lower/upper bound on scaled-km distance from (cx, cy) to avoid's bbox.
@@ -488,7 +490,7 @@ def fit_circles(
             crosses = [
                 (min_avoid_km <= km <= max_avoid_km) and memo(
                     ("fit crosses", cx, cy, km, avoid_key),
-                    lambda km=km: bool(circle_ring(cx, cy, km).intersects(avoid)),
+                    lambda km=km: bool(avoid.intersects(circle_ring(cx, cy, km))),
                 )
                 for km in ring_km
             ]
@@ -1086,6 +1088,37 @@ class _CellRows:
         return np.unique(np.concatenate(found)) if found else np.empty(0, dtype=np.int64)
 
 
+def _geom_segments(geom: BaseGeometry) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Segment endpoints ``(sx0, sy0, sx1, sy1)`` of a geometry, or ``None`` if non-finite."""
+    x0s, y0s, x1s, y1s = [], [], [], []
+    if geom is not None and not geom.is_empty:
+        for g in shapely.get_parts(geom).tolist():
+            c = shapely.get_coordinates(g)
+            if len(c) == 0:
+                continue
+            if not np.isfinite(c).all():
+                return None
+            if len(c) == 1:
+                x0s.append(c[:, 0])
+                y0s.append(c[:, 1])
+                x1s.append(c[:, 0])
+                y1s.append(c[:, 1])
+            else:
+                x0s.append(c[:-1, 0])
+                y0s.append(c[:-1, 1])
+                x1s.append(c[1:, 0])
+                y1s.append(c[1:, 1])
+    if x0s:
+        return (
+            np.ascontiguousarray(np.concatenate(x0s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(y0s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(x1s), dtype=np.float64),
+            np.ascontiguousarray(np.concatenate(y1s), dtype=np.float64),
+        )
+    empty = np.empty(0, dtype=np.float64)
+    return empty, empty, empty, empty
+
+
 def _near_lines(
     geom: BaseGeometry, x: np.ndarray, y: np.ndarray, dist: float, rows: _CellRows | None = None
 ) -> np.ndarray:
@@ -1097,9 +1130,33 @@ def _near_lines(
     With ``rows`` only the cells near where each segment crosses a row are
     looked at.
     """
+    if geom is None or geom.is_empty or x.size == 0:
+        return np.empty(0, dtype=np.int64)
+    if _fast is not None and rows is not None and rows.ok:
+        segs = _geom_segments(geom)
+        if segs is not None:
+            sx0, sy0, sx1, sy1 = segs
+            if sx0.size == 0:
+                return np.empty(0, dtype=np.int64)
+            raw = _fast.near_lines_rows(
+                sx0,
+                sy0,
+                sx1,
+                sy1,
+                int(sx0.size),
+                rows.uy,
+                rows.ux,
+                rows.cum,
+                rows.start,
+                int(rows.uy.size),
+                int(rows.ux.size),
+                np.ascontiguousarray(rows.x, dtype=np.float64),
+                np.ascontiguousarray(rows.y, dtype=np.float64),
+                int(rows.n),
+                float(dist),
+            )
+            return np.frombuffer(raw, dtype=np.int64).copy() if raw else np.empty(0, dtype=np.int64)
     near = np.zeros(x.shape, dtype=bool)
-    if geom is None or geom.is_empty:
-        return np.flatnonzero(near)
     among = rows.near(geom, dist) if rows is not None else None
     if among is not None:
         if not among.size:
@@ -1139,23 +1196,8 @@ def _part_segments(part: SplitPart) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     if hit is not None:
         return hit
     geom = part.noding if part.noding is not None else part.cutter
-    x0s, y0s, x1s, y1s = [], [], [], []
-    if geom is not None and not geom.is_empty:
-        for g in shapely.get_parts(geom).tolist():
-            c = shapely.get_coordinates(g)
-            if len(c) >= 2 and np.isfinite(c).all():
-                x0s.append(c[:-1, 0])
-                y0s.append(c[:-1, 1])
-                x1s.append(c[1:, 0])
-                y1s.append(c[1:, 1])
-    if x0s:
-        hit = (
-            np.ascontiguousarray(np.concatenate(x0s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(y0s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(x1s), dtype=np.float64),
-            np.ascontiguousarray(np.concatenate(y1s), dtype=np.float64),
-        )
-    else:
+    hit = _geom_segments(geom)
+    if hit is None:
         empty = np.empty(0, dtype=np.float64)
         hit = (empty, empty, empty, empty)
     part.memo["segs"] = hit
@@ -1167,7 +1209,7 @@ class _Face:
 
     __slots__ = (
         "geom", "fid", "box", "idx", "hmax", "lmin", "feasible", "picks", "meets", "overlap", "distance",
-        "rep", "hits",
+        "rep", "hits", "edges", "prepared",
     )
 
     def __init__(self, geom, fid):
@@ -1183,6 +1225,41 @@ class _Face:
         self.distance: dict = {}  # per band polygon: distance from the face
         self.rep = None
         self.hits: dict = {}  # per split line: its side samples in the face
+        self.edges = False  # lazy cached (x0, y0, x1, y1) or None
+        self.prepared = False
+
+    def get_edges(self):
+        """Cached polygon ring edge arrays ``(x0, y0, x1, y1)`` for C99 PIP."""
+        if self.edges is False:
+            g = self.geom
+            if g.geom_type == "Polygon" and not shapely.get_num_interior_rings(g):
+                coords = shapely.get_coordinates(g)
+                if len(coords) >= 2 and np.isfinite(coords).all():
+                    self.edges = (
+                        np.ascontiguousarray(coords[:-1, 0], dtype=np.float64),
+                        np.ascontiguousarray(coords[:-1, 1], dtype=np.float64),
+                        np.ascontiguousarray(coords[1:, 0], dtype=np.float64),
+                        np.ascontiguousarray(coords[1:, 1], dtype=np.float64),
+                    )
+                else:
+                    self.edges = None
+            elif g.geom_type in ("Polygon", "MultiPolygon"):
+                coords, ring = shapely.get_coordinates(
+                    shapely.get_rings(shapely.get_parts(g)), return_index=True
+                )
+                if len(coords) >= 2 and np.isfinite(coords).all():
+                    same = ring[1:] == ring[:-1]
+                    self.edges = (
+                        np.ascontiguousarray(coords[:-1, 0][same], dtype=np.float64),
+                        np.ascontiguousarray(coords[:-1, 1][same], dtype=np.float64),
+                        np.ascontiguousarray(coords[1:, 0][same], dtype=np.float64),
+                        np.ascontiguousarray(coords[1:, 1][same], dtype=np.float64),
+                    )
+                else:
+                    self.edges = None
+            else:
+                self.edges = None
+        return self.edges
 
     def find_cells(self, st: "_PieceState", claimed: np.ndarray) -> None:
         """Set the cells strictly inside, leaving out those ``claimed`` by other faces.
@@ -1527,11 +1604,12 @@ def straight_piece(
         side = part.memo.get("side points")
         if side is None:
             xs, ys = _side_points(part.cutter, eps)
-            pts = shapely.points(xs, ys) if xs.size else np.empty(0, dtype=object)
-            box = (xs.min(), ys.min(), xs.max(), ys.max()) if xs.size else None
-            side = part.memo["side points"] = (pts, box, next(_SIDE_IDS), xs, ys)
+            xs = np.ascontiguousarray(xs, dtype=np.float64)
+            ys = np.ascontiguousarray(ys, dtype=np.float64)
+            box = (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())) if xs.size else None
+            side = part.memo["side points"] = (xs.size, box, next(_SIDE_IDS), xs, ys)
         samples.append(side)
-    sizes = [len(side[0]) for side in samples]
+    sizes = [side[0] for side in samples]
     got = np.full(sum(sizes), -1)
     if got.size:
         # Which samples each face holds is kept per face and line. When no
@@ -1541,17 +1619,15 @@ def straight_piece(
         found = [-1] * got.size
         at = 0
         offsets = []
-        for (pts, box, sid, xs, ys), size in zip(samples, sizes):
+        for (sz, box, sid, xs, ys), size in zip(samples, sizes):
             if size:
-                offsets.append((pts, box, sid, at, xs, ys))
+                offsets.append((sz, box, sid, at, xs, ys))
             at += size
         for i, face in enumerate(faces):
             hits = face.hits
             missing = [o for o in offsets if o[2] not in hits]
             if missing:
                 # One test for the samples of every line not yet looked at.
-                if not hits:
-                    shapely.prepare(face.geom)  # fast predicates; the geometry is unchanged
                 fb = face.box
                 near = [
                     o for o in missing
@@ -1560,16 +1636,31 @@ def straight_piece(
                 for o in missing:
                     hits[o[2]] = None
                 if near:
-                    inside = shapely.intersects_xy(
-                        face.geom,
-                        near[0][4] if len(near) == 1 else np.concatenate([o[4] for o in near]),
-                        near[0][5] if len(near) == 1 else np.concatenate([o[5] for o in near]),
-                    )
-                    held = inside.nonzero()[0].tolist()
+                    px = near[0][4] if len(near) == 1 else np.ascontiguousarray(np.concatenate([o[4] for o in near]))
+                    py = near[0][5] if len(near) == 1 else np.ascontiguousarray(np.concatenate([o[5] for o in near]))
+                    edges = face.get_edges() if _fast is not None else None
+                    if edges is not None:
+                        ex0, ey0, ex1, ey1 = edges
+                        st_arr = np.empty(px.size, dtype=np.int8)
+                        _fast.points_in_poly(
+                            ex0, ey0, ex1, ey1, int(ex0.size), px, py, int(px.size), st_arr, float(EDGE_DEG)
+                        )
+                        doubt = np.flatnonzero(st_arr < 0)
+                        if doubt.size:
+                            if not face.prepared:
+                                shapely.prepare(face.geom)
+                                face.prepared = True
+                            st_arr[doubt] = shapely.intersects_xy(face.geom, px[doubt], py[doubt]).astype(np.int8)
+                        held = np.flatnonzero(st_arr > 0).tolist()
+                    else:
+                        if not face.prepared:
+                            shapely.prepare(face.geom)
+                            face.prepared = True
+                        held = shapely.intersects_xy(face.geom, px, py).nonzero()[0].tolist()
                     if held:
                         lo, n = 0, 0
                         for o in near:
-                            hi = lo + len(o[0])
+                            hi = lo + o[0]
                             m = n
                             while m < len(held) and held[m] < hi:
                                 m += 1
@@ -1590,7 +1681,9 @@ def straight_piece(
             # own "intersects" query, which prepares every point first.
             got[:] = -1
             face_geoms = np.array([f.geom for f in faces], dtype=object)
-            sample_pts = np.concatenate([side[0] for side in samples])
+            sample_pts = np.concatenate([
+                shapely.points(side[3], side[4]) if side[0] else np.empty(0, dtype=object) for side in samples
+            ])
             which, hit = shapely.STRtree(face_geoms).query(sample_pts)
             ok = shapely.intersects(face_geoms[hit], sample_pts[which])
             which, hit = which[ok], hit[ok]

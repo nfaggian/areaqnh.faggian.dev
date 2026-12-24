@@ -73,34 +73,43 @@ def plan(
     rest = bands[-1].value
     cutters = getattr(piece, "part_cutters", None) or {}
 
-    def bounds(near, ln) -> bool:
+    def bounds(face, box, near_box, ln) -> bool:
         # A straight split line is matched by where it cuts the area (it may
         # run on past its end corners); an isobar by the line itself.
         cut = cutters.get(ln.wkb, ln)
-        if cache is None or cut is ln:
-            return cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
-        key = (id(near), id(cut))
-        hit = cache.get(key)
-        if hit is None:
+        if cache is not None and cut is not ln:
+            key = (id(face), id(cut))
+            hit = cache.get(key)
+            if hit is not None:
+                return hit[2]
+        cb = cut.bounds
+        if not cb or cb[0] > box[2] + 1e-6 or cb[2] < box[0] - 1e-6 or cb[1] > box[3] + 1e-6 or cb[3] < box[1] - 1e-6:
+            ok = False
+        elif cut.length <= 0:
+            ok = False
+        else:
+            near = near_box[0]
+            if near is None:
+                near = near_box[0] = face.buffer(1e-6)
+            ok = near.intersection(cut).length > 0.5 * cut.length
+        if cache is not None and cut is not ln:
             # The entry holds both objects, so their ids stay theirs.
-            hit = cache[key] = (
-                near, cut, cut.length > 0 and near.intersection(cut).length > 0.5 * cut.length
-            )
-        return hit[2]
+            cache[(id(face), id(cut))] = (face, cut, ok)
+        return ok
 
     def regions(polygon):
-        """Each separate region of a band, with the region grown a little."""
+        """Each separate region of a band, with its bounds and lazy buffer."""
         if cache is None:
-            return [(face, face.buffer(1e-6)) for face in faces(polygon)]
+            return [(face, face.bounds, [None]) for face in faces(polygon)]
         hit = cache.get(id(polygon))
         if hit is None:
-            hit = cache[id(polygon)] = (polygon, [(face, face.buffer(1e-6)) for face in faces(polygon)])
+            hit = cache[id(polygon)] = (polygon, [(face, face.bounds, [None]) for face in faces(polygon)])
         return hit[1]
 
     for j, band in enumerate(bands[:-1]):
         candidates = (_line_parts(lines[j - 1]) if j else []) + _line_parts(lines[j])
-        for face, near in regions(band.polygon):
-            mine = [ln for ln in candidates if bounds(near, ln)]
+        for face, box, near_box in regions(band.polygon):
+            mine = [ln for ln in candidates if bounds(face, box, near_box, ln)]
             if not mine:
                 unwritten.append((face, band.value, rest))
             elif len(mine) > 1:

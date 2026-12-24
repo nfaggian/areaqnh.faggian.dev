@@ -28,7 +28,7 @@ from .bands import (
     feasible_interval,
     preferred_value,
 )
-from .geometry import band_polygons, boundary_lines, is_closed, refine, refine_axis
+from .geometry import band_polygons, boundary_lines, is_closed, poly_mask_grid, refine, refine_axis
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 
 try:
@@ -306,7 +306,7 @@ class _AreaGrid:
             self.y = refine_axis(sub_lat, factor)
             self.xx, self.yy = np.meshgrid(self.x, self.y)
             grown = area.polygon.buffer(0.5 * max(dx, dy) + 1e-9)
-            inside = shapely.contains_xy(grown, self.xx, self.yy)
+            inside = poly_mask_grid(grown, self.x, self.y)
             with _GRID_MASK_LOCK:
                 if len(_GRID_MASK_CACHE) > 256:
                     _GRID_MASK_CACHE.clear()
@@ -420,7 +420,29 @@ class _AreaGrid:
             in_box = (x >= ax0 - 1e-4) & (x <= ax1 + 1e-4) & (y >= ay0 - 1e-4) & (y <= ay1 + 1e-4)
             x, y = x[in_box], y[in_box]
         if x.size:
-            near = shapely.dwithin(shapely.points(x, y), along, 1e-4)
+            near = None
+            if _fast is not None and along.geom_type in ("LineString", "MultiLineString"):
+                from .snapping import _geom_segments
+
+                segs = _geom_segments(along)
+                if segs is not None and segs[0].size > 0:
+                    sx0, sy0, sx1, sy1 = segs
+                    mask_u8 = np.empty(x.size, dtype=np.uint8)
+                    _fast.points_within_segments(
+                        np.ascontiguousarray(x, dtype=np.float64),
+                        np.ascontiguousarray(y, dtype=np.float64),
+                        int(x.size),
+                        sx0,
+                        sy0,
+                        sx1,
+                        sy1,
+                        int(sx0.size),
+                        mask_u8,
+                        1e-4,
+                    )
+                    near = mask_u8.astype(bool)
+            if near is None:
+                near = shapely.dwithin(shapely.points(x, y), along, 1e-4)
             x, y = x[near], y[near]
         if x.size:
             if not self.no_low_ground:
@@ -444,16 +466,8 @@ class _AreaGrid:
                     self._rows = (_CellRows(x[order], y[order]), where[order])
         return self._rows
 
-    def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
-        """What ``worst(polygon, value, start, end, along) > limit`` comes to, apart from ``along``.
-
-        ``(True, None)`` when a sample point inside is out by more than
-        ``limit``; otherwise ``(False, points)`` with the low-level points
-        just inside the edges that are out by more than ``limit`` (``None``
-        for none): the answer is then whether one of them is within 1e-4 of
-        the lines. Each point is tested as :meth:`worst` tests it. ``None``
-        when a value is not a number (use :meth:`worst`).
-        """
+    def _beyond_xy(self, polygon: BaseGeometry, value: float, start, end, limit: float):
+        """Like :meth:`beyond`, returning raw ``(x, y)`` arrays instead of Shapely points."""
         if polygon.is_empty:
             return False, None
         worst = self.worst(polygon, value, start, end)
@@ -472,7 +486,27 @@ class _AreaGrid:
         if np.isnan(e).any():
             return None
         out = e > limit
-        return False, (shapely.points(x[out], y[out]) if out.any() else None)
+        if not out.any():
+            return False, None
+        return False, (
+            np.ascontiguousarray(x[out], dtype=np.float64),
+            np.ascontiguousarray(y[out], dtype=np.float64),
+        )
+
+    def beyond(self, polygon: BaseGeometry, value: float, start, end, limit: float):
+        """What ``worst(polygon, value, start, end, along) > limit`` comes to, apart from ``along``.
+
+        ``(True, None)`` when a sample point inside is out by more than
+        ``limit``; otherwise ``(False, points)`` with the low-level points
+        just inside the edges that are out by more than ``limit`` (``None``
+        for none): the answer is then whether one of them is within 1e-4 of
+        the lines. Each point is tested as :meth:`worst` tests it. ``None``
+        when a value is not a number (use :meth:`worst`).
+        """
+        got = self._beyond_xy(polygon, value, start, end, limit)
+        if got is None or got[1] is None:
+            return got
+        return False, shapely.points(got[1][0], got[1][1])
 
     def _edge_points(self, polygon: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
         """Points just inside ``polygon``'s edges, ``EDGE_SAMPLES`` per grid step."""
@@ -1404,11 +1438,23 @@ def _snap_parts(
             # a band that holds the same cells at the same value as one met
             # before has the same sums.
             errors = ErrorStats()
+            cb_arr = np.ascontiguousarray(out.cell_band, dtype=np.int64) if _fast is not None else None
+            samp_c = (
+                np.ascontiguousarray(samples[:, None] if samples.ndim == 1 else samples, dtype=np.float64)
+                if _fast is not None
+                else None
+            )
             for j, (v, held) in enumerate(zip(out.values, out.band_cells)):
                 stats = band_errors.get((held, v))
                 if stats is None:
-                    sel = out.cell_band == j
-                    stats = band_errors[(held, v)] = ErrorStats.of(v - samples[sel]) if sel.any() else False
+                    if _fast is not None and samp_c.size > 0:
+                        a_s, s_s, wst, cnt = _fast.band_error_stats(
+                            float(v), cb_arr, int(j), samp_c, int(samp_c.shape[0]), int(samp_c.shape[1])
+                        )
+                        stats = band_errors[(held, v)] = ErrorStats(a_s, s_s, wst, int(cnt)) if cnt > 0 else False
+                    else:
+                        sel = out.cell_band == j
+                        stats = band_errors[(held, v)] = ErrorStats.of(v - samples[sel]) if sel.any() else False
                 if stats:
                     errors = errors + stats
         score = Score([cx], errors).total(w)
@@ -1421,25 +1467,60 @@ def _snap_parts(
             # Out between the sample points, along a split line? What does
             # not depend on the lines is kept for each band polygon and value.
             along = None
+            along_segs = None
             for poly, v in zip(out.polygons, out.values):
                 key = (id(poly), v)
                 if key not in edge_cache:
-                    edge_cache[key] = (poly, grid.beyond(poly, v, piece.start, piece.end, tol + 1e-9))
+                    edge_cache[key] = (poly, grid._beyond_xy(poly, v, piece.start, piece.end, tol + 1e-9))
                 got = edge_cache[key][1]
                 if got is not None and got[1] is None:
                     if got[0]:
                         return None
                     continue
-                if along is None:
-                    along = shapely.unary_union([p.cutter for p in out.parts])
                 if got is None:
+                    if along is None:
+                        along = shapely.unary_union([p.cutter for p in out.parts])
                     if grid.worst(poly, v, piece.start, piece.end, along) > tol + 1e-9:
                         return None
-                elif not along.is_empty and shapely.dwithin(got[1], along, 1e-4).any():
-                    return None
+                elif _fast is not None:
+                    if along_segs is None:
+                        from .snapping import _geom_segments
+
+                        segs_list = []
+                        for p in out.parts:
+                            cs = p.memo.get("cutter_segs")
+                            if cs is None:
+                                cs = p.memo["cutter_segs"] = _geom_segments(p.cutter)
+                            if cs is not None and cs[0].size:
+                                segs_list.append(cs)
+                        if segs_list:
+                            if len(segs_list) == 1:
+                                along_segs = segs_list[0]
+                            else:
+                                along_segs = (
+                                    np.ascontiguousarray(np.concatenate([s[0] for s in segs_list]), dtype=np.float64),
+                                    np.ascontiguousarray(np.concatenate([s[1] for s in segs_list]), dtype=np.float64),
+                                    np.ascontiguousarray(np.concatenate([s[2] for s in segs_list]), dtype=np.float64),
+                                    np.ascontiguousarray(np.concatenate([s[3] for s in segs_list]), dtype=np.float64),
+                                )
+                        else:
+                            along_segs = False
+                    if along_segs is not False:
+                        ex, ey = got[1]
+                        sx0, sy0, sx1, sy1 = along_segs
+                        if _fast.any_point_within_segments(
+                            ex, ey, int(ex.size), sx0, sy0, sx1, sy1, int(sx0.size), 1e-4
+                        ):
+                            return None
+                else:
+                    if along is None:
+                        along = shapely.unary_union([p.cutter for p in out.parts])
+                    if not along.is_empty and shapely.dwithin(shapely.points(got[1][0], got[1][1]), along, 1e-4).any():
+                        return None
         why[0] = None
         return score, (issued, list(out.lines), labels, texts, cutters)
 
+    avoid_cache: dict = {}
     for shapes, modes in tiers:
         best, best_score, best_args = None, None, None
         for simplify_deg, max_points in shapes:
@@ -1455,9 +1536,15 @@ def _snap_parts(
                         )
                         if open_parts is None:
                             continue
-                        avoid = shapely.unary_union(
-                            [shapely.intersection(p.noding, zone) for p in open_parts]
-                        ) if open_parts else None
+                        if open_parts:
+                            akey = tuple(id(p) for p in open_parts)
+                            avoid = avoid_cache.get(akey)
+                            if avoid is None:
+                                avoid = avoid_cache[akey] = shapely.unary_union(
+                                    [shapely.intersection(p.noding, zone) for p in open_parts]
+                                )
+                        else:
+                            avoid = None
                         got_fit = fit_circles(
                             contour_parts, polys, values, cells_x, cells_y,
                             cells_hi, cells_lo, tol, max_diff, area, points, radius,
@@ -1599,8 +1686,12 @@ def _touches(a: BaseGeometry, b: BaseGeometry) -> bool:
     hit = _touch_cache.get((id(a), id(b)))
     if hit is not None:
         return hit[2]
-    grown, gb = _grown(a)
+    ab = a.bounds
     bb = b.bounds
+    pad = 2.0 * _TOUCH_BUFFER
+    if not ab or not bb or bb[0] > ab[2] + pad or bb[2] < ab[0] - pad or bb[1] > ab[3] + pad or bb[3] < ab[1] - pad:
+        return False
+    grown, gb = _grown(a)
     # Disjoint bounding boxes cannot intersect: same answer, no GEOS call.
     if bb[0] > gb[2] or bb[2] < gb[0] or bb[1] > gb[3] or bb[3] < gb[1]:
         out = False
@@ -1661,8 +1752,21 @@ def _bands_union(piece: Piece) -> tuple[BaseGeometry, BaseGeometry]:
 def _touching_pieces(pieces: list[Piece], pi: int) -> list[int]:
     out = []
     geom = _bands_union(pieces[pi])[1]
+    gb = geom.bounds
     for n, p in enumerate(pieces):
         if n != pi and _overlaps(p, pieces[pi]) and p.bands:
+            # Quick bbox reject before computing unary_union on non-adjacent areas.
+            if not any(
+                not b.polygon.is_empty
+                and not (
+                    b.polygon.bounds[0] > gb[2]
+                    or b.polygon.bounds[2] < gb[0]
+                    or b.polygon.bounds[1] > gb[3]
+                    or b.polygon.bounds[3] < gb[1]
+                )
+                for b in p.bands
+            ):
+                continue
             other = _bands_union(p)[0]
             key = ("meets", id(geom), id(other))
             hit = _union_cache.get(key)

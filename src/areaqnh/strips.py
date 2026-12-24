@@ -45,7 +45,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from .bands import Band, feasible_interval
-from .geometry import Gazetteer, format_point
+from .geometry import Gazetteer, format_point, poly_mask_grid
 from .snapping import NM_KM, SplitPart, _faces, _km_to_deg, _open_cutter, circle_text
 
 try:
@@ -238,7 +238,7 @@ def _fine_points(grid, step: float, detail: int = 1):
             dy = float(abs(grid.y[1] - grid.y[0])) if grid.y.size > 1 else 0.01
             margin = math.hypot(dx, dy)
             keep = grid.cells if grid.no_low_ground else (
-                grid.low & shapely.contains_xy(grid.area.polygon.buffer(margin + 1.0 / 60), grid.xx, grid.yy)
+                grid.low & poly_mask_grid(grid.area.polygon.buffer(margin + 1.0 / 60), grid.x, grid.y)
             )
             xx = np.ascontiguousarray(grid.xx[keep], dtype=np.float64)
             yy = np.ascontiguousarray(grid.yy[keep], dtype=np.float64)
@@ -246,11 +246,10 @@ def _fine_points(grid, step: float, detail: int = 1):
             x = np.linspace(grid.x[0], grid.x[-1], (grid.x.size - 1) * f + 1)
             y = np.linspace(grid.y[0], grid.y[-1], (grid.y.size - 1) * f + 1)
             margin = math.hypot(float(abs(x[1] - x[0])), float(abs(y[1] - y[0])))
-            xx, yy = np.meshgrid(x, y)
-            xx, yy = xx.ravel(), yy.ravel()
-            keep = shapely.contains_xy(grid.area.polygon.buffer(margin + 1.0 / 60), xx, yy)
-            xx, yy = xx[keep], yy[keep]
-            if not grid.no_low_ground:
+            keep = poly_mask_grid(grid.area.polygon.buffer(margin + 1.0 / 60), x, y)
+            jj, ii = np.nonzero(keep)
+            xx, yy = x[ii], y[jj]
+            if not grid.no_low_ground and xx.size:
                 low = grid._at(grid.elev, xx, yy) < grid.low_level_ft
                 xx, yy = xx[low], yy[low]
             xx = np.ascontiguousarray(xx, dtype=np.float64)
@@ -467,7 +466,7 @@ def _plans(fam: _Family, f_cells, hi, lo, mid, margin_deg, nb_lo, nb_hi, tol, ma
     V = _value_axis(H, L, tol, max_diff)
     if V is None:
         return []
-    if (np.ceil(H - tol - 1e-9) > np.floor(L + tol + 1e-9)).any():
+    if (np.maximum(np.ceil(H - tol - 1e-9), nb_lo) > np.minimum(np.floor(L + tol + 1e-9), nb_hi)).any():
         return []  # a place between two lines that no whole value fits: no strips this way
     n_all = max(float(count.sum()), 1.0)
     out, seen = [], set()
@@ -768,10 +767,36 @@ def strip_piece(
             nb_r = neighbour_bounds(ring_fam)
             m_r = (margin + ring_fam.slack) * ring_fam.margin_scale
             tables = {}
+
+            def get_ring_table(ring_mode):
+                if ring_mode not in tables:
+                    tables[ring_mode] = _strip_table(
+                        *ring_stats, *nb_r, tol, max_diff, ring_mode, V, n_all
+                    )
+                return tables[ring_mode]
+
             for nm in NESTED_RADII_NM:
                 if nm not in ring_fam.nm:
                     continue
                 k = ring_fam.nm.index(nm) + 1  # circles drawn; the last is the outermost
+                # Precompute which (free, step_hpa) ring tables actually reach radius k.
+                active = []
+                for free in (True, False):
+                    for step_hpa in range(max_diff, 0, -1):
+                        mode = ("ladder", step_hpa)
+                        ring_mode = ("up",) if free else mode
+                        dp_r, arg_r = get_ring_table(ring_mode)
+                        row = dp_r[k]
+                        if not np.isfinite(row).any():
+                            continue
+                        bonus = np.full(V.size, np.inf)
+                        for d in range(1, max_diff + 1) if free else (step_hpa,):
+                            bonus[d:] = np.minimum(bonus[d:], row[:-d])
+                            if not free:
+                                bonus[:-d] = np.minimum(bonus[:-d], row[d:])
+                        active.append((free, step_hpa, mode, ring_mode, dp_r, arg_r, row, bonus))
+                if not active:
+                    continue
                 radius = ring_fam.levels[k - 1]
                 outside = f_r > radius - m_r
                 if not outside.any():
@@ -784,7 +809,7 @@ def strip_piece(
                         line_fam, lf_proj[outside], o_hi, o_lo, o_mid, margin
                     )
                     if (np.ceil(H - tol - 1e-9) > np.floor(L + tol + 1e-9)).any():
-                        continue  # some slab admits no whole value: skip all 10 DP modes
+                        continue  # some slab admits no whole value: skip all DP modes
                     levels = np.asarray(line_fam.levels)
                     at = float(line_fam.f(ring_fam.cx, ring_fam.cy))
                     reach = radius * math.hypot(ring_fam.dx * line_fam.nx, ring_fam.dy * line_fam.ny)
@@ -797,50 +822,37 @@ def strip_piece(
                     nb_l = neighbour_bounds(
                         line_fam, keep=lambda x, y: ring_fam.f(x, y) > radius - m_r
                     )
+                    if (
+                        np.maximum(np.ceil(H - tol - 1e-9), nb_l[0])
+                        > np.minimum(np.floor(L + tol + 1e-9), nb_l[1])
+                    ).any():
+                        continue
                     # The values of the circles and of the lines must fit
                     # together (strips next to each other carry consecutive
                     # values of the piece). Either the circles fall freely
                     # towards the low from a strip that is the lowest of
                     # the lines, or both climb the same ladder of values.
-                    for free in (True, False):
-                        for step_hpa in range(max_diff, 0, -1):
-                            mode = ("ladder", step_hpa)
-                            ring_mode = ("up",) if free else mode
-                            if ring_mode not in tables:
-                                tables[ring_mode] = _strip_table(
-                                    *ring_stats, *nb_r, tol, max_diff, ring_mode, V, n_all
-                                )
-                            dp_r, arg_r = tables[ring_mode]
-                            row = dp_r[k]
-                            if not np.isfinite(row).any():
-                                continue
-                            # The value of the strip the circles sit in, from
-                            # that of the outermost ring.
-                            bonus = np.full(V.size, np.inf)
-                            for d in range(1, max_diff + 1) if free else (step_hpa,):
-                                bonus[d:] = np.minimum(bonus[d:], row[:-d])
-                                if not free:
-                                    bonus[:-d] = np.minimum(bonus[:-d], row[d:])
-                            dp, arg = _strip_table(
-                                H, L, count, total, *nb_l, tol, max_diff, mode, V, n_all, block=(a, b, bonus)
-                            )
-                            if not np.isfinite(dp[-1]).any():
-                                continue
-                            vi = int(np.argmin(dp[-1]))
-                            cuts, values = _trace(dp, arg, V, mode, max_diff, H.size, vi)
-                            host = next(t for t, c in enumerate(cuts) if c > a)
-                            if free and min(values) < values[host]:
-                                continue  # a line strip lower than the circles' strip
-                            at_host = int(values[host] - V[0])
-                            steps = [-d for d in range(1, max_diff + 1)] if free else [-step_hpa, step_hpa]
-                            ends = [at_host + d for d in steps if 0 <= at_host + d < V.size]
-                            last = min(ends, key=lambda e: (row[e], e))
-                            rcuts, rvalues = _trace(dp_r, arg_r, V, ring_mode, max_diff, k, last)
-                            bands = len(set(values) | set(rvalues))
-                            cost = bands + float(dp[-1, vi]) - int(dp[-1, vi])
-                            plans.append(
-                                (cost, len(plans), (ring_fam, rcuts, rvalues, line_fam, cuts, values, host), None)
-                            )
+                    for free, step_hpa, mode, ring_mode, dp_r, arg_r, row, bonus in active:
+                        dp, arg = _strip_table(
+                            H, L, count, total, *nb_l, tol, max_diff, mode, V, n_all, block=(a, b, bonus)
+                        )
+                        if not np.isfinite(dp[-1]).any():
+                            continue
+                        vi = int(np.argmin(dp[-1]))
+                        cuts, values = _trace(dp, arg, V, mode, max_diff, H.size, vi)
+                        host = next(t for t, c in enumerate(cuts) if c > a)
+                        if free and min(values) < values[host]:
+                            continue  # a line strip lower than the circles' strip
+                        at_host = int(values[host] - V[0])
+                        steps = [-d for d in range(1, max_diff + 1)] if free else [-step_hpa, step_hpa]
+                        ends = [at_host + d for d in steps if 0 <= at_host + d < V.size]
+                        last = min(ends, key=lambda e: (row[e], e))
+                        rcuts, rvalues = _trace(dp_r, arg_r, V, ring_mode, max_diff, k, last)
+                        bands = len(set(values) | set(rvalues))
+                        cost = bands + float(dp[-1, vi]) - int(dp[-1, vi])
+                        plans.append(
+                            (cost, len(plans), (ring_fam, rcuts, rvalues, line_fam, cuts, values, host), None)
+                        )
         return first_drawn(plans)
 
     def line_families(detail: int):

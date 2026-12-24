@@ -14,7 +14,75 @@ from contourpy import FillType, LineType, contour_generator
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+try:
+    from . import _fast
+except ImportError:  # pragma: no cover - pure-Python fallback
+    _fast = None
+
 EARTH_RADIUS_KM = 6371.0
+
+
+def poly_mask_grid(geom: BaseGeometry, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Exact ``shapely.contains_xy(geom, xx, yy)`` on a regular 2D grid ``(y, x)``.
+
+    Uses the C99 scanline rasteriser when available (handling both increasing
+    and decreasing axes) and delegates only the tiny set of points within
+    ``1e-9`` degrees of an edge or vertex to GEOS.
+    """
+    ny, nx = y.size, x.size
+    if ny == 0 or nx == 0 or geom.is_empty:
+        return np.zeros((ny, nx), dtype=bool)
+    if _fast is not None and geom.geom_type in ("Polygon", "MultiPolygon") and ny * nx >= 256:
+        flip_x = nx > 1 and bool(x[0] > x[-1])
+        flip_y = ny > 1 and bool(y[0] > y[-1])
+        ux = np.ascontiguousarray(x[::-1] if flip_x else x, dtype=np.float64)
+        uy = np.ascontiguousarray(y[::-1] if flip_y else y, dtype=np.float64)
+        x_ok = nx < 2 or bool(np.all(np.diff(ux) > 0.0))
+        y_ok = ny < 2 or bool(np.all(np.diff(uy) > 0.0))
+        if x_ok and y_ok:
+            if geom.geom_type == "Polygon" and not shapely.get_num_interior_rings(geom):
+                coords = shapely.get_coordinates(geom)
+                x0, y0, x1, y1 = coords[:-1, 0], coords[:-1, 1], coords[1:, 0], coords[1:, 1]
+            else:
+                coords, ring = shapely.get_coordinates(
+                    shapely.get_rings(shapely.get_parts(geom)), return_index=True
+                )
+                same = ring[1:] == ring[:-1]
+                x0 = coords[:-1, 0][same]
+                y0 = coords[:-1, 1][same]
+                x1 = coords[1:, 0][same]
+                y1 = coords[1:, 1][same]
+            if len(coords) > 0 and np.isfinite(coords).all():
+                raw = np.empty((ny, nx), dtype=np.uint8)
+                _fast.poly_mask_grid(
+                    np.ascontiguousarray(x0, dtype=np.float64),
+                    np.ascontiguousarray(y0, dtype=np.float64),
+                    np.ascontiguousarray(x1, dtype=np.float64),
+                    np.ascontiguousarray(y1, dtype=np.float64),
+                    np.ascontiguousarray(coords[:, 0], dtype=np.float64),
+                    np.ascontiguousarray(coords[:, 1], dtype=np.float64),
+                    int(x0.size),
+                    int(coords.shape[0]),
+                    ux,
+                    uy,
+                    int(ny),
+                    int(nx),
+                    1e-9,
+                    raw,
+                )
+                doubt_r, doubt_c = np.nonzero(raw == 2)
+                if doubt_r.size:
+                    raw[doubt_r, doubt_c] = shapely.contains_xy(
+                        geom, ux[doubt_c], uy[doubt_r]
+                    ).astype(np.uint8)
+                mask = raw.astype(bool)
+                if flip_y:
+                    mask = mask[::-1, :]
+                if flip_x:
+                    mask = mask[:, ::-1]
+                return np.ascontiguousarray(mask)
+    xx, yy = np.meshgrid(x, y)
+    return shapely.contains_xy(geom, xx, yy)
 
 
 def cell_mask(polygon: BaseGeometry, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
@@ -27,8 +95,7 @@ def cell_mask(polygon: BaseGeometry, lon: np.ndarray, lat: np.ndarray) -> np.nda
     dx = float(np.abs(np.diff(lon)).min()) if lon.size > 1 else 0.0
     dy = float(np.abs(np.diff(lat)).min()) if lat.size > 1 else 0.0
     grown = polygon.buffer(0.5 * max(dx, dy) + 1e-9)
-    xx, yy = np.meshgrid(lon, lat)
-    return shapely.contains_xy(grown, xx, yy)
+    return poly_mask_grid(grown, lon, lat)
 
 
 def _polygons_from_filled(points: list, offsets: list) -> BaseGeometry:
@@ -38,9 +105,14 @@ def _polygons_from_filled(points: list, offsets: list) -> BaseGeometry:
         rings = [r for r in rings if len(r) >= 4]
         if not rings:
             continue
-        parts.append(shapely.make_valid(Polygon(rings[0], rings[1:])))
+        p = Polygon(rings[0], rings[1:])
+        if not p.is_valid:
+            p = shapely.make_valid(p)
+        parts.append(p)
     if not parts:
         return Polygon()
+    if len(parts) == 1:
+        return parts[0]
     return shapely.unary_union(parts)
 
 
@@ -63,7 +135,13 @@ def band_polygons(
     for lower, upper in zip(edges[:-1], edges[1:]):
         points, offsets = gen.filled(lower, upper)
         region = _polygons_from_filled(points, offsets)
-        out.append(polygonal(shapely.make_valid(region.intersection(area))))
+        if region.is_empty:
+            out.append(Polygon())
+            continue
+        inter = region.intersection(area)
+        if not inter.is_valid:
+            inter = shapely.make_valid(inter)
+        out.append(polygonal(inter))
     return out
 
 

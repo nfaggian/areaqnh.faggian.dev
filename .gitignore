@@ -4,3 +4,6 @@ __pycache__/
 .pytest_cache/
 dist/
 examples/output/
+build/
+src/areaqnh/*.so
+src/areaqnh/*.pyd
