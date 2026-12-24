@@ -1,15 +1,17 @@
 """The local web page: ``areaqnh serve``, then open http://127.0.0.1:8000.
 
 A standard-library HTTP server for the static page in ``areaqnh/static`` and
-one endpoint, ``POST /api/solve``. It solves the live ECMWF forecast, a past
-event or a made-up scenario, and answers with the messages, the band polygons,
-the map layers and the verification report.
+``POST /api/solve``, which solves the live ECMWF forecast, a past event or a
+made-up scenario and answers with the messages, the band polygons, the map
+layers and the verification report. ``/api/examples`` and ``/api/scenarios``
+list the events and scenarios.
 
 A request that accepts ``application/x-ndjson`` gets the same answer with
 progress on the way: one JSON object a line as things happen (see
 :mod:`areaqnh.progress`), then ``{"event": "result", "data": ...}`` or
 ``{"event": "error", "error": ..., "stage": ...}`` as the last line. Each
-request has its own solve, stopped when its client goes away.
+request has its own solve, and one that reports progress stops when its client
+goes away.
 """
 
 from __future__ import annotations

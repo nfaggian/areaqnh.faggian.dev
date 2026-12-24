@@ -2,11 +2,12 @@
 
 ECMWF IFS open data (the default forecast)
     The deterministic forecast, fetched by byte range with the
-    ``ecmwf-opendata`` client: ``msl``, ``sp`` and ``2t`` only, 3-hourly to
-    144 h, on a 0.25 or 0.1 degree grid. CC BY 4.0, © ECMWF. See
-    :mod:`.ecmwf` for the fields and :mod:`.ecmwf_download` for the fetching.
-    The Bureau of Meteorology doesn't publish its own forecast pressure
-    openly (ACCESS output is for paid Registered Users).
+    ``ecmwf-opendata`` client: ``msl``, ``sp`` and ``2t`` only (and the
+    terrain height ``z`` on the 0.1 degree grid), 3-hourly to 144 h, on a 0.25
+    or 0.1 degree grid. CC BY 4.0, © ECMWF. See :mod:`.ecmwf` for the fields
+    and :mod:`.ecmwf_download` for the fetching. The Bureau of Meteorology
+    doesn't publish its own forecast pressure openly (ACCESS output is for
+    paid Registered Users).
 
 Open-Meteo (an alternative forecast)
     ECMWF IFS HRES through Open-Meteo's API, hourly. CC BY 4.0, free for

@@ -4,7 +4,7 @@ Copyright 2026 Nathan Faggian
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This repository includes data and code from others, under their own terms.
-docs/data.md says how each was changed.
+docs/data.md says where the data comes from.
 
 Data
   ECMWF IFS open data, (c) ECMWF, CC BY 4.0, cropped, converted and rounded:
@@ -15,6 +15,9 @@ Data
     Administration; GMTED2010 and SRTM, courtesy of the U.S. Geological Survey
   OurAirports, public domain: src/areaqnh/data/au_points.csv
   Natural Earth, public domain: src/areaqnh/static/basemap.json
+  Area QNH zones, traced by eye from the map in the Bureau of Meteorology's
+    Area QNH note (map (c) Bureau of Meteorology 2017):
+    src/areaqnh/data/area_qnh_zones.geojson
 
 Code and fonts, in src/areaqnh/static/
   Leaflet, BSD 2-Clause: LEAFLET-LICENSE.txt

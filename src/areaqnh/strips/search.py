@@ -414,9 +414,8 @@ def _ring_choices(ring_table, n_rings: int, max_diff: int) -> list[_Rings]:
 def _fine_points(grid: AreaGrid, detail: int) -> tuple[np.ndarray, np.ndarray, float]:
     """Low-level points on a finer lattice than the sample points, and the lattice's diagonal.
 
-    A twelfth of a grid step apart on a grid of a fifth of a degree or
-    coarser, as finely as split lines are checked, and an eighth on a finer
-    grid; half that for ``detail`` 2.
+    An eighth of a grid step apart on a grid of a fifth of a degree or
+    coarser, and a quarter on a finer one; half that for ``detail`` 2.
     """
     finer = (2 if grid.step >= 0.2 else 1) * detail
     if finer == 1:

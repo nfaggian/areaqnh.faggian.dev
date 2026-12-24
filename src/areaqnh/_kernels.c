@@ -1,8 +1,9 @@
 /* The solver's inner loops, called through native.py, which says what each one gives.
  *
- * Each has a numpy version in the solver that gives the same forecast, so the
- * order of every sum and comparison matters. Compile with -ffp-contract=off:
- * a fused multiply-add rounds once where numpy rounds twice.
+ * Each has a numpy version in the solver that gives the same forecast, except
+ * the tests that only rule drawings out early, so the order of every sum and
+ * comparison matters. Compile with -ffp-contract=off: a fused multiply-add
+ * rounds once where numpy rounds twice.
  *
  * Every kernel is a plain C function, followed by a KERNEL() that takes its
  * arguments from Python. Array lengths are checked there. What index arrays
@@ -2259,7 +2260,7 @@ typedef struct {
     double *widest;
 } Centres;
 
-/* The ring each point is in round centre `i`, with strips.py's kilometres per degree; how many rings. */
+/* The ring each point is in round centre `i`, with circles.py's kilometres per degree; how many rings. */
 static int32_t rings_round(const Centres *c, int64_t i, int32_t *ring_of)
 {
     double cos_lat = max2(cos(c->cy[i] * (3.14159265358979323846 / 180.0)), 0.05), lat_per_km = 1.0 / 111.195;
@@ -2386,7 +2387,7 @@ KERNEL(slab_stats)
     Py_RETURN_NONE;
 }
 
-/* The problem of strips.py's _strip_table: slabs to cover with strips of one value each. */
+/* The problem of strips/planning.py's _strip_table: slabs to cover with strips of one value each. */
 typedef struct {
     int64_t n_slabs, n_values, n_moves;
     const double *highest, *lowest, *count, *total; /* by slab */

@@ -22,7 +22,7 @@ NM_KM = 1.852
 KM_PER_DEG = 111.195
 """Kilometres to a degree of latitude."""
 CIRCLE_STEP_NM = 5
-"""Circle radii are written in whole multiples of this many nautical miles."""
+"""Circle radii are tried in steps of this many nautical miles first; a fit can go down to one."""
 EXTRA_CIRCLES = 3
 """Circles a fit may have beyond the closed isobars it starts from."""
 EXTRA_CIRCLE_COST = 50.0

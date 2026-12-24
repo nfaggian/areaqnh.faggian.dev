@@ -58,7 +58,7 @@ def terrain_from_pressures(sp_hpa, msl_hpa, t2_k):
 
     The 2 m temperature stands in for ``T*``, which ECMWF takes from the
     lowest model level and the open data doesn't carry. Where the two differ
-    the height is out by about 0.35% per kelvin.
+    the height is out by about 0.35% per kelvin, or half that in hot weather.
     """
     sp = np.asarray(sp_hpa, dtype=float)
     msl = np.asarray(msl_hpa, dtype=float)
