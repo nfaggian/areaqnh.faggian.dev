@@ -997,7 +997,9 @@ STRIP_SPLIT = (
 )
 
 
-def _strip_curved(grids, final: list[Piece], start, end, tol: float, max_diff: int, points) -> list[Piece]:
+def _strip_curved(
+    grids, final: list[Piece], start, end, tol: float, max_diff: int, points, workers: int = 1
+) -> list[Piece]:
     """Redraw every area that has a split along the isobars as strips.
 
     The other areas keep their bands and values: each strip is held within
@@ -1019,18 +1021,33 @@ def _strip_curved(grids, final: list[Piece], start, end, tol: float, max_diff: i
     if not todo:
         return final
     drawn: dict = {}  # strips drawn before, by area, period and the bands round them
+    drawn_lock = threading.Lock()
+    area_bounds = {aid: grids[aid].area.polygon.bounds for aid in todo}
 
-    def strips(out: list[Piece], aid: str, s, e, warnings) -> Piece | None:
-        fixed = [
+    def _fixed_for(out: list[Piece], aid: str, s, e):
+        ab = area_bounds[aid]
+        pad = 1e-4
+        return [
             (b.polygon, int(b.value))
             for q in out
             if q.area_id != aid and q.bands and not curved(q) and q.start < e and s < q.end
             for b in q.bands
             if not b.polygon.is_empty
+            and not (
+                b.polygon.bounds[0] > ab[2] + pad
+                or b.polygon.bounds[2] < ab[0] - pad
+                or b.polygon.bounds[1] > ab[3] + pad
+                or b.polygon.bounds[3] < ab[1] - pad
+            )
         ]
+
+    def strips(out: list[Piece], aid: str, s, e, warnings) -> Piece | None:
+        fixed = _fixed_for(out, aid, s, e)
         kept = [w for w in warnings if w != CURVED_SPLIT] + [STRIP_SPLIT]
         key = (aid, s, e, tuple(kept), tuple((id(g), v) for g, v in fixed))
-        if key not in drawn:
+        with drawn_lock:
+            hit = drawn.get(key)
+        if hit is None:
 
             def make(bands, lines, labels, texts, cutters, clauses):
                 return Piece(
@@ -1038,30 +1055,57 @@ def _strip_curved(grids, final: list[Piece], start, end, tol: float, max_diff: i
                     part_texts=texts, part_cutters=cutters, clauses=clauses,
                 )
 
-            drawn[key] = (fixed, strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make))
-        return drawn[key][1]
+            res = strip_piece(grids[aid], s, e, tol, max_diff, points, fixed, make)
+            with drawn_lock:
+                drawn[key] = (fixed, res)
+            return res
+        return hit[1]
+
+    def _strip_batch(out: list[Piece], aid: str, jobs: list[tuple]) -> list[Piece | None]:
+        if workers <= 1 or len(jobs) <= 1:
+            return [strips(out, aid, s, e, w) for s, e, w in jobs]
+
+        def run(idx: int, shared):
+            s, e, w = shared[idx]
+            return strips(out, aid, s, e, w)
+
+        return _in_workers(run, len(jobs), workers, jobs)
 
     def redraw(out: list[Piece], aid: str) -> list[Piece] | None:
         """``out`` with the area's curved pieces drawn as strips, or ``None``."""
         mine = [i for i, p in enumerate(out) if p.area_id == aid]
-        redrawn = {
-            i: strips(out, aid, out[i].start, out[i].end, out[i].warnings) for i in mine if curved(out[i])
-        }
+        curved_idx = [i for i in mine if curved(out[i])]
+        made = _strip_batch(out, aid, [(out[i].start, out[i].end, out[i].warnings) for i in curved_idx])
+        redrawn = dict(zip(curved_idx, made))
         if all(p is not None for p in redrawn.values()):
             return [redrawn.get(i, p) for i, p in enumerate(out)]
         have = {(out[i].start, out[i].end): out[i] for i in mine if not curved(out[i]) and out[i].bands}
         have.update({(p.start, p.end): p for p in redrawn.values() if p is not None})
-        for partition in time_partitions(start, end):
-            pieces = []
-            for s, e in partition:
-                piece = have.get((s, e))
-                if piece is None:
-                    piece = have[(s, e)] = strips(out, aid, s, e, []) or False
-                if not piece:
-                    break
-                pieces.append(piece)
-            else:
-                return out[: mine[0]] + pieces + [p for i, p in enumerate(out) if i > mine[0] and i not in mine]
+        parts = list(time_partitions(start, end))
+        # Group partitions by period count (fewest periods first) and draw
+        # missing sub-periods in each tier in parallel.
+        by_len: dict[int, list] = {}
+        for partition in parts:
+            by_len.setdefault(len(partition), []).append(partition)
+        for k_len in sorted(by_len):
+            tier = by_len[k_len]
+            if workers > 1:
+                missing = list(dict.fromkeys((s, e) for part in tier for s, e in part if (s, e) not in have))
+                if len(missing) > 1:
+                    res = _strip_batch(out, aid, [(s, e, []) for s, e in missing])
+                    for se, p in zip(missing, res):
+                        have[se] = p or False
+            for partition in tier:
+                pieces = []
+                for s, e in partition:
+                    piece = have.get((s, e))
+                    if piece is None:
+                        piece = have[(s, e)] = strips(out, aid, s, e, []) or False
+                    if not piece:
+                        break
+                    pieces.append(piece)
+                else:
+                    return out[: mine[0]] + pieces + [p for i, p in enumerate(out) if i > mine[0] and i not in mine]
         return None
 
     # The strips of one area bind those of the next: when the areas taken
@@ -1296,7 +1340,9 @@ def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
     sx = float(abs(grid.x[1] - grid.x[0])) * float(np.cos(np.radians(np.mean(grid.y))))
     sy = float(abs(grid.y[1] - grid.y[0]))
     low = grid.cells if not grid.no_low_ground else np.zeros_like(grid.cells)
-    area = grid.area.polygon.buffer(1e-9)
+    area = grid.area.polygon.buffer(1e-9, quad_segs=2)
+    shapely.prepare(area)
+    ab = area.bounds
     out = []
     for a, b in zip(values[:-1], values[1:]):
         thr = (a + b) / 2
@@ -1310,6 +1356,13 @@ def _margin_lines(grid: _AreaGrid, piece: Piece, values, tol) -> list:
         gen = contour_generator(x=grid.x, y=grid.y, z=g, line_type=LineType.Separate)
         for arr in gen.lines(0.0):
             if len(arr) < 2:
+                continue
+            if (
+                arr[:, 0].max() < ab[0]
+                or arr[:, 0].min() > ab[2]
+                or arr[:, 1].max() < ab[1]
+                or arr[:, 1].min() > ab[3]
+            ):
                 continue
             clipped = shapely.LineString(arr).intersection(area)
             for part in getattr(clipped, "geoms", [clipped]):
@@ -1817,17 +1870,18 @@ def _neighbour_breaks(pieces: list[Piece], max_diff: int) -> list[tuple[int, int
     return out
 
 
-def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) -> list[str]:
+def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, workers: int = 1) -> list[str]:
     """Check the issued geometry and text at the sample points.
 
     Sets ``checked_error`` on every band and returns conflicts.
     """
     from .message import plan
 
-    conflicts = []
-    for p in pieces:
+    def check_piece(i: int, shared) -> list[str]:
+        p = shared[i]
         if not p.bands:
-            continue
+            return []
+        local_conflicts = []
         grid = grids[p.area_id]
         along = shapely.unary_union(list(p.part_cutters.values())) if p.part_cutters else None
         for b in p.bands:
@@ -1835,7 +1889,7 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
             if grid.no_low_ground:
                 continue  # no low-level points: nothing for the rule to hold at
             if b.checked_error > tol + 1e-6:
-                conflicts.append(
+                local_conflicts.append(
                     f"area {p.area_id} {p.period}: {b.value} is up to "
                     f"{b.checked_error:.2f} hPa out between grid points (limit {tol:g})"
                 )
@@ -1846,7 +1900,7 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
             err = grid.worst(face, rest, p.start, p.end)
             what = f"part of the {value} band has no boundary line to describe it"
             if err > tol + 1e-6:
-                conflicts.append(
+                local_conflicts.append(
                     f"area {p.area_id} {p.period}: {what}, and REST {rest} "
                     f"would be up to {err:.2f} hPa out there (limit {tol:g})"
                 )
@@ -1855,6 +1909,15 @@ def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float) 
                     f"{what}; the text gives it REST {rest} "
                     f"(worst error there {err:.2f} hPa) while the map keeps {value}"
                 )
+        return local_conflicts
+
+    if workers > 1 and len(pieces) > 1:
+        per = _in_workers(check_piece, len(pieces), workers, pieces)
+    else:
+        per = [check_piece(i, pieces) for i in range(len(pieces))]
+    conflicts = []
+    for c in per:
+        conflicts.extend(c)
     return conflicts
 
 
@@ -2348,6 +2411,40 @@ def _solve(
         for aid in sorted({p.area_id for p in final if CURVED_SPLIT in p.warnings}):
             kept_level, kept_extra = tighten[aid], extra
             before = curved(final)
+            if workers > 1:
+                # Pre-band and reconcile all candidate tightening levels for
+                # ``aid``, then finalise their un-cached pieces in parallel.
+                probe_levels = []
+                lvl = kept_level + TIGHTEN_STEP
+                while aid not in stuck and lvl <= max_tighten + 1e-9:
+                    if not all(p.bands for p in banded(aid, lvl)):
+                        break
+                    probe_levels.append(lvl)
+                    lvl += TIGHTEN_STEP
+                if len(probe_levels) > 1:
+                    jobs: dict = {}
+                    for plvl in probe_levels:
+                        tighten[aid] = plvl
+                        extra = {e for e in kept_extra if aid not in (e[0][0], e[1][0])}
+                        pieces, conflict = reconcile_all()
+                        if conflict is not None:
+                            continue
+                        for p in pieces:
+                            if p.high_ground_split or len({int(b.value) for b in p.bands}) < 2:
+                                continue
+                            k_fin = _finalise_key(p, "edges")
+                            if k_fin not in drawn:
+                                jobs.setdefault(k_fin, (p, "edges"))
+                    tighten[aid], extra = kept_level, kept_extra
+                    if len(jobs) > 1:
+                        items = list(jobs.items())
+                        made = _in_workers(
+                            _finalise_job,
+                            len(items),
+                            workers,
+                            (grids, [v for _, v in items], tol, max_diff, points, weights),
+                        )
+                        drawn.update(zip((k for k, _ in items), made))
             while can_tighten(aid):
                 tighten[aid] += TIGHTEN_STEP
                 extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
@@ -2375,7 +2472,7 @@ def _solve(
     # A split that could only be drawn along the isobars is not a valid
     # forecast shape. Draw the area again as strips between parallel lines,
     # or between circles round the low (see :mod:`areaqnh.strips`).
-    redrawn = _strip_curved(grids, final, start, end, tol, max_diff, points)
+    redrawn = _strip_curved(grids, final, start, end, tol, max_diff, points, workers)
     if redrawn is not final:
         for aid in dict.fromkeys(p.area_id for p in redrawn if STRIP_SPLIT in p.warnings):
             _note(aid, "strips", "no straight split held, so it was drawn as strips between parallel lines or circles")
@@ -2390,7 +2487,7 @@ def _solve(
             if STRIP_SPLIT in final[pa].warnings or STRIP_SPLIT in final[pb].warnings
         ]
         conflicts = list(dict.fromkeys(conflicts))
-    conflicts += _final_checks(grids, final, tol)
+    conflicts += _final_checks(grids, final, tol, workers)
     # A piece still drawn along the isobars gets no forecast and is
     # reported, like a neighbour clash, for a forecaster to set by hand.
     final = [

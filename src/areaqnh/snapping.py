@@ -1420,10 +1420,14 @@ def _pick_band(face: _Face, values, polys, pbounds, key, pkey, limit, without=No
             meets[j] = m
         if m:
             met.append(j)
-    if len(met) == 1 and shapely.contains_properly(polys[met[0]], geom):
-        # The face lies inside this band: the overlap is the face itself,
-        # the only one above zero among the allowed bands.
-        return met[0]
+    if len(met) == 1:
+        p0 = polys[met[0]]
+        if shapely.contains_properly(p0, geom) or shapely.relate_pattern(p0, geom, "2********"):
+            # Only one allowed band meets the face, and its interior overlaps
+            # the face (positive area), so it wins without computing the area.
+            return met[0]
+        # Only boundary touch (zero overlap): fall through to nearest distance.
+        met = []
     best, best_overlap = -1, 0.0
     for j in met:
         o = face.overlap.get(id(polys[j]))

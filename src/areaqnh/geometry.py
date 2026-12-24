@@ -129,6 +129,8 @@ def band_polygons(
     """
     if not thresholds:
         return [area]
+    shapely.prepare(area)
+    ab = area.bounds
     gen = contour_generator(x=lon, y=lat, z=mid, fill_type=FillType.OuterOffset)
     edges = [float(np.nanmin(mid)) - 1.0, *thresholds, float(np.nanmax(mid)) + 1.0]
     out = []
@@ -136,6 +138,16 @@ def band_polygons(
         points, offsets = gen.filled(lower, upper)
         region = _polygons_from_filled(points, offsets)
         if region.is_empty:
+            out.append(Polygon())
+            continue
+        rb = region.bounds
+        if not rb or rb[0] > ab[2] or rb[2] < ab[0] or rb[1] > ab[3] or rb[3] < ab[1]:
+            out.append(Polygon())
+            continue
+        if area.contains_properly(region):
+            out.append(polygonal(region))
+            continue
+        if not area.intersects(region):
             out.append(Polygon())
             continue
         inter = region.intersection(area)
