@@ -56,7 +56,9 @@ ruff check .
 ```
 
 The Makefile has the same steps in a `.venv`: `make install`, `make test`
-(the whole suite), `make lint` and `make serve`.
+(the whole suite), `make lint` and `make serve`. Each one first updates the
+`.venv` and compiles the C code again if either has changed, so after a
+`git pull` just run `make serve`, or `make install` to only update.
 
 ## The rules
 
