@@ -37,7 +37,6 @@ is written in the message by its own lines.
 
 from __future__ import annotations
 
-import concurrent.futures
 import math
 import os
 
@@ -51,7 +50,8 @@ from ._native import fast as _fast
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, poly_mask_grid, polygonal
 from .message import Clause
-from .snapping import NM_KM, SplitPart, _km_to_deg, _open_cutter, circle_text
+from .snapping import NM_KM, SplitPart, _km_to_deg, _open_cutter, circle_ring, circle_text
+from .threads import in_threads
 
 LINE_DIRECTIONS = 12
 """Directions of parallel lines tried, evenly spread over the half turn."""
@@ -74,14 +74,7 @@ VALUE_COST = 0.02
 
 def _ring(cx: float, cy: float, radius_km: float) -> LineString:
     """A circle on the ground as a closed ring, finer for larger circles."""
-    n = 48 if radius_km < 250 else 96 if radius_km < 1000 else 192
-    dx, dy = _km_to_deg(cy)
-    t = np.linspace(0, 2 * math.pi, n, endpoint=False)
-    coords = np.empty((n + 1, 2))
-    coords[:n, 0] = cx + radius_km * dx * np.cos(t)
-    coords[:n, 1] = cy + radius_km * dy * np.sin(t)
-    coords[n] = coords[0]
-    return shapely.linestrings(coords)
+    return circle_ring(cx, cy, radius_km, 48 if radius_km < 250 else 96 if radius_km < 1000 else 192)
 
 
 class _Family:
@@ -755,14 +748,8 @@ def strip_piece(
             got = _plans(fam, f_cells, hi, lo, mid, margin, *neighbour_bounds(fam), tol, max_diff)
             return [(cost, as_plan(cuts, values), again) for cost, cuts, values in got]
 
-        if workers > 1 and len(live_fams) > 1:
-            n_t = min(workers, len(live_fams))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=n_t) as pool:
-                per_fam = list(pool.map(eval_fam, live_fams))
-        else:
-            per_fam = [eval_fam(fam) for fam in live_fams]
         plans = []
-        for entries in per_fam:
+        for entries in in_threads(eval_fam, live_fams, workers):
             for cost, pl, ag in entries:
                 plans.append((cost, len(plans), pl, ag))
         return first_drawn(plans)
@@ -801,18 +788,9 @@ def strip_piece(
             reaches = np.array([ring_fam.levels[ring_fam.nm.index(nm)] - m_r for nm in open_nm])
             depth = np.ascontiguousarray(np.searchsorted(reaches, f_r, side="left"), dtype=np.int64)
             # One depth-bucketed pass per line family covers every radius at once.
-            if workers > 1 and len(live_lines) > 1:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(live_lines))) as pool:
-                    beyond_all = list(
-                        pool.map(
-                            lambda item: _slab_stats(item[0], item[1], hi, lo, mid, margin, depth, len(open_nm)),
-                            live_lines,
-                        )
-                    )
-            else:
-                beyond_all = [
-                    _slab_stats(lf, lp, hi, lo, mid, margin, depth, len(open_nm)) for lf, lp in live_lines
-                ]
+            beyond_all = in_threads(
+                lambda line: _slab_stats(*line, hi, lo, mid, margin, depth, len(open_nm)), live_lines, workers
+            )
             contact_r = [(x, y, val, ring_fam.f(x, y)) for x, y, val in contact]
 
             for q, nm in enumerate(open_nm):
@@ -887,12 +865,7 @@ def strip_piece(
                         local.append((cost, (ring_fam, rcuts, rvalues, line_fam, cuts, values, host)))
                     return local
 
-                if workers > 1 and len(live_lines) > 1:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(live_lines))) as pool:
-                        per_line = list(pool.map(eval_line, range(len(live_lines))))
-                else:
-                    per_line = [eval_line(li) for li in range(len(live_lines))]
-                for entries in per_line:
+                for entries in in_threads(eval_line, range(len(live_lines)), workers):
                     for cost, pl in entries:
                         plans.append((cost, len(plans), pl, None))
         return first_drawn(plans)
