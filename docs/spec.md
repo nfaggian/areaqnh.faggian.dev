@@ -445,8 +445,7 @@ takes a few seconds, so it is left until nothing else holds.
 Only if all of that fails does the piece get no forecast (`AREA 68: NIL`
 in the message); it is then reported as a conflict, like a neighbour
 clash, for a forecaster to set by hand. No hard case in the test set
-needs it. One bundled past event does: area 68 in the 07/10 window of
-`tc-zelia`.
+needs it with no margin held back.
 
 ## Leaving out drawings that can't win
 
