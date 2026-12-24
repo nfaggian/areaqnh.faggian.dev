@@ -1930,6 +1930,11 @@ _touch_cache: dict[tuple[int, int], tuple[BaseGeometry, BaseGeometry, bool]] = {
 _union_cache: dict[tuple, tuple] = {}
 
 
+def _clear_caches() -> None:
+    for kept in (_buffer_cache, _touch_cache, _union_cache):
+        kept.clear()
+
+
 def _touches(a: BaseGeometry, b: BaseGeometry) -> bool:
     """``shapely.intersects(a.buffer(1e-6), b)``, skipping pairs whose boxes are apart.
 
@@ -2068,6 +2073,16 @@ def _neighbour_breaks(pieces: list[Piece], max_diff: int) -> list[tuple[int, int
         if _touches(a.polygon, b.polygon):
             out.append((pa, ja, pb, jb))
     return out
+
+
+def _clash_lines(pieces: list[Piece], breaks, max_diff: int) -> list[str]:
+    """What :func:`_neighbour_breaks` found, one conflict line each."""
+    return [
+        f"area {pieces[pa].area_id} {pieces[pa].period} ({pieces[pa].bands[ja].value}) touches "
+        f"area {pieces[pb].area_id} {pieces[pb].period} ({pieces[pb].bands[jb].value}): "
+        f"more than {max_diff} hPa apart"
+        for pa, ja, pb, jb in breaks
+    ]
 
 
 def _final_checks(grids: dict[str, _AreaGrid], pieces: list[Piece], tol: float, workers: int = 1) -> list[str]:
@@ -2231,12 +2246,15 @@ def solve(
     grid of sample points first, which is faster but can give a different
     forecast. The answer is then checked at every sample point of the full
     grid (see :func:`_full_grid_check`); if any band is out there, the
-    window is solved again on the full grid. Off by default. The buffered band outlines kept by :func:`_grown`
-    are dropped when the solve ends, whether it succeeds or raises.
+    window is solved again on the full grid. Off by default.
 
     ``workers`` above 1 bands the areas and draws the pieces across that many
     worker threads (see :func:`_finalise_all`); the answer is the same.
     Defaults to ``AREAQNH_WORKERS`` if set, otherwise up to 8 CPU threads.
+
+    What the neighbour checks keep about each band polygon (:func:`_grown`,
+    :func:`_touches`, :func:`_bands_union`) is dropped when the solve ends,
+    whether it succeeds or raises.
     """
     if workers is None:
         env_w = os.environ.get("AREAQNH_WORKERS")
@@ -2259,17 +2277,13 @@ def solve(
                 # The full-grid solve below starts its record afresh.
                 t.events.clear()
                 t.areas.clear()
-            _buffer_cache.clear()
-            _touch_cache.clear()
-            _union_cache.clear()
+            _clear_caches()
         return _solve(
             fld, areas, window_start, hours, tol, max_diff, low_level_ft, bin_width,
             refine_factor, points, weights, max(int(workers), 1),
         )
     finally:
-        _buffer_cache.clear()
-        _touch_cache.clear()
-        _union_cache.clear()
+        _clear_caches()
 
 
 COARSE_LAST: dict = {}  # whether the last coarse solve fell back to the full grid
@@ -2344,15 +2358,15 @@ def _solve(
     fld: Field,
     areas: list[Area],
     window_start: np.datetime64,
-    hours: int = WINDOW_HOURS,
-    tol: float = TOLERANCE_HPA,
-    max_diff: int = MAX_NEIGHBOUR_DIFF_HPA,
-    low_level_ft: float = LOW_LEVEL_FT,
-    bin_width: float = 0.1,
-    refine_factor: int = REFINE,
-    points=None,
-    weights: SplitWeights | str | dict | None = None,
-    workers: int = 1,
+    hours: int,
+    tol: float,
+    max_diff: int,
+    low_level_ft: float,
+    bin_width: float,
+    refine_factor: int,
+    points,
+    weights: SplitWeights | str | dict | None,
+    workers: int,
 ) -> Solution:
     """Solve every area for one validity window and reconcile neighbours.
 
@@ -2426,6 +2440,10 @@ def _solve(
     # boundaries were drawn, keyed by (area, period start, band index).
     extra: set[tuple] = set()
 
+    def links_without(aid: str) -> set[tuple]:
+        """``extra`` less the pairs of one area, whose band indices change with its banding."""
+        return {e for e in extra if aid not in (e[0][0], e[1][0])}
+
     def reconcile_all():
         pieces: list[Piece] = []
         for area in areas:
@@ -2451,36 +2469,25 @@ def _solve(
                 for n in _touching_pieces(pieces, pi)
                 if pieces[n].area_id != culprit
             ]
+            clash = _clash_text(pieces, message)
             # Splitting off an area's high ground adds one band, where
             # tightening re-bands the whole area, so try every split first.
-            for aid in candidates:
-                if can_split(aid):
-                    split_high[aid] = True
-                    extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
-                    _note(aid, "high ground",
-                          f"split off its high ground to meet the neighbour rule: {_clash_text(pieces, message)}")
-                    break
-            else:
-                aid = None
+            aid = next((a for a in candidates if can_split(a)), None)
             if aid is not None:
+                split_high[aid] = True
+                extra = links_without(aid)
+                _note(aid, "high ground", f"split off its high ground to meet the neighbour rule: {clash}")
                 continue
-            for aid in candidates:
-                if can_tighten(aid):
-                    tighten[aid] += TIGHTEN_STEP
-                    # Band indices change with the banding.
-                    extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
-                    _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter to meet the neighbour rule: "
-                          f"{_clash_text(pieces, message)}")
-                    break
-            else:
-                _note(culprit, "conflict", f"neighbour rule could not be met: {_clash_text(pieces, message)}")
-                conflicts = [
-                    f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"
-                ]
-                final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
-                break
-            continue
-
+            aid = next((a for a in candidates if can_tighten(a)), None)
+            if aid is not None:
+                tighten[aid] += TIGHTEN_STEP
+                extra = links_without(aid)
+                _note(aid, "tighten", f"banded {tighten[aid]:g} hPa stricter to meet the neighbour rule: {clash}")
+                continue
+            _note(culprit, "conflict", f"neighbour rule could not be met: {clash}")
+            conflicts = [f"area {culprit} {pieces[pi].period}: neighbour rule cannot be met ({message})"]
+            final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
+            break
 
         final = _finalise_all(grids, pieces, tol, max_diff, points, weights, drawn, workers)
         breaks = _neighbour_breaks(final, max_diff)
@@ -2504,12 +2511,7 @@ def _solve(
                                   f"its {va} band met area {pieces[pb].area_id}'s {vb} once the lines were drawn; "
                                   "held to the neighbour rule and solved again")
         if not added:
-            conflicts = [
-                f"area {final[pa].area_id} {final[pa].period} ({final[pa].bands[ja].value}) touches "
-                f"area {final[pb].area_id} {final[pb].period} ({final[pb].bands[jb].value}): "
-                f"more than {max_diff} hPa apart"
-                for pa, ja, pb, jb in breaks
-            ]
+            conflicts = _clash_lines(final, breaks, max_diff)
             break
     else:  # pragma: no cover - the loop always breaks
         conflicts = ["neighbour rule could not be reconciled"]
@@ -2521,7 +2523,7 @@ def _solve(
         # still holds, so no area is split more finely than the clashes need.
         for aid in sorted((a for a in tighten if tighten[a] > 0), key=lambda a: -tighten[a]):
             kept_level, kept_extra = tighten[aid], extra
-            extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+            extra = links_without(aid)
             level = 0.0
             while level < kept_level - 1e-9:
                 tighten[aid] = level
@@ -2539,7 +2541,7 @@ def _solve(
         # Likewise drop a high-ground split that is no longer needed.
         for aid in [a for a in split_high if split_high[a]]:
             kept_extra = extra
-            extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+            extra = links_without(aid)
             split_high[aid] = False
             pieces, conflict = reconcile_all()
             if conflict is None:
@@ -2561,7 +2563,7 @@ def _solve(
             before = curved(final)
             while can_tighten(aid):
                 tighten[aid] += TIGHTEN_STEP
-                extra = {e for e in extra if aid not in (e[0][0], e[1][0])}
+                extra = links_without(aid)
                 pieces, conflict = reconcile_all()
                 if conflict is not None:
                     continue
@@ -2576,12 +2578,7 @@ def _solve(
 
     if conflicts:
         # The values were left unreconciled: say where they clash.
-        conflicts += [
-            f"area {final[pa].area_id} {final[pa].period} ({final[pa].bands[ja].value}) touches "
-            f"area {final[pb].area_id} {final[pb].period} ({final[pb].bands[jb].value}): "
-            f"more than {max_diff} hPa apart"
-            for pa, ja, pb, jb in _neighbour_breaks(final, max_diff)
-        ]
+        conflicts += _clash_lines(final, _neighbour_breaks(final, max_diff), max_diff)
         conflicts = list(dict.fromkeys(conflicts))
     # A split that could only be drawn along the isobars is not a valid
     # forecast shape. Draw the area again as strips between parallel lines,
@@ -2593,13 +2590,11 @@ def _solve(
         final = redrawn
         # The strips were held to the neighbour rule as they were drawn;
         # check the whole solution once more all the same.
-        conflicts += [
-            f"area {final[pa].area_id} {final[pa].period} ({final[pa].bands[ja].value}) touches "
-            f"area {final[pb].area_id} {final[pb].period} ({final[pb].bands[jb].value}): "
-            f"more than {max_diff} hPa apart"
-            for pa, ja, pb, jb in _neighbour_breaks(final, max_diff)
-            if STRIP_SPLIT in final[pa].warnings or STRIP_SPLIT in final[pb].warnings
+        breaks = [
+            b for b in _neighbour_breaks(final, max_diff)
+            if STRIP_SPLIT in final[b[0]].warnings or STRIP_SPLIT in final[b[2]].warnings
         ]
+        conflicts += _clash_lines(final, breaks, max_diff)
         conflicts = list(dict.fromkeys(conflicts))
     _progress.stage("checks")
     conflicts += _final_checks(grids, final, tol, workers)
