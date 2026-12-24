@@ -24,12 +24,12 @@ Part of the forecast for Severe Tropical Cyclone Zelia on the Pilbara
 coast (14 Feb 2025, one of the past events that ship with the package):
 
 ```
-AREA QNH 07/10
-AREA 41: 1004
-AREA 52: E OF YMIK/YMTX 1008, REST 1013
-AREA 60: S OF YDMF/3104S11530E/2949S11257E 1016, REST 1011
-AREA 68: 07/08 WITHIN 20NM OF 2036S11850E 984, BETWEEN 20NM OF 2036S11850E AND 25NM OF 2036S11850E 987, ... REST 1008
-AREA 68: 08/10 WITHIN 9NM OF 2044S11850E 980, ... REST 1008
+AREA QNH 04/07
+AREA 51: 1010
+AREA 52: NE OF YWMC/YMTX 1009, REST 1014
+AREA 60: NW OF YMOG/3101S11519E/3009S113E 1013, REST 1018
+AREA 68: 04/05 WITHIN 20NM OF 2016S11842E 985, BETWEEN 20NM OF 2016S11842E AND 25NM OF 2016S11842E 988, ... REST 1008
+AREA 68: 05/07 WITHIN 8NM OF 2026S11846E 981, ... REST 1009
 ```
 
 Area 52 is split by a straight line through two aerodromes. Area 68 sits
@@ -58,7 +58,8 @@ ruff check .
 The Makefile has the same steps in a `.venv`: `make install`, `make test`
 (the whole suite), `make lint` and `make serve`. Each one first updates the
 `.venv` and compiles the C code again if either has changed, so after a
-`git pull` just run `make serve`, or `make install` to only update.
+`git pull` just run `make serve`, or `make install` to only update. Without
+`make`, run the `pip install` line again after a pull.
 
 ## The rules
 
@@ -97,8 +98,9 @@ The Makefile has the same steps in a `.venv`: `make install`, `make test`
    points where the rules still hold. Every version that keeps every
    point within ±5 hPa is scored, and the best is issued. Where no line
    or circle fits, the area is drawn as strips instead, between parallel
-   lines or rings round the low, so every area gets a forecast. `NIL` is
-   left only if even that fails, and no hard case needs it.
+   lines or rings round the low, so that every area gets a forecast. `NIL`
+   is left only if even that fails. No hard case needs it, but one bundled
+   past event does (see [Limitations](#limitations)).
 
 The map and the message describe the same split, give or take the
 rounding of a coordinate to the minute.
@@ -150,16 +152,21 @@ The server listens on 127.0.0.1 unless `--host` says otherwise.
 - **Coarse first:** `solve(..., coarse=2)` in Python, or
   `AREAQNH_COARSE=2` in the environment, solves on half as many sample
   points, then checks every band on the full grid and solves again on the
-  full grid if any band is out there. About 1.7 times faster on the hard
-  cases, but it can pick a different (still valid) forecast, so it is
-  off by default.
-- **Workers:** `solve(..., workers=4)` or `AREAQNH_WORKERS=4` works on
-  the areas in forked processes. The answer is the same. Leave it at 1 in
-  a threaded server such as `areaqnh serve`.
-- **C kernels:** installing compiles a small C file when there is a C
-  compiler (`cc`, `gcc` or `clang`). Without one the solver gives the same
-  forecasts, more slowly. In a checkout, `python hatch_build.py` builds
-  it again after `_native.c` changes. `AREAQNH_NATIVE=0` leaves it out.
+  full grid if any band is out there. On the hard cases it is about 1.3
+  times faster on the 0.25° grid and 1.6 times on the 0.1° grid, but it
+  can pick a different (still valid) forecast, so it is off by default.
+- **Workers:** the solver works on several areas at once, in one thread
+  per processor up to 8. `solve(..., workers=1)` or `AREAQNH_WORKERS=1`
+  uses one thread. The answer is the same, and any number is safe in
+  `areaqnh serve`. More threads aren't always faster: on a 4-processor
+  machine the hard cases took about a quarter longer on the 0.25° grid with
+  four threads than with one, and about 13% less time on the 0.1° grid.
+- **C kernels:** installing compiles two C files (`_native.c` and
+  `_fast.c`) on Linux and macOS when there is a C compiler (`cc`, `gcc` or
+  `clang`). Without them the solver gives the same forecasts, more slowly.
+  After either file changes, `make install` compiles them again, as does
+  `python hatch_build.py` run with the Python that runs the solver.
+  `AREAQNH_NATIVE=0` leaves them out.
 - **Margin:** `--margin 1` solves to ±4 hPa, leaving 1 hPa for forecast
   error.
 
@@ -257,7 +264,7 @@ observations, which aren't openly archived.
 | --- | --- | --- | --- |
 | `tc-zelia` | Severe Tropical Cyclone Zelia on the Pilbara coast, 14 Feb 2025 | 04/07, 07/10 | A low near 976 hPa on the coast: 30 hPa across Area 68, points moving almost 10 hPa in 3 hours |
 | `tc-alfred` | Tropical Cyclone Alfred off south-east Queensland, 7 Mar 2025 | 04/07, 07/10 | A 994 hPa low just off the coast: many bands in Areas 40, 20 and 24 |
-| `ecl-july-2025` | East coast low off New South Wales, 1 Jul 2025 | 10/13, 13/16 | A 985 hPa low just offshore: 5 to 6 bands in Areas 20 and 21 |
+| `ecl-july-2025` | East coast low off New South Wales, 1 Jul 2025 | 10/13, 13/16 | A 985 hPa low just offshore: 5 or more bands in Areas 20 and 21 |
 | `troughs-dec-2025` | Three troughs at once, 20 Dec 2025 | 04/07, 07/10 | Shallow troughs, so most zones keep one value |
 
 `areaqnh demo` adds three made-up fields: a cold front (`front`), an east
@@ -303,6 +310,10 @@ on every pull request and push to `main`.
   map.
 - A band in several separate parts gets one clause per part, so messages
   grow when isobars cross an area more than once.
+- Area 68 gets no forecast (`NIL`, reported as a conflict) in the 07/10
+  window of the `tc-zelia` past event, where no lines or circles were found
+  that meet the rules. The hard-case set has the same window from slightly
+  different data, and there it is solved.
 - Zone boundaries are traced, not official, with errors of tens of km.
 - The live feeds are tested against sample files, not live downloads.
 

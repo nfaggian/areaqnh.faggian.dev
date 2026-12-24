@@ -415,12 +415,13 @@ and every strip is within the neighbour limit of each band of the other
 areas it touches (their values are kept). Strips next to each other carry
 consecutive values of the piece, so the message writes each strip by the
 lines either side of it (`BETWEEN 50NM OF X AND 75NM OF X 1003`). The
-points it plans on are finer than the solver's sample points, and each
-strip counts the points within one such step beyond its lines, so the
-split lines hold where they are checked between the sample points. Where
-the QNH changes so fast that a line must sit just so, the lattice of
-places is made finer (a quarter of a grid step; radii of whole nautical
-miles).
+points it plans on are twice as fine as the solver's sample points on a
+grid of 0.2° or coarser, and the sample points themselves on a finer one.
+Each strip also counts the points within one such step beyond its lines,
+which leaves room for the points checked between them along the split
+lines. Where the QNH changes so fast that a line must sit just so, the
+places a line may go are made finer (a quarter of a grid step; radii of
+whole nautical miles), and so are the points, twice over.
 
 A plan is used only once it is drawn and passes every check the other
 pieces pass: all low-level sample points and the points along the split
@@ -435,7 +436,8 @@ the given order and its reverse, until one order leaves none out.
 Only if all of that fails does the piece get no forecast (`AREA 68: NIL`
 in the message); it is then reported as a conflict, like a neighbour
 clash, for a forecaster to set by hand. No hard case in the test set
-needs it.
+needs it. One bundled past event does: area 68 in the 07/10 window of
+`tc-zelia`.
 
 ## Leaving out drawings that can't win
 
@@ -460,10 +462,19 @@ everything and holds each drawing against what the test said of it. With
 the solver record on, every drawing that holds is still drawn, since the
 Solver tab shows its score.
 
-The point test and the inner loops of the strips are in C
-(`_native.c`), compiled when the package is installed. With no C compiler
-the solver takes plain Python paths instead (every drawing is cut up) and
-gives the same forecast, more slowly.
+## Compiled code
+
+The parts that take the most time are in C, in two files compiled when
+the package is installed (`hatch_build.py`):
+
+* `_native.c`: the point test and the inner loops of the strips.
+* `_fast.c`: the banding programme, the circle fit, which sample points lie
+  in a polygon or near a line, the checks along split lines, the errors of
+  each band, and the refining of the field.
+
+Without them (no C compiler, Windows, or `AREAQNH_NATIVE=0`) the solver
+takes plain Python paths instead and gives the same forecast, more slowly.
+Without `_native.c` there is no point test, so every drawing is cut up.
 
 ## Solving options
 
@@ -475,13 +486,16 @@ These change how fast the answer comes, never the rules it meets.
   band is checked at every sample point of the full grid, out along its
   split lines as in "Final boundaries". If any band is over the tolerance
   on the full grid where the coarse grid had it within, the window is
-  solved again on the full grid. It is about 1.7 times faster on the hard
-  cases and can give a different (still valid) forecast, so it is not the
-  default.
-* **Workers** (`solve(..., workers=n)`, or `AREAQNH_WORKERS=n`; default 1).
-  Areas are banded and drawn in `n` forked processes. The answer is the
-  same. Forking is not safe in a process that runs other threads, so leave
-  it at 1 for the web server.
+  solved again on the full grid. On the hard cases it is about 1.3 times
+  faster on the 0.25 degree grid and 1.6 times on the 0.1 degree grid. It
+  can give a different (still valid) forecast, so it is not the default.
+* **Workers** (`solve(..., workers=n)`, or `AREAQNH_WORKERS=n`; by default
+  one per processor, up to 8). Areas are banded, drawn and checked in `n`
+  threads of one process, and so are the strips of an area. The answer is
+  the same for any `n`, and it is safe in the web server, which runs other
+  threads. Starting and sharing threads has a cost: with four on a
+  4-processor machine the hard cases took about a quarter longer than with one
+  on the 0.25 degree grid, and about 13% less time on the 0.1 degree grid.
 * **C kernels** (on when they were compiled; `AREAQNH_NATIVE=0` leaves
   them out, at install or at run time). The answer is the same.
 * **Solver record** (`areaqnh.trace`). The web page's Solver tab turns on
