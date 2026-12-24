@@ -37,9 +37,9 @@ from shapely.geometry import mapping, shape
 
 from . import examples, progress, sources, synthetic, trace, zones
 from .explain import explain
-from .labels import add_label_points
+from .labels import add_label_points, areas_geojson
 from .scoring import SplitWeights
-from .solver import Area, Field, solve
+from .solver import Field, solve
 from .verify import Observation, verify
 
 MAX_BODY_BYTES = 1024 * 1024  # requests name a source and settings; no uploads
@@ -107,18 +107,6 @@ def _hourly_isobars(fld: Field, start, hours: int, bbox, step: float = 2.0) -> l
     return out
 
 
-def _areas_geojson(areas: list[Area]) -> dict:
-    return add_label_points(
-        {
-            "type": "FeatureCollection",
-            "features": [
-                {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
-                for a in areas
-            ],
-        }
-    )
-
-
 def _parse_obs(text: str) -> list[Observation]:
     out = []
     for row in csv.DictReader(io.StringIO(text)):
@@ -165,7 +153,7 @@ def _load_live(req: dict, fetch_field=None, fetch_obs=None):
     if window not in windows:
         raise BadRequest("pick the current window or one of the next two")
     end = window + np.timedelta64(3, "h")
-    progress.emit("regions", areas=_areas_geojson(areas))
+    progress.emit("regions", areas=areas_geojson(areas))
     progress.stage("forecast")
     try:
         fld = fetch_field(sources.bbox_of(areas), window, end, res=float(req.get("res", 0.5)))
@@ -329,7 +317,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
         progress.stage("forecast")
         progress.emit("detail", text="Loading the forecast saved with the page")
         fld, areas, obs, synthetic_obs = _load_inputs(req)
-        progress.emit("regions", areas=_areas_geojson(areas))
+        progress.emit("regions", areas=areas_geojson(areas))
         source = "example" if req.get("example") else "synthetic"
         windows = _available_windows(fld)
         if not windows:
@@ -415,7 +403,7 @@ def run(req: dict, fetch_field=None, fetch_obs=None) -> dict:
             for p in sol.pieces
         ],
         "solution": geo,
-        "areas": _areas_geojson(areas),
+        "areas": areas_geojson(areas),
         "isobars": _isobars(fld, window, end, bbox),
         "isobars_hourly": _hourly_isobars(fld, window, 3, bbox),
         "error_grid": error_grid(fld, geo, window, 3),
@@ -497,7 +485,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except json.JSONDecodeError:
             self._json(HTTPStatus.BAD_REQUEST, {"error": "request is not JSON"})
-
 
     def _stream(self, req: dict) -> None:
         """Answer with progress, one JSON line at a time, then the result."""

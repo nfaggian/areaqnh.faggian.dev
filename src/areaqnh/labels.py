@@ -16,7 +16,7 @@ import math
 
 import shapely
 import shapely.affinity
-from shapely.geometry import MultiPolygon, Polygon, shape
+from shapely.geometry import MultiPolygon, Polygon, mapping, shape
 from shapely.ops import polylabel
 
 #: Pieces smaller than this (square degrees of latitude) get no label point.
@@ -114,3 +114,16 @@ def add_label_points(geojson: dict) -> dict:
         feat["properties"]["labels"] = pts
         feat["properties"]["label_at"] = pts[0]["at"]
     return geojson
+
+
+def areas_geojson(areas) -> dict:
+    """Outlines of the areas as GeoJSON, each with where its number goes."""
+    return add_label_points(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"id": a.id}, "geometry": mapping(a.polygon)}
+                for a in areas
+            ],
+        }
+    )
