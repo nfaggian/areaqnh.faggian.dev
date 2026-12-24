@@ -1,7 +1,10 @@
-import numpy as np
-from shapely.geometry import box, mapping
+import json
+import math
 
-from areaqnh.verify import Observation, verify
+import numpy as np
+from shapely.geometry import Polygon, box, mapping
+
+from areaqnh.verify import Observation, Stats, load_observations, verify, verify_files
 
 
 def _feature(area, value, geom, start="2026-12-22T01:00Z", end="2026-12-22T04:00Z"):
@@ -47,3 +50,36 @@ def test_station_with_no_height_is_counted_not_scored():
     assert r["overall"]["n"] == 1
     assert r["no_height_obs"] == 1
     assert r["misses"] == []
+
+
+def test_load_observations_verify_files_and_shared_boundary(tmp_path):
+    assert Stats().summary() == {"n": 0}
+
+    csv_path = tmp_path / "obs.csv"
+    csv_path.write_text(
+        "station,time,lon,lat,elev_ft,qnh\n"
+        "YMML,2026-12-22T02:00Z,1.0,0.5,100,1013.0\n"
+        "NOHT,2026-12-22T02:00Z,0.5,0.5,,1010.0\n"
+    )
+    loaded = load_observations(csv_path)
+    assert len(loaded) == 2 and math.isnan(loaded[1].elev_ft)
+
+    # Bowtie polygon exercises make_valid(); point on shared boundary (1.0, 0.5) scores the worse value (1020 -> +7).
+    bowtie = Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])
+    sol = {
+        "type": "FeatureCollection",
+        "features": [
+            _feature("1", 1014, box(0, 0, 1, 1)),
+            _feature("2", 1020, box(1, 0, 2, 1)),
+            _feature("3", 1000, bowtie, start="2026-12-22T05:00Z", end="2026-12-22T08:00Z"),
+        ],
+    }
+    sol_path = tmp_path / "sol.geojson"
+    sol_path.write_text(json.dumps(sol))
+    report = verify_files(sol_path, csv_path).to_dict()
+    assert report["overall"]["n"] == 1
+    assert report["overall"]["worst_hpa"] == 7.0
+    assert report["no_height_obs"] == 1
+    assert len(report["misses"]) == 1 and report["misses"][0]["issued"] == 1020
+    # Area 3 is in a non-overlapping period so does not cause a neighbour violation with areas 1/2.
+    assert len(report["neighbour_violations"]) == 1

@@ -29,11 +29,20 @@ the area's mean error by more than its cost.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field, fields
 
 import numpy as np
 from shapely.geometry.base import BaseGeometry
+
+if os.environ.get("AREAQNH_NATIVE", "1") == "0":
+    _fast = None
+else:
+    try:
+        from . import _fast
+    except ImportError:  # pragma: no cover - pure-Python fallback
+        _fast = None
 
 _COORD = re.compile(r"^\d{2,4}[NS]\d{3,5}[EW]$")
 
@@ -182,6 +191,15 @@ def extra_parts(polygons: list[BaseGeometry], min_area: float) -> int:
 
 def piece_errors(values: list[int], cell_band: np.ndarray, samples: np.ndarray) -> ErrorStats:
     """Errors of a piece's values at its low-level cells (``samples``: cells x times)."""
+    if _fast is not None and values and samples.size > 0:
+        samp2d = samples[:, None] if samples.ndim == 1 else samples
+        vals_arr = np.asarray(values, dtype=np.int64)
+        cb_arr = np.ascontiguousarray(cell_band, dtype=np.int64)
+        samp_c = np.ascontiguousarray(samp2d, dtype=np.float64)
+        abs_sum, signed_sum, worst, n = _fast.piece_error_stats(
+            vals_arr, int(vals_arr.size), cb_arr, samp_c, int(samp_c.shape[0]), int(samp_c.shape[1])
+        )
+        return ErrorStats(abs_sum, signed_sum, worst, int(n))
     out = ErrorStats()
     for j, v in enumerate(values):
         sel = cell_band == j
