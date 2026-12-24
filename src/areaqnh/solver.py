@@ -36,13 +36,13 @@ from .message import format_messages, period_label, plan
 from .pointtest import UNKNOWN, PointTest
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
 from .snapping import (
-    NEAR_LINE_DEG,
     RING_LINE_ANGLES,
     SNAP_RADII_KM,
     SNAP_SHAPES,
+    ZoneCells,
     _CellRows,
     _geom_segments,
-    _near_lines,
+    _join_segments,
     fit_circles,
     line_vertices,
     make_parts,
@@ -334,7 +334,7 @@ class _AreaGrid:
         self._periods: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
         self._step_samples: dict[int, np.ndarray] = {}
         self._rows = None  # see _low_rows
-        self._snap_static: dict = {}  # static _CellRows/near_zone/cell_map for _PieceState
+        self._zone_cells: ZoneCells | None = None  # made when the area is first drawn
         self._lock = threading.Lock()
         # Check whether x/y axes are uniform for O(1) bilinear lookup.
         self._uniform = None
@@ -1537,34 +1537,10 @@ def _snap_parts(
     plan_cache: dict = {}
     cells_x, cells_y, cells_hi, cells_lo = grid.xx[cells], grid.yy[cells], hi[cells], lo[cells]
     with grid._lock:
-        snap_static = grid._snap_static.get(zone.wkb)
-        if snap_static is None:
-            zb = zone.boundary
-            rows_s = _CellRows(cells_x, cells_y)
-            nz = _near_lines(zb, cells_x, cells_y, NEAR_LINE_DEG, rows_s)
-            cmap = None
-            dx_min = 0.0
-            dy_min = 0.0
-            if _fast is not None and rows_s.ok and cells_x.size > 0:
-                ny_s, nx_s = rows_s.uy.size, rows_s.ux.size
-                if ny_s * nx_s <= 2_000_000:
-                    cmap_arr = np.full((ny_s, nx_s), -1, dtype=np.int64)
-                    cmap_arr[rows_s._row, rows_s._col] = np.arange(cells_x.size, dtype=np.int64)
-                    if nz.size:
-                        cmap_arr[rows_s._row[nz], rows_s._col[nz]] = -1
-                    cmap = np.ascontiguousarray(cmap_arr, dtype=np.int64)
-                    dx_min = float(np.diff(rows_s.ux).min()) if nx_s > 1 else 0.0
-                    dy_min = float(np.diff(rows_s.uy).min()) if ny_s > 1 else 0.0
-            snap_static = grid._snap_static[zone.wkb] = {
-                "zone_wkb": zone.wkb,
-                "zone_boundary": zb,
-                "rows": rows_s,
-                "near_zone": nz,
-                "cell_map": cmap,
-                "dx_min": dx_min,
-                "dy_min": dy_min,
-            }
-    face_cache: dict = {"grid_static": snap_static, "disjoint_bands": True}
+        zone_cells = grid._zone_cells
+        if zone_cells is None or zone_cells.zone_wkb != zone.wkb:
+            zone_cells = grid._zone_cells = ZoneCells(zone, cells_x, cells_y)
+    face_cache: dict = {"zone cells": zone_cells, "disjoint_bands": True}
     band_errors: dict = {}  # (cells of a band, value) -> ErrorStats
     band_parts: dict = {}  # band polygon -> its extra parts
     edge_cache: dict = {}  # (band polygon, value) -> the polygon and grid.beyond() for it
@@ -1670,32 +1646,16 @@ def _snap_parts(
                         return None
                 elif _fast is not None:
                     if along_segs is None:
-                        segs_list = []
                         for p in out.parts:
-                            cs = p.memo.get("cutter_segs")
-                            if cs is None:
-                                cs = p.memo["cutter_segs"] = _geom_segments(p.cutter)
-                            if cs is not None and cs[0].size:
-                                segs_list.append(cs)
-                        if segs_list:
-                            if len(segs_list) == 1:
-                                along_segs = segs_list[0]
-                            else:
-                                along_segs = (
-                                    np.ascontiguousarray(np.concatenate([s[0] for s in segs_list]), dtype=np.float64),
-                                    np.ascontiguousarray(np.concatenate([s[1] for s in segs_list]), dtype=np.float64),
-                                    np.ascontiguousarray(np.concatenate([s[2] for s in segs_list]), dtype=np.float64),
-                                    np.ascontiguousarray(np.concatenate([s[3] for s in segs_list]), dtype=np.float64),
-                                )
-                        else:
-                            along_segs = False
-                    if along_segs is not False:
-                        ex, ey = got[1]
-                        sx0, sy0, sx1, sy1 = along_segs
-                        if _fast.any_point_within_segments(
-                            ex, ey, int(ex.size), sx0, sy0, sx1, sy1, int(sx0.size), 1e-4
-                        ):
-                            return None
+                            if "cutter_segs" not in p.memo:
+                                p.memo["cutter_segs"] = _geom_segments(p.cutter) or _join_segments([])
+                        along_segs = _join_segments([p.memo["cutter_segs"] for p in out.parts])
+                    ex, ey = got[1]
+                    sx0, sy0, sx1, sy1 = along_segs
+                    if sx0.size and _fast.any_point_within_segments(
+                        ex, ey, int(ex.size), sx0, sy0, sx1, sy1, int(sx0.size), 1e-4
+                    ):
+                        return None
                 else:
                     if along is None:
                         along = shapely.unary_union([p.cutter for p in out.parts])
