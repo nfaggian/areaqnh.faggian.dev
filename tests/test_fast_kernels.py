@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import math
-import os
 import subprocess
 from pathlib import Path
 
@@ -14,20 +13,13 @@ import shapely
 from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from areaqnh import bands, geometry, scoring, snapping, solver, strips, synthetic
+from areaqnh._native import fast as _fast
 from areaqnh.bands import banding_options, bin_value_costs, solve_bands
 from areaqnh.geometry import poly_mask_grid, refine
 from areaqnh.scoring import ErrorStats, piece_errors
 from areaqnh.snapping import _CellRows, _geom_segments, _near_lines
 from areaqnh.solver import _AreaGrid, _components, _distance_to, _tidy_regions, solve
 from areaqnh.strips import low_centres
-
-if os.environ.get("AREAQNH_NATIVE", "1") == "0":
-    _fast = None
-else:
-    try:
-        from areaqnh import _fast
-    except ImportError:
-        _fast = None
 
 fast_only = pytest.mark.skipif(_fast is None, reason="_fast C99 extension not loaded")
 WINDOW = synthetic.DAY + np.timedelta64(1, "h")

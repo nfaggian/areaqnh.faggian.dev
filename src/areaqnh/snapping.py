@@ -21,7 +21,6 @@ import dataclasses
 import functools
 import itertools
 import math
-import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,15 +28,9 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from ._native import fast as _fast
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, haversine_km, is_closed
-
-try:
-    from . import _fast as _fast_mod
-
-    _fast = None if os.environ.get("AREAQNH_NATIVE", "1") == "0" else _fast_mod
-except ImportError:  # pragma: no cover - pure-Python fallback
-    _fast = None
 
 SNAP_RADII_KM = (75.0, 50.0, 30.0, 15.0, 0.0)
 SNAP_SHAPES = ((None, 3), (1.0, 3), (None, 2))

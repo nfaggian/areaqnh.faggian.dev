@@ -47,16 +47,10 @@ from shapely.geometry import LineString, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from . import _native
+from ._native import fast as _fast
 from .bands import Band, feasible_interval
 from .geometry import Gazetteer, format_point, poly_mask_grid
 from .snapping import NM_KM, SplitPart, _km_to_deg, _open_cutter, circle_text
-
-try:
-    from . import _fast as _fast_mod
-
-    _fast = None if os.environ.get("AREAQNH_NATIVE", "1") == "0" else _fast_mod
-except ImportError:  # pragma: no cover - pure-Python fallback
-    _fast = None
 
 LINE_DIRECTIONS = 12
 """Directions of parallel lines tried, evenly spread over the half turn."""

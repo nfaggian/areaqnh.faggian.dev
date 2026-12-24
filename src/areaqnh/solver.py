@@ -21,6 +21,7 @@ from shapely.geometry.base import BaseGeometry
 from . import constraints
 from . import progress as _progress
 from . import trace as _trace
+from ._native import fast as _fast
 from .bands import (
     MAX_NEIGHBOUR_DIFF_HPA,
     TOLERANCE_HPA,
@@ -32,14 +33,6 @@ from .bands import (
 )
 from .geometry import band_polygons, boundary_lines, is_closed, poly_mask_grid, refine, refine_axis
 from .scoring import Complexity, ErrorStats, Score, SplitWeights, extra_parts, line_complexity, piece_errors
-
-if os.environ.get("AREAQNH_NATIVE", "1") == "0":
-    _fast = None
-else:
-    try:
-        from . import _fast
-    except ImportError:  # pragma: no cover - pure-Python fallback
-        _fast = None
 
 LOW_LEVEL_FT = 1000.0
 WINDOW_HOURS = 3

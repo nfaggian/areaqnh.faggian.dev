@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import math
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,13 +14,7 @@ from contourpy import FillType, LineType, contour_generator
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
-if os.environ.get("AREAQNH_NATIVE", "1") == "0":
-    _fast = None
-else:
-    try:
-        from . import _fast
-    except ImportError:  # pragma: no cover - pure-Python fallback
-        _fast = None
+from ._native import fast as _fast
 
 EARTH_RADIUS_KM = 6371.0
 

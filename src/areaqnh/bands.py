@@ -14,17 +14,11 @@ few more bands).
 from __future__ import annotations
 
 import math
-import os
 from dataclasses import dataclass
 
 import numpy as np
 
-try:
-    from . import _fast as _fast_mod
-
-    _fast = None if os.environ.get("AREAQNH_NATIVE", "1") == "0" else _fast_mod
-except ImportError:  # pragma: no cover - pure-Python fallback
-    _fast = None
+from ._native import fast as _fast
 
 TOLERANCE_HPA = 5
 MAX_NEIGHBOUR_DIFF_HPA = 5
