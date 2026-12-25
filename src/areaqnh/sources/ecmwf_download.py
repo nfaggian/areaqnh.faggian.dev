@@ -13,7 +13,7 @@ import re
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +35,9 @@ ECMWF_SOURCE_NAMES = {
 }
 ECMWF_PUBLISH_LAG_H = {"0.25": 8, "0.1": 10}
 """Hours after base time to wait before asking for a run."""
+IDLE_FILE_S = 3600
+"""How long a download has to lie untouched before it can be cleared away: a
+newer file may belong to a download still under way."""
 
 
 class SourceUnavailable(RuntimeError):
@@ -49,13 +52,14 @@ def _default_client(source: str):
 
 @dataclass(frozen=True)
 class _Request:
-    """The window and box wanted, on one grid, and where downloads are kept."""
+    """The window wanted, on one grid, and where downloads are kept."""
 
-    bbox: tuple[float, float, float, float]
     start: np.datetime64
     end: np.datetime64
     grid: str
     cache_dir: Path | None
+    bbox: tuple[float, float, float, float] | None = None
+    """The part of the grid to read; the files hold all of it."""
 
     def runs(self, now) -> list[tuple[np.datetime64, list[int]]]:
         return ecmwf_run_and_steps(self.start, self.end, ECMWF_PUBLISH_LAG_H[self.grid], now)
@@ -65,6 +69,14 @@ class _Request:
             return None
         tag = "" if self.grid == "0.25" else f"-{ECMWF_GRIDS[self.grid]}"
         return Path(self.cache_dir) / f"ecmwf{tag}-{_file_stamp(run)}-{steps[0]}-{steps[-1]}.grib2"
+
+    def newest_saved(self, runs) -> int | None:
+        """Which of ``runs`` is the newest already on this machine, counted from the newest of all."""
+        for k, (run, steps) in enumerate(runs):
+            path = self.cache_path(run, steps)
+            if path is not None and path.exists():
+                return k
+        return None
 
     def read(self, path: Path, run: np.datetime64) -> Field:
         return field_from_ecmwf(read_grib_fields(path, self.bbox), run, self.start, self.end)
@@ -78,6 +90,7 @@ def fetch_ecmwf_field(
     source: str = "auto",
     grid: str = "0.25",
     cache_dir: Path | None = CACHE_DIR,
+    update: bool = False,
     now: np.datetime64 | None = None,
     make_client: Callable = _default_client,
 ) -> Field:
@@ -85,29 +98,37 @@ def fetch_ecmwf_field(
 
     ``source`` is one of :data:`ECMWF_SOURCES`, or ``auto`` to try them in
     turn. ``grid`` is ``"0.25"`` or ``"0.1"``; when no source can supply the
-    finer grid, the coarser one is used instead. The field's ``provenance``
-    says which source, run and grid it came from and what failed on the way.
+    finer grid, the coarser one is used instead. A run already saved in
+    ``cache_dir`` is used as it is, unless ``update`` asks for a newer one to
+    be looked for first. The field's ``provenance`` says which source, run and
+    grid it came from and what failed on the way.
     """
     if grid not in ECMWF_GRIDS:
         raise ValueError(f"unknown ECMWF grid {grid!r}; use one of {tuple(ECMWF_GRIDS)}")
     if source != "auto" and source not in ECMWF_SOURCES:
         raise ValueError(f"unknown ECMWF source {source!r}; use auto or one of {ECMWF_SOURCES}")
-    request = _Request(bbox, start, end, grid, cache_dir)
+    request = _Request(start, end, grid, cache_dir, bbox)
     runs = request.runs(now)
-    saved = _read_cached(request, runs)
-    if saved is not None:
-        return saved
+    wanted = runs[: request.newest_saved(runs)]  # all of them when none is saved
+    if not (update and wanted):
+        saved = _read_cached(request, runs)
+        if saved is not None:
+            return saved
 
     failed = []
     for name in ECMWF_SOURCES if source == "auto" else (source,):
         try:
-            fld = _fetch_from(make_client(name), name, request, runs)
+            fld = _fetch_from(make_client(name), name, request, wanted)
         except SourceUnavailable as exc:
             failed.append(f"{ECMWF_SOURCE_NAMES[name]}: {exc}")
             progress.emit("note", text=_sentence(failed[-1]))
             continue
         fld.provenance["failed"] = failed
         return fld
+    if update:
+        saved = _read_cached(request, runs)
+        if saved is not None:
+            return saved
     if grid == "0.25":
         raise RuntimeError("could not reach ECMWF open data from any source (" + "; ".join(failed) + ")")
     progress.emit("note", text=f"No source has the {grid}° grid for this window, so using the 0.25° grid.")
@@ -118,16 +139,67 @@ def fetch_ecmwf_field(
     return fld
 
 
+def saved_ecmwf_field(
+    bbox: tuple[float, float, float, float],
+    start: np.datetime64,
+    end: np.datetime64,
+    *,
+    grid: str = "0.25",
+    cache_dir: Path = CACHE_DIR,
+    now: np.datetime64 | None = None,
+) -> Field | None:
+    """The newest forecast for ``[start, end]`` already on this machine, if any. Downloads nothing."""
+    request = _Request(start, end, grid, cache_dir, bbox)
+    return _read_cached(request, request.runs(now))
+
+
+def newest_run_is_saved(
+    start: np.datetime64,
+    end: np.datetime64,
+    *,
+    grid: str = "0.25",
+    cache_dir: Path = CACHE_DIR,
+    now: np.datetime64 | None = None,
+) -> bool:
+    """Whether the newest run that could be out for ``[start, end]`` is on this machine."""
+    request = _Request(start, end, grid, cache_dir)
+    return request.newest_saved(request.runs(now)) == 0
+
+
+def clear_old_downloads(
+    windows: Iterable[tuple[np.datetime64, np.datetime64]], cache_dir: Path, now: np.datetime64 | None = None
+) -> None:
+    """Delete every forecast in ``cache_dir`` but the newest saved for each of ``windows`` (start, end).
+
+    Parts of downloads that never finished go too. Nothing written in the
+    last hour is touched.
+    """
+    keep = set()
+    for start, end in windows:
+        for grid in ECMWF_GRIDS:
+            request = _Request(start, end, grid, cache_dir)
+            runs = request.runs(now)
+            newest = request.newest_saved(runs)
+            if newest is not None:
+                keep.add(request.cache_path(*runs[newest]))
+    oldest_in_use = time.time() - IDLE_FILE_S
+    for pattern in ("ecmwf-*.grib2", "ecmwf-*.part"):
+        for path in Path(cache_dir).glob(pattern):
+            with contextlib.suppress(OSError):  # gone already, or not ours to delete
+                if path not in keep and path.stat().st_mtime < oldest_in_use:
+                    path.unlink()
+
+
 def _read_cached(request: _Request, runs) -> Field | None:
     """The newest run already on this machine, if any."""
-    for run, steps in runs:
-        cache = request.cache_path(run, steps)
-        if cache is not None and cache.exists():
-            fld = request.read(cache, run)
-            fld.provenance = _provenance("cache", run, request.grid)
-            progress.emit("detail", text=f"Using the {_run_name(run)} run already saved on this machine")
-            return fld
-    return None
+    newest = request.newest_saved(runs)
+    if newest is None:
+        return None
+    run, steps = runs[newest]
+    fld = request.read(request.cache_path(run, steps), run)
+    fld.provenance = _provenance("cache", run, request.grid)
+    progress.emit("detail", text=f"Using the {_run_name(run)} run already saved on this machine")
+    return fld
 
 
 def _fetch_from(client, name: str, request: _Request, runs) -> Field:

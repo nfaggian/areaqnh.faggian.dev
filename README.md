@@ -50,7 +50,7 @@ is a C compiler. Without one the forecasts are the same, and take longer.
 
 | Command | What it does |
 | --- | --- |
-| `areaqnh serve` | run the map page |
+| `areaqnh serve` | run the map page, and download its forecasts in the background |
 | `areaqnh example [NAME ...]` | solve past events and check them |
 | `areaqnh demo` | solve made-up scenarios into `examples/output/` |
 | `areaqnh fetch-field`, `fetch-obs` | download a forecast, or the latest station QNH |

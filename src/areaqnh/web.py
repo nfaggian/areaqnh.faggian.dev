@@ -11,7 +11,8 @@ progress on the way: one JSON object a line as things happen (see
 :mod:`areaqnh.progress`), then ``{"event": "result", "data": ...}`` or
 ``{"event": "error", "error": ..., "stage": ...}`` as the last line. Each
 request has its own solve, and one that reports progress stops when its client
-goes away.
+goes away. Live forecasts come from :mod:`areaqnh.live`, which downloads them
+in the background.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from . import examples, layers, progress, sources, synthetic, trace, zones
 from .bands import TOLERANCE_HPA
 from .explain import explain
 from .labels import add_label_points, areas_geojson
+from .live import WINDOW, LiveForecasts, live_windows, window_at
 from .scoring import SplitWeights
 from .solver import LOW_LEVEL_FT, WINDOW_HOURS, Area, Field, Solution, solve
 from .verify import Observation, Report, parse_observation, verify
@@ -47,7 +49,6 @@ STATIC = resources.files("areaqnh") / "static"
 LIVE_OBS_CSV = sources.CACHE_DIR / "bom-obs.csv"
 NDJSON = "application/x-ndjson"
 KEEP_ALIVE_S = 1.0
-WINDOW = np.timedelta64(WINDOW_HOURS * 60, "m")
 MAP_MARGIN_DEG = 0.5
 
 
@@ -55,22 +56,10 @@ class BadRequest(ValueError):
     """A request that can't be answered; the message goes to the page."""
 
 
-def _window_at(when: np.datetime64) -> np.datetime64:
-    """Start of the window that holds ``when``: windows start at 01, 04, 07 ... UTC."""
-    first = when.astype("datetime64[D]").astype("datetime64[m]") + np.timedelta64(60, "m")
-    return first + (when - first) // WINDOW * WINDOW
-
-
-def live_windows(now: np.datetime64 | None = None) -> list[np.datetime64]:
-    """The current window and the next two."""
-    now = np.datetime64("now", "m") if now is None else np.datetime64(now, "m")
-    return [_window_at(now) + k * WINDOW for k in range(3)]
-
-
 def _windows_covered(fld: Field) -> list[np.datetime64]:
     """Every window the field covers from start to end."""
     first, last = fld.times.min(), fld.times.max()
-    start = _window_at(first)
+    start = window_at(first)
     windows = []
     while start + WINDOW <= last:
         if start >= first:
@@ -98,7 +87,7 @@ class _Inputs:
     obs_note: str | None = None
 
 
-def _live_inputs(req: dict, grid: str) -> _Inputs:
+def _live_inputs(req: dict, forecasts: LiveForecasts) -> _Inputs:
     """The open-data forecast for a current window, and the Bureau observations on this machine."""
     areas = zones.load_zones()
     windows = live_windows()
@@ -108,7 +97,7 @@ def _live_inputs(req: dict, grid: str) -> _Inputs:
     progress.emit("regions", areas=areas_geojson(areas))
     progress.stage("forecast")
     try:
-        fld = sources.fetch_ecmwf_field(sources.bbox_of(areas), window, window + WINDOW, grid=grid)
+        fld = forecasts.field(window)
     except Exception as exc:  # whatever stops the download is told on the page
         raise BadRequest(f"Live forecast unavailable: {exc}.") from exc
     obs_note = None
@@ -169,12 +158,15 @@ def _bundled_inputs(req: dict) -> _Inputs:
     return _Inputs(source, fld, areas, windows, window, observations)
 
 
-def run(req: dict, grid: str = "0.25") -> dict:
+def run(req: dict, forecasts: LiveForecasts | None = None) -> dict:
     """Solve one request; returns the JSON the page renders.
 
-    ``grid`` is the ECMWF open-data grid used for live windows.
+    ``forecasts`` supplies the live windows.
     """
-    inputs = _live_inputs(req, grid) if req.get("source") == "live" else _bundled_inputs(req)
+    if req.get("source") == "live":
+        inputs = _live_inputs(req, forecasts or LiveForecasts())
+    else:
+        inputs = _bundled_inputs(req)
     margin = float(req.get("margin", 0) or 0)
     if not 0 <= margin < TOLERANCE_HPA:
         raise BadRequest("margin must be at least 0 and below 5 hPa")
@@ -238,6 +230,8 @@ def _provenance(fld: Field) -> str | None:
     text = f"ECMWF run {prov['run']} ({prov['grid']}° grid), from {origin}."
     if prov["failed"]:
         text += " Skipped: " + "; ".join(prov["failed"]) + "."
+    if prov.get("newer_due"):
+        text += " A newer run is due and is being fetched; if it is out, the next solve uses it."
     return text
 
 
@@ -309,7 +303,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], verbose: bool = False, grid: str = "0.25"):
         super().__init__(address, Handler)
         self.verbose = verbose
-        self.grid = grid
+        self.forecasts = LiveForecasts(grid)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -368,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
             self._stream(req)
             return
         try:
-            answer = run(req, grid=self.server.grid)
+            answer = run(req, self.server.forecasts)
         except BadRequest as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         else:
@@ -387,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
         gone = threading.Event()
         context = contextvars.copy_context()
         solving = threading.Thread(
-            target=context.run, args=(_solve_for_stream, req, self.server.grid, events, gone), daemon=True
+            target=context.run, args=(_solve_for_stream, req, self.server.forecasts, events, gone), daemon=True
         )
         solving.start()
         try:
@@ -413,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
 
-def _solve_for_stream(req: dict, grid: str, events: queue.SimpleQueue, gone: threading.Event) -> None:
+def _solve_for_stream(req: dict, forecasts: LiveForecasts, events: queue.SimpleQueue, gone: threading.Event) -> None:
     """Run one request, putting its progress, then its answer, then ``None`` in ``events``.
 
     The solve stops at its next event once ``gone`` is set.
@@ -430,7 +424,7 @@ def _solve_for_stream(req: dict, grid: str, events: queue.SimpleQueue, gone: thr
 
     try:
         with progress.reporting(report):
-            events.put({"event": "result", "data": run(req, grid=grid)})
+            events.put({"event": "result", "data": run(req, forecasts)})
     except progress.Cancelled:
         pass
     except BadRequest as exc:
@@ -443,8 +437,12 @@ def _solve_for_stream(req: dict, grid: str, events: queue.SimpleQueue, gone: thr
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, verbose: bool = False, grid: str = "0.25") -> None:
-    """Serve the page until interrupted; ``grid`` is the ECMWF open-data grid for live windows."""
+    """Serve the page until interrupted; ``grid`` is the ECMWF open-data grid for live windows.
+
+    The forecast for the live windows is downloaded in the background meanwhile.
+    """
     server = Server((host, port), verbose=verbose, grid=grid)
+    server.forecasts.keep_ready()
     print(f"Area QNH solver running at http://{host}:{port}  (Ctrl+C to stop)")
     try:
         server.serve_forever()

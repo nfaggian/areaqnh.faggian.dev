@@ -9,6 +9,7 @@ import shapely
 from shapely.geometry import shape
 
 from areaqnh import examples, layers, sources, synthetic, web
+from areaqnh.live import LiveForecasts, live_windows
 from areaqnh.verify import Observation
 
 SYNTHETIC_WINDOW = np.datetime64("2026-12-22T01:00", "m")
@@ -42,9 +43,9 @@ def test_bad_requests():
 
 
 def test_live_windows_follow_the_01_utc_cycle():
-    ws = web.live_windows(np.datetime64("2026-12-22T09:38"))
+    ws = live_windows(np.datetime64("2026-12-22T09:38"))
     assert [str(w) for w in ws] == ["2026-12-22T07:00", "2026-12-22T10:00", "2026-12-22T13:00"]
-    ws = web.live_windows(np.datetime64("2026-12-22T00:30"))
+    ws = live_windows(np.datetime64("2026-12-22T00:30"))
     assert str(ws[0]) == "2026-12-21T22:00"
 
 
@@ -54,7 +55,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
     asked = {}
 
-    def fetch_field(bbox, start, end, grid):
+    def fetch_field(bbox, start, end, grid, **_options):
         asked.update(bbox=bbox, grid=grid)
         fld = synthetic.field("front")
         fld.times = fld.times + (start - SYNTHETIC_WINDOW)
@@ -70,11 +71,11 @@ def live(tmp_path, monkeypatch):
 
 def test_live_request_names_its_sources_and_scores_new_observations(live, monkeypatch):
     def fetch_observations(_states):
-        when = web.live_windows()[0] + np.timedelta64(30, "m")
+        when = live_windows()[0] + np.timedelta64(30, "m")
         return [Observation(when, 145.0, -36.0, 100.0, 1012.0, "STN")], ["IDT60920: timed out"]
 
     monkeypatch.setattr(sources, "fetch_bom_observations", fetch_observations)
-    out = web.run({"source": "live", "refresh_obs": True}, grid="0.1")
+    out = web.run({"source": "live", "refresh_obs": True}, LiveForecasts("0.1"))
     assert out["source"] == "live" and out["synthetic"] is False
     assert out["obs_note"] == (
         "Added 1 new BoM observations to the local cache. Missing: IDT60920: timed out."

@@ -14,11 +14,24 @@ fields needed are downloaded (and the terrain height on the 0.1 degree
 grid), then cropped to 110–161°E and 9–45°S. The run used is the newest
 that started by the start of the window and is at least 8 hours old (10 on
 the 0.1 degree grid), or the one before it when that isn't out yet. A run
-already downloaded for the window is used again, even when a newer one is
-out; delete it to fetch afresh. Steps three hours apart are interpolated to
-hourly values, which can't show a wiggle between them. Downloads are kept
-in `~/.cache/areaqnh`. `--provider open-meteo` uses
+already downloaded for the window is used again. `fetch-field` does so even
+when a newer one is out; delete it to fetch afresh. Steps three hours apart
+are interpolated to hourly values, which can't show a wiggle between them.
+Downloads are kept in `~/.cache/areaqnh`. `--provider open-meteo` uses
 [Open-Meteo](https://open-meteo.com)'s copy instead (CC BY 4.0).
+
+### The page's downloads
+
+While `areaqnh serve` runs, it keeps the newest run saved for the current
+window and the next two, in `~/.cache/areaqnh/live`. It looks when it starts
+and every ten minutes after that, and downloads nothing when it has the
+newest already. On the 0.25 degree grid a window is about 4 MB, and a server
+left running for a day fetches about 80 MB. The 0.1 degree grid takes
+several times more.
+
+It deletes files from that folder, and only that one: runs that a newer one
+has replaced and windows that are over, once they are an hour old. When a
+solve uses a saved run and a newer one is due, the page says so.
 
 The past events and the hard cases in `tests/hardcases/data/` are ECMWF
 runs saved in this repository, under the same licence.

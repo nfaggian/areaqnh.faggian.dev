@@ -5,9 +5,17 @@ import threading
 
 import pytest
 
-from areaqnh import web
+from areaqnh import live, web
 
 from hardcases import run
+
+
+@pytest.fixture(autouse=True)
+def forecast_folder(tmp_path, monkeypatch):
+    """An empty folder for live forecasts, in place of the one the page uses."""
+    folder = tmp_path / "live"
+    monkeypatch.setattr(live, "FORECAST_DIR", folder)
+    return folder
 
 
 @pytest.fixture()

@@ -10,6 +10,8 @@ Fields travel as ``{(shortName, step in hours): (lon, lat, values[lat, lon])}``.
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 
 from ..model import Field
@@ -25,6 +27,10 @@ MAX_STEP_H = 144
 CANDIDATE_RUNS = 4
 
 HOUR = np.timedelta64(1, "h")
+
+_reading = threading.Lock()
+"""Held while a GRIB file is read: ecCodes is only safe to use from several
+threads when it was built for that, and not every copy is."""
 
 
 def forecast_steps(run: np.datetime64, start: np.datetime64, end: np.datetime64) -> list[int]:
@@ -56,7 +62,7 @@ def read_grib_fields(path, bbox) -> dict:
 
     west, south, east, north = bbox
     fields = {}
-    with open(path, "rb") as fh:
+    with _reading, open(path, "rb") as fh:
         while (message := eccodes.codes_grib_new_from_file(fh)) is not None:
             try:
                 name = eccodes.codes_get(message, "shortName")
