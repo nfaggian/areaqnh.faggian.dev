@@ -81,7 +81,8 @@ class _Download:
         seen = 0
         while True:
             with self._changed:
-                self._changed.wait_for(lambda: self.done or len(self._events) > seen)
+                while not self.done and len(self._events) == seen:
+                    self._changed.wait()
                 events, done = self._events[seen:], self.done
             for event in events:
                 progress.emit(**event)
