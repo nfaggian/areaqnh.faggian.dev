@@ -1,4 +1,4 @@
-"""The live forecast, downloaded in the background so a solve seldom waits for it.
+"""Live data, downloaded in the background so a solve seldom waits for it.
 
 While the page's server runs, a thread keeps the newest ECMWF run saved for
 every window on offer: the current one and the next two. It looks as the
@@ -12,23 +12,31 @@ solves never fetch the same file at once, and a page that is closed doesn't
 throw away a download that is half done.
 
 The files are kept in :data:`FORECAST_DIR`, and go once no window needs them.
+
+The Bureau's station observations only check a forecast, so no solve waits for
+them: it uses those saved, and the page scores its result again when new ones
+have come.
 """
 
 from __future__ import annotations
 
+import csv
 import threading
 import time
 from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from . import progress, sources, zones
 from .solver import WINDOW_HOURS, Field
+from .verify import Observation, parse_observation
 
 FORECAST_DIR = sources.CACHE_DIR / "live"
 """A folder of its own, because old files are deleted from it."""
+OBSERVATIONS_CSV = sources.CACHE_DIR / "bom-obs.csv"
 LOOK_EVERY_S = 600.0
 WINDOW = np.timedelta64(WINDOW_HOURS * 60, "m")
 
@@ -46,20 +54,20 @@ def live_windows(now: np.datetime64 | None = None) -> list[np.datetime64]:
 
 
 class _Download:
-    """One download on a thread of its own, which any number of solves can wait for."""
+    """One download on a thread of its own, which any number of requests can wait for."""
 
-    def __init__(self, fetch: Callable[[], Field]):
+    def __init__(self, fetch: Callable[[], Any]):
         self._changed = threading.Condition()
         self._events: list[dict] = []
-        self._field: Field | None = None
+        self._result: Any = None
         self._error: Exception | None = None
         self.done = False
         threading.Thread(target=self._run, args=(fetch,), daemon=True).start()
 
-    def _run(self, fetch: Callable[[], Field]) -> None:
+    def _run(self, fetch: Callable[[], Any]) -> None:
         try:
             with progress.reporting(self._report):
-                self._field = fetch()
+                self._result = fetch()
         except Exception as exc:  # raised again for whoever waits
             self._error = exc
         finally:
@@ -72,8 +80,8 @@ class _Download:
             self._events.append(event)
             self._changed.notify_all()
 
-    def wait(self) -> Field:
-        """The forecast, once it is here.
+    def wait(self) -> Any:
+        """What was fetched, once it is here.
 
         Passes on the download's progress from its start. A waiting solve
         that is cancelled leaves, and the download goes on.
@@ -91,7 +99,7 @@ class _Download:
                 break
         if self._error is not None:
             raise RuntimeError(str(self._error) or type(self._error).__name__) from self._error
-        return self._field
+        return self._result
 
 
 class LiveForecasts:
@@ -159,3 +167,58 @@ class LiveForecasts:
         return sources.fetch_ecmwf_field(
             self._bbox, start, start + WINDOW, grid=self.grid, cache_dir=self.folder, update=True
         )
+
+
+class LiveObservations:
+    """The Bureau's station observations saved on this machine, and the download that adds to them."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or OBSERVATIONS_CSV
+        self._using_file = threading.Lock()
+        self._download: _Download | None = None
+        self._lock = threading.Lock()
+
+    def saved(self) -> list[Observation]:
+        """Everything saved so far. Raises ``ValueError`` for a row that can't be read."""
+        observations = []
+        with self._using_file:
+            if not self.path.exists():
+                return []
+            with open(self.path, newline="") as fh:
+                for row in csv.DictReader(fh):
+                    try:
+                        observations.append(parse_observation(row))
+                    except (KeyError, ValueError) as exc:
+                        raise ValueError(f"observations CSV: bad row {row!r} ({exc})") from exc
+        return observations
+
+    def fetch(self) -> str:
+        """Save the Bureau's latest observations, and return what to tell the user.
+
+        Requests made while a download is under way share it.
+        """
+        with self._lock:
+            if self._download is None or self._download.done:
+                self._download = _Download(self._fetch)
+            download = self._download
+        return download.wait()
+
+    def _fetch(self) -> str:
+        try:
+            observations, failed = sources.fetch_bom_observations(sources.ALL_STATES)
+            with self._using_file:
+                added = sources.append_observations(self.path, observations)
+        except (RuntimeError, OSError, KeyError):
+            return "Could not reach the BoM observations server."
+        note = f"Added {added} new BoM observations to the local cache."
+        if failed:
+            note += " Missing: " + "; ".join(failed) + "."
+        return note
+
+
+class LiveData:
+    """What the page's live view is made from."""
+
+    def __init__(self, grid: str = "0.25"):
+        self.forecasts = LiveForecasts(grid)
+        self.observations = LiveObservations()

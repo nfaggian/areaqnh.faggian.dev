@@ -39,6 +39,7 @@ BOM_ATTRIBUTION = (
 )
 OBS_COLUMNS = ["station", "time", "lon", "lat", "elev_ft", "qnh"]
 FETCH_TRIES = 2
+TIMEOUT_S = 20.0
 
 
 def _number(text: str | None) -> float | None:
@@ -82,7 +83,7 @@ def _period_qnh(period: ET.Element) -> float | None:
     return qnh
 
 
-def _ftp_bytes(url: str, timeout: float = 60.0) -> bytes:
+def _ftp_bytes(url: str, timeout: float = TIMEOUT_S) -> bytes:
     with urllib.request.urlopen(url, timeout=timeout) as response:
         return response.read()
 

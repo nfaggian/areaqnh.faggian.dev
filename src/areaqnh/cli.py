@@ -13,7 +13,7 @@ import numpy as np
 from . import examples, sources, synthetic, web, zones
 from .geometry import Gazetteer
 from .labels import add_label_points, areas_geojson
-from .live import live_windows
+from .live import OBSERVATIONS_CSV, live_windows
 from .scoring import SplitWeights
 from .solver import Area, Field, Solution, load_areas, solve
 from .verify import Observation, verify, verify_files
@@ -316,7 +316,7 @@ def _add_data_commands(commands) -> None:
     command = commands.add_parser("fetch-obs", help="latest BoM station QNH (anonymous FTP, personal use)")
     command.set_defaults(func=cmd_fetch_obs)
     command.add_argument("--states", default=",".join(sources.ALL_STATES), help="comma-separated, e.g. VIC,NSW")
-    command.add_argument("--out", default=str(web.LIVE_OBS_CSV))
+    command.add_argument("--out", default=str(OBSERVATIONS_CSV))
 
     command = commands.add_parser("check-sources", help="try each forecast source and the BoM observations")
     command.set_defaults(func=cmd_check_sources)

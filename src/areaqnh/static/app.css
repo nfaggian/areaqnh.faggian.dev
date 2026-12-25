@@ -201,6 +201,10 @@ select {
 .btn:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line2));
 }
+#refresh-obs:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .btn svg {
   width: 15px;
   height: 15px;

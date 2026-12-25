@@ -114,7 +114,7 @@ def test_a_failure_names_its_stage(server, monkeypatch):
 def test_closing_the_page_stops_its_solve(server, monkeypatch):
     stopped = threading.Event()
 
-    def endless(_req, _forecasts):
+    def endless(_req, _live):
         try:
             for i in range(3000):
                 progress.emit("detail", text=str(i))

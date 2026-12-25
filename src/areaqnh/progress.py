@@ -9,11 +9,10 @@ Events are plain dictionaries, sent to the page as one JSON line each:
 
 ``{"event": "stage", "stage": ...}``
     A stage begins, and the one before it is finished. In order:
-    ``forecast``, ``stations`` (when observations are fetched), ``values``
-    (each region banded on its own), ``lines`` (split lines drawn and
-    neighbours held within the limit, in as many rounds as that takes),
-    ``checks`` (every region checked as issued) and ``page`` (what the page
-    draws).
+    ``forecast``, ``values`` (each region banded on its own), ``lines``
+    (split lines drawn and neighbours held within the limit, in as many
+    rounds as that takes), ``checks`` (every region checked as issued) and
+    ``page`` (what the page draws).
 ``{"event": "regions", "areas": ...}``
     The outlines of the regions about to be solved, as GeoJSON.
 ``{"event": "detail", "text": ...}``
