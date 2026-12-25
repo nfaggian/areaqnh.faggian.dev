@@ -10,6 +10,11 @@ on 127.0.0.1 unless `--host` says otherwise.
   two, or a past event (`/?example=tc-zelia` links to one). When no
   forecast source answers, the page says so. It never shows made-up data
   instead, but what was on the map before stays there.
+- **Background download:** while the server runs, it downloads the forecast
+  for those three windows ahead of time, and looks for newer runs every ten
+  minutes. A solve starts on the newest run saved, and waits for a download
+  only when its window has none yet. [Data](data.md#the-pages-downloads)
+  says what is kept.
 - **Layers:** issued values; the forecast QNH in colour; the forecast error
   (issued value minus forecast at every point below 1,000 ft, with high
   ground hatched); isobars; zone outlines; stations; aerodromes and navaids.
@@ -24,7 +29,8 @@ on 127.0.0.1 unless `--host` says otherwise.
 - **Settings:** a margin of 0 to 2 hPa held back for forecast error, and an
   amendment (`AMD`) switch.
 - **Progress:** each stage of the download and the solve as it happens.
-  Asking for something else, or closing the page, stops the solve.
+  Asking for something else, or closing the page, stops the solve, but not
+  a download.
 
 The land and borders are bundled. The optional map tiles need internet and
 WebGL.

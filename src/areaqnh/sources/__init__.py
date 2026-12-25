@@ -22,7 +22,15 @@ Bureau of Meteorology observations
 """
 
 from .ecmwf import ECMWF_ATTRIBUTION, ECMWF_GRIDS, ECMWF_PARAMS, field_from_ecmwf, forecast_steps, read_grib_fields
-from .ecmwf_download import ECMWF_SOURCE_NAMES, ECMWF_SOURCES, check_ecmwf_sources, fetch_ecmwf_field
+from .ecmwf_download import (
+    ECMWF_SOURCE_NAMES,
+    ECMWF_SOURCES,
+    check_ecmwf_sources,
+    clear_old_downloads,
+    fetch_ecmwf_field,
+    newest_run_is_saved,
+    saved_ecmwf_field,
+)
 from .observations import ALL_STATES, BOM_ATTRIBUTION, append_observations, fetch_bom_observations
 from .open_meteo import OPEN_METEO_ATTRIBUTION, fetch_open_meteo_field
 from .shared import CACHE_DIR, bbox_of
@@ -40,10 +48,13 @@ __all__ = [
     "append_observations",
     "bbox_of",
     "check_ecmwf_sources",
+    "clear_old_downloads",
     "fetch_bom_observations",
     "fetch_ecmwf_field",
     "fetch_open_meteo_field",
     "field_from_ecmwf",
     "forecast_steps",
+    "newest_run_is_saved",
     "read_grib_fields",
+    "saved_ecmwf_field",
 ]

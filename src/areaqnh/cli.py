@@ -13,6 +13,7 @@ import numpy as np
 from . import examples, sources, synthetic, web, zones
 from .geometry import Gazetteer
 from .labels import add_label_points, areas_geojson
+from .live import live_windows
 from .scoring import SplitWeights
 from .solver import Area, Field, Solution, load_areas, solve
 from .verify import Observation, verify, verify_files
@@ -198,7 +199,7 @@ def cmd_fetch_obs(args) -> int:
 
 
 def cmd_check_sources(_args) -> int:
-    start = web.live_windows()[0]
+    start = live_windows()[0]
     rows = sources.check_ecmwf_sources(start, start + WINDOW)
     for row in rows:
         mark = "ok  " if row["ok"] else "FAIL"

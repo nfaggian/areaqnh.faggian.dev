@@ -13,7 +13,15 @@ from shapely.geometry import box
 
 from areaqnh import progress, synthetic
 from areaqnh.solver import Area, Field
-from areaqnh.sources import bbox_of, ecmwf, ecmwf_download, fetch_ecmwf_field
+from areaqnh.sources import (
+    bbox_of,
+    clear_old_downloads,
+    ecmwf,
+    ecmwf_download,
+    fetch_ecmwf_field,
+    newest_run_is_saved,
+    saved_ecmwf_field,
+)
 from areaqnh.sources.ecmwf import ecmwf_run_and_steps
 from areaqnh.sources.shared import qnh_from_station_pressure, steady_field
 from areaqnh.sources.terrain import LowGroundMask, low_ground_mask, low_level_heights, terrain_from_pressures
@@ -280,6 +288,60 @@ def test_unknown_grid_and_source_are_refused(tmp_path):
         fetch(tmp_path, grid="0.05")
     with pytest.raises(ValueError, match="source"):
         fetch(tmp_path, source="nowhere")
+
+
+# Newer runs
+
+
+def test_an_update_fetches_a_newer_run_than_the_one_saved(tmp_path):
+    options = {"cache_dir": tmp_path, "now": NOW}
+    assert saved_ecmwf_field(GRIB_BBOX, START, END, **options) is None
+    fetch(tmp_path, FakeClient(missing=1))  # the 00Z run isn't out yet
+    assert not newest_run_is_saved(START, END, **options)
+    # Without an update, the saved run does.
+    assert fetch(tmp_path, unreachable()).provenance["run"] == "2026-12-21T18Z"
+
+    client = FakeClient()
+    fld = fetch(tmp_path, client, update=True)
+    assert (fld.provenance["source"], fld.provenance["run"]) == ("ecmwf", "2026-12-22T00Z")
+    assert [r["time"] for r in client.requests] == [0]
+    assert newest_run_is_saved(START, END, **options)
+    assert saved_ecmwf_field(GRIB_BBOX, START, END, **options).provenance["run"] == "2026-12-22T00Z"
+    # Nothing newer can be out, so nothing is asked for.
+    offline = unreachable()
+    assert fetch(tmp_path, offline, update=True).provenance["source"] == "cache" and offline.calls == 0
+
+
+def test_an_update_keeps_to_the_saved_run_when_no_newer_one_comes(tmp_path):
+    fetch(tmp_path, FakeClient(missing=1))
+    offline = unreachable()
+    fld = fetch(tmp_path, offline, update=True)
+    assert (fld.provenance["source"], fld.provenance["run"]) == ("cache", "2026-12-21T18Z")
+    assert offline.calls == len(ecmwf_download.ECMWF_SOURCES)
+
+
+def test_only_old_downloads_no_window_needs_are_cleared(tmp_path):
+    def save(name, hours_old=2.0):
+        path = tmp_path / name
+        path.write_bytes(b"")
+        when = time.time() - hours_old * 3600
+        os.utime(path, (when, when))
+
+    save("ecmwf-2026-12-22T00-9-15.grib2")  # the newest for the window
+    save("ecmwf-0p1-2026-12-21T18-15-21.grib2")  # and on the other grid
+    save("ecmwf-2026-12-21T18-15-21.grib2")  # a newer run replaced it
+    save("ecmwf-2026-12-21T18-12-18.grib2")  # its window is over
+    save("ecmwf-2026-12-22T00-12-18.1-2.part")  # a download that was cut off
+    save("ecmwf-2026-12-22T00-12-18.3-4.part", hours_old=0.1)  # one still under way
+    save("bom-obs.csv")
+    clear_old_downloads([(START, END)], tmp_path, now=np.datetime64("2026-12-22T09:40"))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "bom-obs.csv",
+        "ecmwf-0p1-2026-12-21T18-15-21.grib2",
+        "ecmwf-2026-12-22T00-12-18.3-4.part",
+        "ecmwf-2026-12-22T00-9-15.grib2",
+    ]
+    clear_old_downloads([(START, END)], tmp_path / "missing")
 
 
 # What the download reports
