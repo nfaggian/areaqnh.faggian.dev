@@ -6,7 +6,11 @@ made-up scenario and answers with the messages, the band polygons, the map
 layers and the verification report. ``/api/examples`` and ``/api/scenarios``
 list the events and scenarios.
 
-A request that accepts ``application/x-ndjson`` gets the same answer with
+``POST /api/observations`` downloads the Bureau's latest station observations,
+and ``POST /api/verify`` scores a live solution the page already has against
+all those saved. Neither is part of a solve, so a slow download holds none up.
+
+A solve that accepts ``application/x-ndjson`` gets the same answer with
 progress on the way: one JSON object a line as things happen (see
 :mod:`areaqnh.progress`), then ``{"event": "result", "data": ...}`` or
 ``{"event": "error", "error": ..., "stage": ...}`` as the last line. Each
@@ -19,13 +23,11 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import csv
 import json
 import mimetypes
 import queue
 import threading
 import traceback
-from collections.abc import Iterable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,14 +41,14 @@ from . import examples, layers, progress, sources, synthetic, trace, zones
 from .bands import TOLERANCE_HPA
 from .explain import explain
 from .labels import add_label_points, areas_geojson
-from .live import WINDOW, LiveForecasts, live_windows, window_at
+from .live import WINDOW, LiveData, live_windows, window_at
 from .scoring import SplitWeights
 from .solver import LOW_LEVEL_FT, WINDOW_HOURS, Area, Field, Solution, solve
-from .verify import Observation, Report, parse_observation, verify
+from .verify import Observation, Report, verify
 
 MAX_BODY_BYTES = 1024 * 1024
+MAX_SOLUTION_BYTES = 64 * MAX_BODY_BYTES
 STATIC = resources.files("areaqnh") / "static"
-LIVE_OBS_CSV = sources.CACHE_DIR / "bom-obs.csv"
 NDJSON = "application/x-ndjson"
 KEEP_ALIVE_S = 1.0
 MAP_MARGIN_DEG = 0.5
@@ -84,10 +86,9 @@ class _Inputs:
     """The windows on offer."""
     window: np.datetime64
     observations: list[Observation]
-    obs_note: str | None = None
 
 
-def _live_inputs(req: dict, forecasts: LiveForecasts) -> _Inputs:
+def _live_inputs(req: dict, live: LiveData) -> _Inputs:
     """The open-data forecast for a current window, and the Bureau observations on this machine."""
     areas = zones.load_zones()
     windows = live_windows()
@@ -97,41 +98,17 @@ def _live_inputs(req: dict, forecasts: LiveForecasts) -> _Inputs:
     progress.emit("regions", areas=areas_geojson(areas))
     progress.stage("forecast")
     try:
-        fld = forecasts.field(window)
+        fld = live.forecasts.field(window)
     except Exception as exc:  # whatever stops the download is told on the page
         raise BadRequest(f"Live forecast unavailable: {exc}.") from exc
-    obs_note = None
-    if req.get("refresh_obs"):
-        progress.stage("stations")
-        obs_note = _refresh_observations(req.get("states") or sources.ALL_STATES)
-    observations = _saved_observations() if LIVE_OBS_CSV.exists() else []
-    return _Inputs("live", fld, areas, windows, window, observations, obs_note)
+    return _Inputs("live", fld, areas, windows, window, _saved_observations(live))
 
 
-def _refresh_observations(states: Iterable[str]) -> str:
-    """Add the Bureau's latest observations to the local cache; returns what to tell the user."""
+def _saved_observations(live: LiveData) -> list[Observation]:
     try:
-        observations, failed = sources.fetch_bom_observations(states)
-        added = sources.append_observations(LIVE_OBS_CSV, observations)
-    except (RuntimeError, OSError, KeyError):
-        note = "Could not reach the BoM observations server."
-        progress.emit("note", text=note)
-        return note
-    note = f"Added {added} new BoM observations to the local cache."
-    if failed:
-        note += " Missing: " + "; ".join(failed) + "."
-    return note
-
-
-def _saved_observations() -> list[Observation]:
-    observations = []
-    with open(LIVE_OBS_CSV, newline="") as fh:
-        for row in csv.DictReader(fh):
-            try:
-                observations.append(parse_observation(row))
-            except (KeyError, ValueError) as exc:
-                raise BadRequest(f"observations CSV: bad row {row!r} ({exc})") from exc
-    return observations
+        return live.observations.saved()
+    except ValueError as exc:
+        raise BadRequest(str(exc)) from exc
 
 
 def _bundled_inputs(req: dict) -> _Inputs:
@@ -158,13 +135,13 @@ def _bundled_inputs(req: dict) -> _Inputs:
     return _Inputs(source, fld, areas, windows, window, observations)
 
 
-def run(req: dict, forecasts: LiveForecasts | None = None) -> dict:
+def run(req: dict, live: LiveData | None = None) -> dict:
     """Solve one request; returns the JSON the page renders.
 
-    ``forecasts`` supplies the live windows.
+    ``live`` supplies the live windows and the observations.
     """
     if req.get("source") == "live":
-        inputs = _live_inputs(req, forecasts or LiveForecasts())
+        inputs = _live_inputs(req, live or LiveData())
     else:
         inputs = _bundled_inputs(req)
     margin = float(req.get("margin", 0) or 0)
@@ -207,7 +184,6 @@ def _describe_inputs(inputs: _Inputs, has_points: bool) -> dict:
         "window": f"{inputs.window}Z",
         "windows": [f"{w}Z" for w in inputs.windows],
         "areas": areas_geojson(inputs.areas),
-        "obs_note": inputs.obs_note,
         "attribution": attribution,
         "provenance": _provenance(inputs.fld),
     }
@@ -260,8 +236,6 @@ def _map_and_checks(inputs: _Inputs, sol: Solution) -> dict:
     geo = add_label_points(sol.to_geojson())
     west, south, east, north = shapely.unary_union([a.polygon for a in inputs.areas]).bounds
     bbox = (west - MAP_MARGIN_DEG, south - MAP_MARGIN_DEG, east + MAP_MARGIN_DEG, north + MAP_MARGIN_DEG)
-    observations = [o for o in inputs.observations if window <= o.time <= end]
-    report = verify(geo, observations) if observations else None
     return {
         "bbox": bbox,
         "solution": geo,
@@ -269,9 +243,28 @@ def _map_and_checks(inputs: _Inputs, sol: Solution) -> dict:
         "isobars_hourly": layers.hourly_isobars(fld, window, WINDOW_HOURS, bbox),
         "error_grid": layers.error_grid(fld, geo, window, WINDOW_HOURS),
         "qnh_grid": layers.qnh_grid(fld, window, WINDOW_HOURS),
+        **_score(geo, inputs.observations, window),
+    }
+
+
+def _score(geo: dict, observations: list[Observation], window: np.datetime64) -> dict:
+    """How the issued values compare with the observations made in the window."""
+    observations = [o for o in observations if window <= o.time <= window + WINDOW]
+    report = verify(geo, observations) if observations else None
+    return {
         "verification": report.to_dict() if report else None,
         "observations": _scored_stations(geo, observations, report) if report else [],
     }
+
+
+def check_again(req: dict, live: LiveData) -> dict:
+    """Score a live solution against the observations saved by now; ``req`` has its ``solution`` and ``window``."""
+    observations = _saved_observations(live)
+    try:
+        window = np.datetime64(str(req["window"]).rstrip("Z"), "m")
+        return _score(req["solution"], observations, window)
+    except (KeyError, TypeError, ValueError, shapely.errors.ShapelyError) as exc:
+        raise BadRequest(f"not a solution that can be checked ({type(exc).__name__}: {exc})") from exc
 
 
 def _scored_stations(geo: dict, observations: list[Observation], report: Report) -> list[dict]:
@@ -303,7 +296,7 @@ class Server(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], verbose: bool = False, grid: str = "0.25"):
         super().__init__(address, Handler)
         self.verbose = verbose
-        self.forecasts = LiveForecasts(grid)
+        self.live = LiveData(grid)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -346,11 +339,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, (STATIC / name).read_bytes(), content_type)
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.split("?", 1)[0] != "/api/solve":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/api/solve", "/api/observations", "/api/verify"):
             self._send_not_found()
             return
         length = int(self.headers.get("Content-Length") or 0)
-        if not 0 < length <= MAX_BODY_BYTES:
+        if not 0 < length <= (MAX_SOLUTION_BYTES if path == "/api/verify" else MAX_BODY_BYTES):
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large or empty"})
             return
         try:
@@ -358,15 +352,22 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "request is not JSON"})
             return
-        if NDJSON in (self.headers.get("Accept") or ""):
+        if path == "/api/solve" and NDJSON in (self.headers.get("Accept") or ""):
             self._stream(req)
             return
         try:
-            answer = run(req, self.server.forecasts)
+            answer = self._answer(path, req)
         except BadRequest as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         else:
             self._send_json(HTTPStatus.OK, answer)
+
+    def _answer(self, path: str, req: dict) -> dict:
+        if path == "/api/observations":
+            return {"note": self.server.live.observations.fetch()}
+        if path == "/api/verify":
+            return check_again(req, self.server.live)
+        return run(req, self.server.live)
 
     def _stream(self, req: dict) -> None:
         """Answer with progress, one JSON line at a time, then the result."""
@@ -381,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         gone = threading.Event()
         context = contextvars.copy_context()
         solving = threading.Thread(
-            target=context.run, args=(_solve_for_stream, req, self.server.forecasts, events, gone), daemon=True
+            target=context.run, args=(_solve_for_stream, req, self.server.live, events, gone), daemon=True
         )
         solving.start()
         try:
@@ -407,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
 
-def _solve_for_stream(req: dict, forecasts: LiveForecasts, events: queue.SimpleQueue, gone: threading.Event) -> None:
+def _solve_for_stream(req: dict, live: LiveData, events: queue.SimpleQueue, gone: threading.Event) -> None:
     """Run one request, putting its progress, then its answer, then ``None`` in ``events``.
 
     The solve stops at its next event once ``gone`` is set.
@@ -424,7 +425,7 @@ def _solve_for_stream(req: dict, forecasts: LiveForecasts, events: queue.SimpleQ
 
     try:
         with progress.reporting(report):
-            events.put({"event": "result", "data": run(req, forecasts)})
+            events.put({"event": "result", "data": run(req, live)})
     except progress.Cancelled:
         pass
     except BadRequest as exc:
@@ -442,7 +443,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000, verbose: bool = False, grid
     The forecast for the live windows is downloaded in the background meanwhile.
     """
     server = Server((host, port), verbose=verbose, grid=grid)
-    server.forecasts.keep_ready()
+    server.live.forecasts.keep_ready()
     print(f"Area QNH solver running at http://{host}:{port}  (Ctrl+C to stop)")
     try:
         server.serve_forever()

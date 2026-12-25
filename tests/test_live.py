@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from areaqnh import live, progress, sources, web
-from areaqnh.live import WINDOW, LiveForecasts, live_windows
+from areaqnh.live import WINDOW, LiveForecasts, LiveObservations, live_windows
+from areaqnh.verify import Observation
 
 WAIT_S = 10
 
@@ -172,3 +173,30 @@ def test_the_page_is_told_when_a_newer_run_is_due():
         "ECMWF run 2026-12-22T00Z (0.25° grid), from the copy saved on this machine. "
         "A newer run is due and is being fetched; if it is out, the next solve uses it."
     )
+
+
+def test_observations_are_saved_once_and_shared_by_requests(monkeypatch):
+    fetching, answer = threading.Event(), threading.Event()
+    asked = []
+
+    def fetch(states):
+        asked.append(states)
+        fetching.set()
+        assert answer.wait(WAIT_S)
+        return [Observation(np.datetime64("2026-12-22T09:30"), 145.0, -36.0, 100.0, 1012.0, "STN")], []
+
+    monkeypatch.setattr(sources, "fetch_bom_observations", fetch)
+    observations = LiveObservations()
+    assert observations.saved() == []
+    first, notes = _in_thread(observations.fetch)
+    assert fetching.wait(WAIT_S)
+    second, more_notes = _in_thread(observations.fetch)
+    assert observations.saved() == []  # not held up by the download
+    second.join(0.1)
+    answer.set()
+    first.join(WAIT_S)
+    second.join(WAIT_S)
+    assert notes == more_notes == ["Added 1 new BoM observations to the local cache."]
+    assert len(asked) == 1
+    assert [o.station for o in observations.saved()] == ["STN"]
+    assert observations.fetch() == "Added 0 new BoM observations to the local cache."

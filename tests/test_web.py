@@ -1,5 +1,6 @@
 import base64
 import json
+import threading
 import urllib.error
 import urllib.request
 
@@ -9,7 +10,7 @@ import shapely
 from shapely.geometry import shape
 
 from areaqnh import examples, layers, sources, synthetic, web
-from areaqnh.live import LiveForecasts, live_windows
+from areaqnh.live import LiveData, live_windows
 from areaqnh.verify import Observation
 
 SYNTHETIC_WINDOW = np.datetime64("2026-12-22T01:00", "m")
@@ -50,9 +51,8 @@ def test_live_windows_follow_the_01_utc_cycle():
 
 
 @pytest.fixture()
-def live(tmp_path, monkeypatch):
-    """Live requests answered by a made-up field for whichever window is asked."""
-    monkeypatch.setattr(web, "LIVE_OBS_CSV", tmp_path / "obs.csv")
+def feed(monkeypatch):
+    """Live forecasts answered by a made-up field for whichever window is asked."""
     asked = {}
 
     def fetch_field(bbox, start, end, grid, **_options):
@@ -69,41 +69,72 @@ def live(tmp_path, monkeypatch):
     return asked
 
 
-def test_live_request_names_its_sources_and_scores_new_observations(live, monkeypatch):
-    def fetch_observations(_states):
-        when = live_windows()[0] + np.timedelta64(30, "m")
-        return [Observation(when, 145.0, -36.0, 100.0, 1012.0, "STN")], ["IDT60920: timed out"]
+def _station(window):
+    return Observation(window + np.timedelta64(30, "m"), 145.0, -36.0, 100.0, 1012.0, "STN")
 
-    monkeypatch.setattr(sources, "fetch_bom_observations", fetch_observations)
-    out = web.run({"source": "live", "refresh_obs": True}, LiveForecasts("0.1"))
+
+def test_live_request_names_its_sources(feed):
+    out = web.run({"source": "live"}, LiveData("0.1"))
     assert out["source"] == "live" and out["synthetic"] is False
-    assert out["obs_note"] == (
-        "Added 1 new BoM observations to the local cache. Missing: IDT60920: timed out."
-    )
-    assert out["verification"]["overall"]["n"] == 1
+    assert out["verification"] is None and out["observations"] == []
     assert out["provenance"] == (
         "ECMWF run 2026-12-22T00Z (0.1° grid), from ECMWF's copy on Google Cloud. "
         "Skipped: ECMWF's own server: could not connect."
     )
     assert sources.ECMWF_ATTRIBUTION in out["attribution"] and sources.BOM_ATTRIBUTION in out["attribution"]
-    west, south, east, north = live["bbox"]
+    west, south, east, north = feed["bbox"]
     assert 110 <= west and east <= 161 and -45 <= south and north <= -9
 
 
-def test_live_request_goes_on_without_the_observations_server(live, monkeypatch):
+def test_a_solve_never_waits_for_observations(server, feed, monkeypatch):
+    fetching, answer = threading.Event(), threading.Event()
+
+    def slow(_states):
+        fetching.set()
+        assert answer.wait(60)
+        return [_station(window)], ["IDT60920: timed out"]
+
+    monkeypatch.setattr(sources, "fetch_bom_observations", slow)
+    notes = []
+    asking = threading.Thread(target=lambda: notes.append(_ask(server, "observations", {})["note"]))
+    asking.start()
+    assert fetching.wait(10)
+    out = _ask(server, "solve", {"source": "live"})  # answered while the download hangs
+    window = np.datetime64(out["window"].rstrip("Z"), "m")
+    assert out["ok"] and out["verification"] is None and not notes
+    answer.set()
+    asking.join(10)
+    assert notes == ["Added 1 new BoM observations to the local cache. Missing: IDT60920: timed out."]
+
+    # Scoring that answer again gives what a new solve would.
+    score = _ask(server, "verify", {"window": out["window"], "solution": out["solution"]})
+    assert score["verification"]["overall"]["n"] == 1
+    assert [o["station"] for o in score["observations"]] == ["STN"]
+    again = _ask(server, "solve", {"source": "live", "window": out["window"]})
+    assert score == {key: again[key] for key in score}
+
+
+def test_the_observations_server_can_be_out_of_reach(server, monkeypatch):
     def unreachable(_states):
         raise RuntimeError("could not fetch BoM observations")
 
     monkeypatch.setattr(sources, "fetch_bom_observations", unreachable)
-    out = web.run({"source": "live", "refresh_obs": True})
-    assert out["obs_note"] == "Could not reach the BoM observations server."
-    assert out["verification"] is None
+    assert _ask(server, "observations", {}) == {"note": "Could not reach the BoM observations server."}
 
 
-def test_live_request_reports_a_bad_row_in_the_cache(live):
-    web.LIVE_OBS_CSV.write_text("station,time,lon,lat,elev_ft,qnh\nSTN,2026-12-22T01:00Z,x,-36,100,1012\n")
+@pytest.mark.parametrize("req", [{}, {"window": "2026-12-22T01:00Z"}, {"window": "x", "solution": {"features": []}}])
+def test_only_a_solution_can_be_verified(req):
+    data = LiveData()
+    data.observations.path.write_text("station,time,lon,lat,elev_ft,qnh\nSTN,2026-12-22T01:00Z,145,-36,100,1012\n")
+    with pytest.raises(web.BadRequest, match="not a solution"):
+        web.check_again(req, data)
+
+
+def test_live_request_reports_a_bad_row_in_the_cache(feed):
+    data = LiveData()
+    data.observations.path.write_text("station,time,lon,lat,elev_ft,qnh\nSTN,2026-12-22T01:00Z,x,-36,100,1012\n")
     with pytest.raises(web.BadRequest, match="observations CSV: bad row .*could not convert string to float: 'x'"):
-        web.run({"source": "live"})
+        web.run({"source": "live"}, data)
 
 
 def test_live_reports_fetch_failure(monkeypatch):
@@ -119,6 +150,13 @@ def test_live_reports_fetch_failure(monkeypatch):
 def url(server):
     host, port = server.server_address
     return f"http://{host}:{port}"
+
+
+def _ask(server, what, req):
+    host, port = server.server_address
+    body = json.dumps(req).encode()
+    with urllib.request.urlopen(urllib.request.Request(f"http://{host}:{port}/api/{what}", data=body)) as res:
+        return json.loads(res.read())
 
 
 def _post(url, body):

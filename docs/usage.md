@@ -15,6 +15,10 @@ on 127.0.0.1 unless `--host` says otherwise.
   minutes. A solve starts on the newest run saved, and waits for a download
   only when its window has none yet. [Data](data.md#the-pages-downloads)
   says what is kept.
+- **While something downloads:** the page stays in use. Until a new forecast
+  is here the last result stays up, and past events can be opened. Station
+  observations are fetched apart from the solve, and the forecast on screen
+  is checked against them when they arrive.
 - **Layers:** issued values; the forecast QNH in colour; the forecast error
   (issued value minus forecast at every point below 1,000 ft, with high
   ground hatched); isobars; zone outlines; stations; aerodromes and navaids.
@@ -39,6 +43,10 @@ WebGL.
 `application/x-ndjson` gets a line of JSON for each step, with that object
 as `data` in the last one: `{"event": "result", "data": ...}`. If the solve
 fails, the last line is an `error` event.
+
+`POST /api/observations` with `{}` fetches the latest station observations.
+`POST /api/verify` with a live answer's `window` and `solution` checks it
+against all those saved.
 
 ## A run from live data
 

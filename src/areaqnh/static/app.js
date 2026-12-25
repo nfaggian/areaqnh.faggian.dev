@@ -385,7 +385,6 @@
   // Every mark here comes from an event the server sent (areaqnh/progress.py).
   const STAGES = {
     forecast: { label: 'Forecast', say: 'Getting the forecast', short: 'Forecast' },
-    stations: { label: 'Station observations', say: 'Fetching station observations', short: 'Observations' },
     values: { label: 'Values for each region', say: 'Finding values for each region', short: 'Values' },
     lines: { label: 'Split lines and neighbours', say: 'Drawing split lines and checking neighbours', short: 'Lines' },
     checks: { label: 'Final checks', say: 'Checking every region', short: 'Checks' },
@@ -489,12 +488,7 @@
     j.dirty = false;
     // Stages still to come are listed too, so it is clear how much is left.
     const has = new Set(j.stages.map((x) => x.name));
-    const later =
-      j.ms != null && !j.failed
-        ? []
-        : Object.keys(STAGES).filter(
-            (k) => !has.has(k) && (k !== 'stations' || (j.body.refresh_obs && !has.has('values'))),
-          );
+    const later = j.ms != null && !j.failed ? [] : Object.keys(STAGES).filter((k) => !has.has(k));
     // Rows stay in place and only their text changes, so the spinner turns smoothly.
     const list = $('#prog-steps'),
       want = [...j.stages.map((x) => x.name), ...later];
@@ -564,7 +558,12 @@
     $('#prog-key').hidden = tiles.hidden || !j.regions.size;
     if (j.ms == null) {
       pill('busy', pillText(j, st));
-      if (j.shown) drawRegions(j);
+      if (j.shown) {
+        const kept = keepsLast(j);
+        document.body.classList.toggle('solving', !kept);
+        $('#prog-title').textContent = kept ? 'Getting the forecast · last result shown' : 'Solving';
+        if (!kept) drawRegions(j);
+      }
     }
   }
   function pillText(j, st) {
@@ -618,6 +617,13 @@
     }
   }
 
+  // While the forecast is fetched, the last result stays up and in use. It
+  // steps back once the solver starts.
+  const keepsLast = (j) => {
+    const st = stageNow(j);
+    return !!data && (!st || st.name === 'forecast');
+  };
+
   // Shown at once when there is nothing else to look at, and after a moment
   // when there is, so a quick solve doesn't flash past.
   function showProgress(j) {
@@ -627,8 +633,6 @@
     $('#prog').hidden = false;
     $('#prog').open = true;
     $('#prog').classList.remove('bad');
-    $('#prog-title').textContent = 'Solving';
-    document.body.classList.add('solving');
     drawProgress(j);
   }
   function endProgress(j, failed = null) {
@@ -690,15 +694,11 @@
   }
 
   async function solve(opts = {}) {
+    const wasShown = !!job && job.shown;
     if (job) {
       // Asked for something else meanwhile: stop that solve, but keep what it
-      // was asked for and hadn't done.
-      if (!opts.newSource)
-        opts = {
-          ...job.opts,
-          ...opts,
-          refreshObs: opts.refreshObs || (job.opts.refreshObs && !job.stages.some((x) => x.name === 'values')),
-        };
+      // was asked for.
+      if (!opts.newSource) opts = { ...job.opts, ...opts };
       job.abort.abort();
       clearInterval(job.timer);
       clearTimeout(job.wait);
@@ -707,17 +707,14 @@
     const body = { margin: Number($('#margin').value), amendment: $('#amd').checked };
     if (opts.window) body.window = opts.window;
     else if (data && !opts.newSource) body.window = data.window;
-    if (source === 'live') {
-      body.source = 'live';
-      if (opts.refreshObs) body.refresh_obs = true;
-    } else if (source === 'example') body.example = exampleName;
+    if (source === 'live') body.source = 'live';
+    else if (source === 'example') body.example = exampleName;
     else body.scenario = source;
     const j = (job = newJob(opts));
-    j.body = body;
     status('Solving…');
     document.body.classList.add('busy');
     pill('busy', 'Solving');
-    if (!data || document.body.classList.contains('solving')) showProgress(j);
+    if (!data || wasShown) showProgress(j);
     else j.wait = setTimeout(() => showProgress(j), 300);
     j.timer = setInterval(() => drawProgress(j), 80);
     try {
@@ -744,10 +741,9 @@
       pill(fails ? 'warn' : 'ok', sum);
       announce(sum);
       status(
-        (json.obs_note ? json.obs_note + ' ' : '') +
-          (fails
-            ? `${fails} issue${fails > 1 ? 's' : ''}: see the Message tab.`
-            : `Solved the ${json.window.slice(11, 13)}Z window.`),
+        fails
+          ? `${fails} issue${fails > 1 ? 's' : ''}: see the Message tab.`
+          : `Solved the ${json.window.slice(11, 13)}Z window.`,
         fails > 0,
       );
     } catch (e) {
@@ -758,9 +754,59 @@
       announce('Not solved. ' + e.message);
       pill('bad', e.offline ? 'Offline' : 'Not solved');
     }
+    if (scoreLater) scoreStations();
   }
 
-  function pick(src, run = true) {
+  // ---- Station observations ----
+  // They only check a forecast, so they download apart from the solve, and
+  // what is on screen is scored again once they are here.
+  let fetchingStations = false;
+  let scoreLater = false; // they came during a solve, which may have missed them
+  const stationsNote = (msg) => {
+    $('#obs-msg').hidden = false;
+    $('#obs-msg').textContent = msg;
+  };
+  async function ask(path, body) {
+    const res = await fetch(path, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Something went wrong.');
+    return json;
+  }
+  async function fetchStations() {
+    if (fetchingStations) return;
+    fetchingStations = true;
+    $('#refresh-obs').disabled = true;
+    stationsNote('Fetching the latest observations. You can carry on meanwhile.');
+    try {
+      stationsNote((await ask('/api/observations', {})).note);
+    } catch (e) {
+      stationsNote('Could not fetch the observations: ' + e.message);
+    }
+    fetchingStations = false;
+    $('#refresh-obs').disabled = false;
+    scoreStations();
+  }
+  async function scoreStations() {
+    scoreLater = !!job;
+    if (job || !data || data.source !== 'live') return;
+    const scored = data;
+    try {
+      const score = await ask('/api/verify', { window: scored.window, solution: scored.solution });
+      if (data !== scored) return; // a newer solve has the new observations already
+      const drawn = scored.observations.length || score.observations.length;
+      Object.assign(scored, score);
+      if (drawn) redraw();
+      renderResults();
+    } catch (e) {
+      stationsNote('Could not check the forecast against the observations: ' + e.message);
+    }
+  }
+
+  function pick(src) {
     source = src;
     $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.src === src)));
     $('#src-note').textContent = notes[src];
@@ -771,7 +817,8 @@
       showExample();
       fitted = false;
     }
-    if (run) solve({ newSource: true, refreshObs: src === 'live' });
+    solve({ newSource: true });
+    if (src === 'live') fetchStations();
   }
   $$('#sources button').forEach((b) =>
     b.addEventListener('click', () => {
@@ -798,7 +845,7 @@
       history.replaceState(null, '', u);
     } catch (err) {}
   });
-  $('#refresh-obs').addEventListener('click', () => solve({ refreshObs: true }));
+  $('#refresh-obs').addEventListener('click', fetchStations);
   $('#margin').addEventListener('input', () => {
     $('#margin-out').textContent = `${$('#margin').value} hPa`;
   });
@@ -1745,9 +1792,11 @@
       $('#byarea tbody').innerHTML = '';
       $('#misses').innerHTML = '';
       note.textContent =
-        source === 'live'
-          ? 'No BoM observations for this window on this machine yet. Press “Fetch latest BoM obs” during the window to collect them.'
-          : 'No observations for this window.';
+        source !== 'live'
+          ? 'No observations for this window.'
+          : fetchingStations
+            ? 'Fetching the latest BoM observations. The check appears here once they arrive.'
+            : 'No BoM observations for this window on this machine yet. Press “Fetch latest BoM obs” during the window to collect them.';
       return;
     }
     note.textContent = data.example
@@ -2232,10 +2281,7 @@
       $('#src-note').textContent = 'Test mode: ' + notes[example];
       $$('#sources button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
       solve({ newSource: true });
-    } else {
-      pick('live', false);
-      solve({ newSource: true, refreshObs: true });
-    }
+    } else pick('live');
   }
   start();
 })();

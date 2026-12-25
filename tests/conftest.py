@@ -11,11 +11,10 @@ from hardcases import run
 
 
 @pytest.fixture(autouse=True)
-def forecast_folder(tmp_path, monkeypatch):
-    """An empty folder for live forecasts, in place of the one the page uses."""
-    folder = tmp_path / "live"
-    monkeypatch.setattr(live, "FORECAST_DIR", folder)
-    return folder
+def no_saved_downloads(tmp_path, monkeypatch):
+    """Nothing saved from earlier, in place of the downloads the page uses."""
+    monkeypatch.setattr(live, "FORECAST_DIR", tmp_path / "live")
+    monkeypatch.setattr(live, "OBSERVATIONS_CSV", tmp_path / "bom-obs.csv")
 
 
 @pytest.fixture()
