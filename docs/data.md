@@ -17,10 +17,7 @@ the 0.1 degree grid), or the one before it when that isn't out yet. A run
 already downloaded for the window is used again. `fetch-field` does so even
 when a newer one is out; delete it to fetch afresh. Steps three hours apart
 are interpolated to hourly values, which can't show a wiggle between them.
-Downloads are kept in `~/.cache/areaqnh`. `--provider open-meteo` uses
-[Open-Meteo](https://open-meteo.com)'s copy instead (CC BY 4.0). That one is
-also kept and used again for the same window, and `fetch-field` says when it
-was fetched.
+Downloads are kept in `~/.cache/areaqnh`.
 
 ### The page's downloads
 

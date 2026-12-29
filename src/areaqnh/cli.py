@@ -170,22 +170,14 @@ def cmd_fetch_field(args) -> int:
     else:
         bbox = sources.bbox_of(_areas(args))
     start = _window_start(args)
-    if args.provider == "open-meteo":
-        fld = sources.fetch_open_meteo_field(bbox, start, start + WINDOW, res=args.res)
-        credit = sources.OPEN_METEO_ATTRIBUTION
-        if fld.provenance["source"] == "cache":
-            print(f"Open-Meteo forecast saved on this machine at {fld.provenance['fetched']}")
-            print(f"  delete {fld.provenance['path']} to fetch it afresh")
-    else:
-        fld = sources.fetch_ecmwf_field(bbox, start, start + WINDOW, source=args.mirror, grid=args.grid)
-        credit = sources.ECMWF_ATTRIBUTION
-        origin = sources.ECMWF_SOURCE_NAMES.get(fld.provenance["source"], "the local cache")
-        print(f"ECMWF run {fld.provenance['run']} ({fld.provenance['grid']}° grid) from {origin}")
-        for failure in fld.provenance["failed"]:
-            print(f"  skipped {failure}")
+    fld = sources.fetch_ecmwf_field(bbox, start, start + WINDOW, source=args.mirror, grid=args.grid)
+    origin = sources.ECMWF_SOURCE_NAMES.get(fld.provenance["source"], "the local cache")
+    print(f"ECMWF run {fld.provenance['run']} ({fld.provenance['grid']}° grid) from {origin}")
+    for failure in fld.provenance["failed"]:
+        print(f"  skipped {failure}")
     fld.save(args.out)
     print(f"wrote {args.out}: {fld.lat.size} x {fld.lon.size} grid, {fld.times.size} hours")
-    print(credit)
+    print(sources.ECMWF_ATTRIBUTION)
     return 0
 
 
@@ -288,12 +280,6 @@ def _add_data_commands(commands) -> None:
     command = commands.add_parser("fetch-field", help="ECMWF IFS forecast QNH (Australian domain)")
     command.set_defaults(func=cmd_fetch_field)
     command.add_argument(
-        "--provider",
-        choices=["ecmwf", "open-meteo"],
-        default="ecmwf",
-        help="ECMWF open data 3-hourly (default) or Open-Meteo 9 km hourly",
-    )
-    command.add_argument(
         "--grid",
         choices=["0.25", "0.1"],
         default="0.25",
@@ -311,7 +297,6 @@ def _add_data_commands(commands) -> None:
         "--areas", help="GeoJSON areas; the grid covers them, clipped to Australia (default: the BoM zones)"
     )
     region.add_argument("--bbox", help="west,south,east,north")
-    command.add_argument("--res", type=float, default=0.5, help="Open-Meteo grid spacing in degrees (default 0.5)")
     command.add_argument("--out", required=True, help=".npz to write")
 
     command = commands.add_parser("fetch-obs", help="latest BoM station QNH (anonymous FTP, personal use)")
