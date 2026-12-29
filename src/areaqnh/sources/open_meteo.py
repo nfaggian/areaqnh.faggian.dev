@@ -66,6 +66,8 @@ def _fill_missing_hours(qnh: np.ndarray) -> None:
         if missing.any():
             nearby = qnh[t - 1] if t > 0 else qnh[t + 1]
             qnh[t][missing] = nearby[missing]
+    if np.isnan(qnh).any():
+        raise ValueError("Open-Meteo has no surface pressure for part of this window")
 
 
 def fetch_open_meteo_field(
@@ -81,7 +83,9 @@ def fetch_open_meteo_field(
     """Forecast QNH over ``bbox`` (west, south, east, north) every ``res`` degrees.
 
     Asks for ``batch`` locations at a time, pausing to stay under Open-Meteo's
-    limit, and keeps the finished field in ``cache_dir``.
+    limit, and keeps the finished field in ``cache_dir``. A field kept for the
+    same request is used again, however old: ``provenance`` says when it was
+    fetched, and deleting its ``path`` fetches it afresh.
     """
     west, south, east, north = bbox
     lon = np.round(np.arange(west, east + res / 2, res), 4)
@@ -91,12 +95,20 @@ def fetch_open_meteo_field(
     digest = hashlib.sha1(json.dumps(request).encode()).hexdigest()[:16]
     cache = Path(cache_dir) / f"openmeteo-{digest}.npz"
     if cache.exists():
-        return Field.load(cache)
+        fld = Field.load(cache)
+        fld.provenance = _provenance("cache", cache)
+        return fld
     fld = parse_open_meteo([fetch(url) for url in _paced_urls(lon, lat, start, end, batch)], lon, lat)
     fld.elev_ft = low_level_heights(fld.lon, fld.lat, fld.elev_ft)
     cache.parent.mkdir(parents=True, exist_ok=True)
     fld.save(cache)
+    fld.provenance = _provenance("open-meteo", cache)
     return fld
+
+
+def _provenance(source: str, cache: Path) -> dict:
+    fetched = np.datetime64(int(cache.stat().st_mtime), "s").astype("datetime64[m]")
+    return {"source": source, "fetched": f"{fetched}Z", "path": str(cache)}
 
 
 def _paced_urls(lon, lat, start, end, batch: int) -> Iterator[str]:
@@ -114,7 +126,7 @@ def _paced_urls(lon, lat, start, end, batch: int) -> Iterator[str]:
         query = {
             "latitude": ",".join(f"{v:.4f}" for v in lats[i : i + calls]),
             "longitude": ",".join(f"{v:.4f}" for v in lons[i : i + calls]),
-            "hourly": "surface_pressure,pressure_msl",
+            "hourly": "surface_pressure",
             "models": OPEN_METEO_MODEL,
             "start_hour": str(start)[:13] + ":00",
             "end_hour": str(end)[:13] + ":00",

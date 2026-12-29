@@ -50,6 +50,8 @@ class Field:
 
     ``qnh`` has shape ``(time, lat, lon)``; ``elev_ft`` has shape
     ``(lat, lon)``; ``times`` are ``numpy.datetime64`` in UTC.
+    ``provenance`` says where a downloaded or saved forecast came from. It is
+    empty for any other field, and :meth:`save` leaves it out.
     """
 
     lon: np.ndarray
@@ -57,6 +59,7 @@ class Field:
     times: np.ndarray
     qnh: np.ndarray
     elev_ft: np.ndarray
+    provenance: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.lon = np.asarray(self.lon, dtype=float)

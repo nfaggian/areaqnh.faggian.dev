@@ -75,7 +75,7 @@ lists the conflicts. `areaqnh <command> --help` lists every option.
 ## Options
 
 - **Margin** (`--margin 1`): solves to ±4 hPa, which leaves 1 hPa for
-  forecast error.
+  forecast error. It has to be at least 0 and below 5.
 - **Weights** (`--weights 'mae=2,unnamed=0.5'`): what counts for more when
   several splits meet the rules. The [spec](spec.md#choosing-among-valid-splits)
   lists them.

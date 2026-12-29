@@ -31,7 +31,7 @@ from .ecmwf_download import (
     newest_run_is_saved,
     saved_ecmwf_field,
 )
-from .observations import ALL_STATES, BOM_ATTRIBUTION, append_observations, fetch_bom_observations
+from .observations import ALL_STATES, BOM_ATTRIBUTION, append_observations, fetch_bom_observations, write_observations
 from .open_meteo import OPEN_METEO_ATTRIBUTION, fetch_open_meteo_field
 from .shared import CACHE_DIR, bbox_of
 
@@ -57,4 +57,5 @@ __all__ = [
     "newest_run_is_saved",
     "read_grib_fields",
     "saved_ecmwf_field",
+    "write_observations",
 ]

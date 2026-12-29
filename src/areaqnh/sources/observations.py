@@ -115,18 +115,26 @@ def fetch_bom_observations(states=ALL_STATES, fetch=_ftp_bytes) -> tuple[list[Ob
 def append_observations(path: str | Path, observations: list[Observation]) -> int:
     """Add observations to a local CSV, skipping (station, time) repeats; returns how many were new."""
     path = Path(path)
-    seen = set()
-    is_new_file = not path.exists()
-    if not is_new_file:
-        with open(path, newline="") as fh:
-            seen = {(row["station"], row["time"]) for row in csv.DictReader(fh)}
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_observations(path, observations)
+        return len(observations)
+    with open(path, newline="") as fh:
+        seen = {(row["station"], row["time"]) for row in csv.DictReader(fh)}
     new = [o for o in observations if (o.station, f"{o.time}Z") not in seen]
-    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", newline="") as fh:
-        writer = csv.writer(fh)
-        if is_new_file:
-            writer.writerow(OBS_COLUMNS)
-        for o in new:
-            elev_ft = "nan" if math.isnan(o.elev_ft) else round(o.elev_ft)
-            writer.writerow([o.station, f"{o.time}Z", o.lon, o.lat, elev_ft, round(o.qnh, 1)])
+        csv.writer(fh).writerows(_csv_row(o) for o in new)
     return len(new)
+
+
+def write_observations(path: str | Path, observations: list[Observation]) -> None:
+    """Write observations to a new CSV, replacing any file there."""
+    with open(path, "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(OBS_COLUMNS)
+        writer.writerows(_csv_row(o) for o in observations)
+
+
+def _csv_row(o: Observation) -> list:
+    elev_ft = "nan" if math.isnan(o.elev_ft) else round(o.elev_ft)
+    return [o.station, f"{o.time}Z", o.lon, o.lat, elev_ft, round(o.qnh, 1)]
