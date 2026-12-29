@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import sys
 from pathlib import Path
@@ -11,14 +10,21 @@ from pathlib import Path
 import numpy as np
 
 from . import examples, sources, synthetic, web, zones
+from .bands import TOLERANCE_HPA
 from .geometry import Gazetteer
 from .labels import add_label_points, areas_geojson
-from .live import OBSERVATIONS_CSV, live_windows
+from .live import OBSERVATIONS_CSV, WINDOW, live_windows
 from .scoring import SplitWeights
 from .solver import Area, Field, Solution, load_areas, solve
-from .verify import Observation, verify, verify_files
+from .verify import verify, verify_files
 
-WINDOW = np.timedelta64(3, "h")
+
+def _margin(text: str) -> float:
+    """``--margin``: hPa held back from the tolerance, which it can't add to or use up."""
+    margin = float(text)
+    if not 0 <= margin < TOLERANCE_HPA:
+        raise argparse.ArgumentTypeError(f"must be at least 0 and below {TOLERANCE_HPA} hPa")
+    return margin
 
 
 def _weights(args) -> SplitWeights:
@@ -43,7 +49,7 @@ def cmd_solve(args) -> int:
         points = Gazetteer.from_csv(args.gazetteer)
     else:
         points = None if args.no_points else zones.load_points()
-    sol = solve(fld, areas, _window_start(args), tol=5 - args.margin, points=points, weights=_weights(args))
+    sol = solve(fld, areas, _window_start(args), tol=TOLERANCE_HPA - args.margin, points=points, weights=_weights(args))
     print(sol.messages(gazetteer=points, amendment=args.amd))
     if args.geojson:
         Path(args.geojson).write_text(json.dumps(add_label_points(sol.to_geojson())))
@@ -70,13 +76,13 @@ def cmd_demo(args) -> int:
     for scenario in args.scenarios or synthetic.SCENARIOS:
         fld = synthetic.field(scenario)
         fld.save(out / f"{scenario}.npz")
-        sol = solve(fld, areas, start, tol=5 - args.margin, points=points, weights=_weights(args))
+        sol = solve(fld, areas, start, tol=TOLERANCE_HPA - args.margin, points=points, weights=_weights(args))
         text = sol.messages(gazetteer=points)
         (out / f"{scenario}.txt").write_text(text + "\n")
         geo = add_label_points(sol.to_geojson())
         (out / f"{scenario}.geojson").write_text(json.dumps(geo))
         observations = synthetic.observations(fld, seed=1)
-        _write_observations(out / f"{scenario}-obs.csv", observations)
+        sources.write_observations(out / f"{scenario}-obs.csv", observations)
         report = verify(geo, observations).to_dict()
         (out / f"{scenario}-verify.json").write_text(json.dumps(report, indent=2))
         print(f"== {scenario} ==")
@@ -86,14 +92,6 @@ def cmd_demo(args) -> int:
             print(f"WARNING: {conflict}")
         print()
     return 0
-
-
-def _write_observations(path: Path, observations: list[Observation]) -> None:
-    with open(path, "w", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["station", "time", "lon", "lat", "elev_ft", "qnh"])
-        for o in observations:
-            writer.writerow([o.station, f"{o.time}Z", o.lon, o.lat, round(o.elev_ft), o.qnh])
 
 
 def example_report(name: str, margin: float = 0.0) -> str:
@@ -110,7 +108,7 @@ def example_report(name: str, margin: float = 0.0) -> str:
         f"Lowest forecast QNH: {fld.qnh.min():.1f} hPa.",
     ]
     for start in example.window_starts:
-        sol = solve(fld, areas, start, tol=5 - margin, points=points)
+        sol = solve(fld, areas, start, tol=TOLERANCE_HPA - margin, points=points)
         in_window = [o for o in observations if start <= o.time <= start + WINDOW]
         lines += ["", f"-- window {start}Z --", sol.messages(gazetteer=points)]
         lines += _forecast_fit(sol, example.areas)
@@ -172,19 +170,14 @@ def cmd_fetch_field(args) -> int:
     else:
         bbox = sources.bbox_of(_areas(args))
     start = _window_start(args)
-    if args.provider == "open-meteo":
-        fld = sources.fetch_open_meteo_field(bbox, start, start + WINDOW, res=args.res)
-        credit = sources.OPEN_METEO_ATTRIBUTION
-    else:
-        fld = sources.fetch_ecmwf_field(bbox, start, start + WINDOW, source=args.mirror, grid=args.grid)
-        credit = sources.ECMWF_ATTRIBUTION
-        origin = sources.ECMWF_SOURCE_NAMES.get(fld.provenance["source"], "the local cache")
-        print(f"ECMWF run {fld.provenance['run']} ({fld.provenance['grid']}° grid) from {origin}")
-        for failure in fld.provenance["failed"]:
-            print(f"  skipped {failure}")
+    fld = sources.fetch_ecmwf_field(bbox, start, start + WINDOW, source=args.mirror, grid=args.grid)
+    origin = sources.ECMWF_SOURCE_NAMES.get(fld.provenance["source"], "the local cache")
+    print(f"ECMWF run {fld.provenance['run']} ({fld.provenance['grid']}° grid) from {origin}")
+    for failure in fld.provenance["failed"]:
+        print(f"  skipped {failure}")
     fld.save(args.out)
     print(f"wrote {args.out}: {fld.lat.size} x {fld.lon.size} grid, {fld.times.size} hours")
-    print(credit)
+    print(sources.ECMWF_ATTRIBUTION)
     return 0
 
 
@@ -218,7 +211,7 @@ def cmd_check_sources(_args) -> int:
 
 
 def _add_margin(command: argparse.ArgumentParser) -> None:
-    command.add_argument("--margin", type=float, default=0.0, help="as for solve")
+    command.add_argument("--margin", type=_margin, default=0.0, help="as for solve")
 
 
 def _add_weights(command: argparse.ArgumentParser) -> None:
@@ -244,7 +237,7 @@ def _add_solving_commands(commands) -> None:
     command.add_argument("--amd", action="store_true", help="issue as an amendment")
     command.add_argument(
         "--margin",
-        type=float,
+        type=_margin,
         default=0.0,
         help="hPa of the ±5 budget to hold back for forecast error (solves to ±(5 - margin))",
     )
@@ -287,12 +280,6 @@ def _add_data_commands(commands) -> None:
     command = commands.add_parser("fetch-field", help="ECMWF IFS forecast QNH (Australian domain)")
     command.set_defaults(func=cmd_fetch_field)
     command.add_argument(
-        "--provider",
-        choices=["ecmwf", "open-meteo"],
-        default="ecmwf",
-        help="ECMWF open data 3-hourly (default) or Open-Meteo 9 km hourly",
-    )
-    command.add_argument(
         "--grid",
         choices=["0.25", "0.1"],
         default="0.25",
@@ -310,7 +297,6 @@ def _add_data_commands(commands) -> None:
         "--areas", help="GeoJSON areas; the grid covers them, clipped to Australia (default: the BoM zones)"
     )
     region.add_argument("--bbox", help="west,south,east,north")
-    command.add_argument("--res", type=float, default=0.5, help="Open-Meteo grid spacing in degrees (default 0.5)")
     command.add_argument("--out", required=True, help=".npz to write")
 
     command = commands.add_parser("fetch-obs", help="latest BoM station QNH (anonymous FTP, personal use)")

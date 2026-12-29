@@ -59,6 +59,13 @@ def test_solve_takes_weights(calm_field):
         _solve(calm_field, "--weights", "nope=1")
 
 
+@pytest.mark.parametrize("margin", ["-1", "5", "nan"])
+def test_a_margin_cannot_loosen_or_use_up_the_tolerance(margin, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["example", f"--margin={margin}"])
+    assert "must be at least 0 and below 5 hPa" in capsys.readouterr().err
+
+
 def test_demo_writes_files_that_verify_reads(tmp_path, capsys):
     assert cli.main(["demo", "--out", str(tmp_path), "calm"]) == 0
     assert {p.name for p in tmp_path.iterdir()} == {
@@ -93,11 +100,10 @@ def test_serve_passes_its_options_on(monkeypatch):
     assert seen == {"host": "0.0.0.0", "port": 9090, "verbose": True, "grid": "0.1"}
 
 
-def test_fetch_field_from_either_provider(tmp_path, monkeypatch, capsys):
+def test_fetch_field_says_where_the_forecast_came_from(tmp_path, monkeypatch, capsys):
     fld = synthetic.field("calm")
     fld.provenance = {"source": "aws", "run": "2026-12-22T00Z", "grid": "0.25", "failed": ["google: timeout"]}
     monkeypatch.setattr(sources, "fetch_ecmwf_field", lambda bbox, start, end, source, grid: fld)
-    monkeypatch.setattr(sources, "fetch_open_meteo_field", lambda bbox, start, end, res: fld)
     out = tmp_path / "field.npz"
     fetch = ["fetch-field", "--window", "2026-12-22T01:00Z", "--out", str(out)]
     assert cli.main([*fetch, "--bbox", "110,-45,155,-10"]) == 0
@@ -105,8 +111,6 @@ def test_fetch_field_from_either_provider(tmp_path, monkeypatch, capsys):
     assert "ECMWF run 2026-12-22T00Z (0.25° grid) from ECMWF's copy on Amazon Web Services" in text
     assert "skipped google: timeout" in text and sources.ECMWF_ATTRIBUTION in text
     assert out.exists()
-    assert cli.main([*fetch, "--provider", "open-meteo", "--res", "1.0"]) == 0
-    assert sources.OPEN_METEO_ATTRIBUTION in capsys.readouterr().out
 
 
 OBSERVATION = Observation(np.datetime64("2026-12-22T01:00"), 145.0, -37.8, 100.0, 1013.0, "YMML")

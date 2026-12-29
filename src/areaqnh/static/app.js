@@ -1248,55 +1248,75 @@
   };
   const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
   const imerc = (y) => (360 / Math.PI) * Math.atan(Math.exp(y)) - 90;
-  const errDecoded = {};
-  function errValues(h) {
-    const g = data.error_grid;
+  // The error and QNH grids arrive as base64, a byte for each point. Decoded
+  // hours are kept with the grid they came from, so solving a window again,
+  // with another margin or a newer run, never shows the grid from before.
+  const decodedGrids = new WeakMap();
+  function gridValues(g, h, decode) {
     if (!g || !g.hours[h]) return null;
-    const key = data.window + h;
-    if (!errDecoded[key]) {
-      const bin = atob(g.hours[h]),
-        a = new Int8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) a[i] = (bin.charCodeAt(i) << 24) >> 24;
-      errDecoded[key] = a;
-    }
-    return errDecoded[key];
+    if (!decodedGrids.has(g)) decodedGrids.set(g, {});
+    const hours = decodedGrids.get(g);
+    if (!hours[h]) hours[h] = decode(Uint8Array.from(atob(g.hours[h]), (c) => c.charCodeAt(0)));
+    return hours[h];
   }
-  function errAt(latlng) {
-    const g = data && data.error_grid,
-      a = g && errValues(hour);
+  // Degrees between a grid's points, and its outer edges, half a step past the end points.
+  const gridStep = (g) => [(g.lon[1] - g.lon[0]) / (g.nx - 1), (g.lat[1] - g.lat[0]) / (g.ny - 1)];
+  function gridEdges(g) {
+    const [dx, dy] = gridStep(g).map((d) => Math.abs(d) / 2);
+    return {
+      south: Math.min(...g.lat) - dy,
+      north: Math.max(...g.lat) + dy,
+      west: Math.min(...g.lon) - dx,
+      east: Math.max(...g.lon) + dx,
+    };
+  }
+  // The value of the grid point nearest a place; null off the grid.
+  function gridAt(g, a, latlng) {
     if (!a) return null;
-    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1),
-      dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
+    const [dx, dy] = gridStep(g);
     const i = Math.round((latlng.lng - g.lon[0]) / dx),
       j = Math.round((latlng.lat - g.lat[0]) / dy);
-    if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) return null;
-    const v = a[j * g.nx + i];
-    return v === -128 ? null : v === -127 ? 'high' : v / g.scale;
+    return i < 0 || j < 0 || i >= g.nx || j >= g.ny ? null : a[j * g.nx + i];
+  }
+  function gridCanvas(W, H) {
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d');
+    return { cv, ctx, img: ctx.createImageData(W, H) };
+  }
+  function showGrid({ cv, ctx, img }, { south, north, west, east }, name, className) {
+    ctx.putImageData(img, 0, 0);
+    const corners = [
+      [south, west],
+      [north, east],
+    ];
+    L.imageOverlay(cv.toDataURL(), corners, { pane: name, className, interactive: false }).addTo(layers[name]);
+  }
+
+  const errValues = (h) => gridValues(data.error_grid, h, (bytes) => new Int8Array(bytes.buffer));
+  function errAt(latlng) {
+    const g = data.error_grid,
+      v = gridAt(g, errValues(hour), latlng);
+    return v === null || v === -128 ? null : v === -127 ? 'high' : v / g.scale;
   }
   function drawError() {
     const g = data.error_grid,
       a = errValues(hour);
     if (!a) return;
-    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1),
-      dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
-    const south = Math.min(g.lat[0], g.lat[1]) - Math.abs(dy) / 2,
-      north = Math.max(g.lat[0], g.lat[1]) + Math.abs(dy) / 2;
-    const west = Math.min(g.lon[0], g.lon[1]) - Math.abs(dx) / 2,
-      east = Math.max(g.lon[0], g.lon[1]) + Math.abs(dx) / 2;
+    const [, dy] = gridStep(g),
+      edges = gridEdges(g);
     // Rows are laid out in Mercator so the picture lines up with the map.
     // Ground above 1,000 ft (outside the rule) gets a thin diagonal hatch.
     const S = 4,
       W = g.nx * S,
       H = g.ny * S,
-      yN = merc(north),
-      yS = merc(south),
+      yN = merc(edges.north),
+      yS = merc(edges.south),
       c = errColors();
     const hatch = hex(current() === 'dark' ? '#8a8a8a' : '#9a9a9a');
-    const cv = document.createElement('canvas');
-    cv.width = W;
-    cv.height = H;
-    const ctx = cv.getContext('2d'),
-      img = ctx.createImageData(W, H);
+    const picture = gridCanvas(W, H),
+      { img } = picture;
     for (let r = 0; r < H; r++) {
       const lat = imerc(yN + ((r + 0.5) / H) * (yS - yN));
       const j = Math.round((lat - g.lat[0]) / dy);
@@ -1320,15 +1340,7 @@
         img.data[o + 3] = 225;
       }
     }
-    ctx.putImageData(img, 0, 0);
-    L.imageOverlay(
-      cv.toDataURL(),
-      [
-        [south, west],
-        [north, east],
-      ],
-      { pane: 'error', className: 'err-img', interactive: false },
-    ).addTo(layers.error);
+    showGrid(picture, edges, 'error', 'err-img');
   }
   // Forecast QNH and error at a point, for whichever layers are on.
   const fieldLines = (latlng) => {
@@ -1425,61 +1437,34 @@
     $('#qnh-opts').hidden = !shown.qnh;
   };
   $('input[data-layer=qnh]').addEventListener('change', qnhOpts);
-  const qnhDecoded = {};
-  function qnhValues(h) {
+  const qnhValues = (h) => {
     const g = data.qnh_grid;
-    if (!g || !g.hours[h]) return null;
-    const key = data.window + h;
-    if (!qnhDecoded[key]) {
-      const bin = atob(g.hours[h]),
-        a = new Float32Array(bin.length);
-      for (let i = 0; i < bin.length; i++) {
-        const c = bin.charCodeAt(i);
-        a[i] = c === 255 ? NaN : g.base + c * g.step;
-      }
-      qnhDecoded[key] = a;
-    }
-    return qnhDecoded[key];
-  }
+    return gridValues(g, h, (bytes) => Float32Array.from(bytes, (c) => (c === 255 ? NaN : g.base + c * g.step)));
+  };
   function qnhAt(latlng) {
-    const g = data && data.qnh_grid,
-      a = g && qnhValues(hour);
-    if (!a) return null;
-    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1),
-      dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
-    const i = Math.round((latlng.lng - g.lon[0]) / dx),
-      j = Math.round((latlng.lat - g.lat[0]) / dy);
-    if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) return null;
-    const v = a[j * g.nx + i];
+    const v = gridAt(data.qnh_grid, qnhValues(hour), latlng);
     return Number.isNaN(v) ? null : v;
   }
   function drawQnh() {
     const g = data.qnh_grid,
       a = qnhValues(hour);
     if (!a) return;
-    const dx = (g.lon[1] - g.lon[0]) / (g.nx - 1),
-      dy = (g.lat[1] - g.lat[0]) / (g.ny - 1);
-    const south = Math.min(g.lat[0], g.lat[1]) - Math.abs(dy) / 2,
-      north = Math.max(g.lat[0], g.lat[1]) + Math.abs(dy) / 2;
-    const west = Math.min(g.lon[0], g.lon[1]) - Math.abs(dx) / 2,
-      east = Math.max(g.lon[0], g.lon[1]) + Math.abs(dx) / 2;
+    const [, dy] = gridStep(g),
+      edges = gridEdges(g);
     // Smooth the field between grid points (bilinear), then step it to whole
     // hPa. Rows are laid out in Mercator so the picture lines up with the map.
     const S = Math.max(1, Math.min(8, Math.floor(2400 / g.nx)));
     const W = g.nx * S,
       H = g.ny * S,
-      yN = merc(north),
-      yS = merc(south),
+      yN = merc(edges.north),
+      yS = merc(edges.south),
       ramp = qnhRamp();
     const [lo, hi, step] = qnhRange(g),
       n = (hi - lo) / step,
       lut = [];
     for (let k = 0; k < n; k++) lut.push(qnhRgb((k + 0.5) / n, ramp));
-    const cv = document.createElement('canvas');
-    cv.width = W;
-    cv.height = H;
-    const ctx = cv.getContext('2d'),
-      img = ctx.createImageData(W, H);
+    const picture = gridCanvas(W, H),
+      { img } = picture;
     const at = (i, j) => a[j * g.nx + i];
     // First the step of every pixel (-1 where there is no value), then the
     // colours, with a thin darker edge where the step changes, so each 1 hPa
@@ -1515,15 +1500,7 @@
       img.data[o + 2] = c[2] * f;
       img.data[o + 3] = 255;
     }
-    ctx.putImageData(img, 0, 0);
-    L.imageOverlay(
-      cv.toDataURL(),
-      [
-        [south, west],
-        [north, east],
-      ],
-      { pane: 'qnh', className: 'qnh-img', interactive: false },
-    ).addTo(layers.qnh);
+    showGrid(picture, edges, 'qnh', 'qnh-img');
   }
 
   function redraw() {

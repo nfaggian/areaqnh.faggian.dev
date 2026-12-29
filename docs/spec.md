@@ -591,7 +591,7 @@ The 0.1 degree files carry the model's own orography (surface geopotential
 `z` at step 0), so on that grid the height is read, and only worked out as
 above if that field is missing.
 
-Downloaded fields (ECMWF and Open-Meteo) are rounded to 0.001 hPa of QNH
+Downloaded fields are rounded to 0.001 hPa of QNH
 and 0.01 ft of height, so that every machine gives the same forecast from
 the same files: processors differ in the last bits of exponentials, and
 the solver's choices can turn on those bits where two options tie.

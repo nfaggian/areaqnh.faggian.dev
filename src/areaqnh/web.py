@@ -191,7 +191,7 @@ def _describe_inputs(inputs: _Inputs, has_points: bool) -> dict:
 
 def _provenance(fld: Field) -> str | None:
     """Where the forecast came from, in words; ``None`` for a made-up field."""
-    prov = getattr(fld, "provenance", None)
+    prov = fld.provenance
     if not prov:
         return None
     if prov["source"] == "example":

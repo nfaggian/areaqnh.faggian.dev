@@ -1,6 +1,6 @@
 """Forecast pressure and station observations from open feeds.
 
-ECMWF IFS open data (the default forecast)
+ECMWF IFS open data (the forecast)
     The deterministic forecast, fetched by byte range with the
     ``ecmwf-opendata`` client: ``msl``, ``sp`` and ``2t`` only (and the
     terrain height ``z`` on the 0.1 degree grid), 3-hourly to 144 h, on a 0.25
@@ -8,10 +8,6 @@ ECMWF IFS open data (the default forecast)
     and :mod:`.ecmwf_download` for the fetching. The Bureau of Meteorology
     doesn't publish its own forecast pressure openly (ACCESS output is for
     paid Registered Users).
-
-Open-Meteo (an alternative forecast)
-    ECMWF IFS HRES through Open-Meteo's API, hourly. CC BY 4.0, free for
-    non-commercial use, rate limited. See :mod:`.open_meteo`.
 
 Bureau of Meteorology observations
     Latest station QNH from the anonymous FTP service. Its terms allow
@@ -31,8 +27,7 @@ from .ecmwf_download import (
     newest_run_is_saved,
     saved_ecmwf_field,
 )
-from .observations import ALL_STATES, BOM_ATTRIBUTION, append_observations, fetch_bom_observations
-from .open_meteo import OPEN_METEO_ATTRIBUTION, fetch_open_meteo_field
+from .observations import ALL_STATES, BOM_ATTRIBUTION, append_observations, fetch_bom_observations, write_observations
 from .shared import CACHE_DIR, bbox_of
 
 __all__ = [
@@ -44,17 +39,16 @@ __all__ = [
     "ECMWF_PARAMS",
     "ECMWF_SOURCES",
     "ECMWF_SOURCE_NAMES",
-    "OPEN_METEO_ATTRIBUTION",
     "append_observations",
     "bbox_of",
     "check_ecmwf_sources",
     "clear_old_downloads",
     "fetch_bom_observations",
     "fetch_ecmwf_field",
-    "fetch_open_meteo_field",
     "field_from_ecmwf",
     "forecast_steps",
     "newest_run_is_saved",
     "read_grib_fields",
     "saved_ecmwf_field",
+    "write_observations",
 ]
