@@ -35,28 +35,34 @@ periods as the low moves.
 
 ## Quick start
 
-Needs Python 3.11 or later.
+Needs `make` and Python 3.11 or later.
 
 ```bash
 git clone https://github.com/nfaggian/areaqnh.faggian.dev
 cd areaqnh.faggian.dev
-pip install -e ".[live]"     # plain "." leaves out the forecast download
-areaqnh serve                # the map page, at http://127.0.0.1:8000
-areaqnh example tc-zelia     # or one past event in the terminal, offline
+make serve                   # the map page, at http://127.0.0.1:8000
+make example NAME=tc-zelia   # or one past event in the terminal, offline
 ```
 
-On Linux and macOS the install compiles the solver's inner loops when there
-is a C compiler. Without one the forecasts are the same, and take longer.
+The first `make` command also installs everything into `.venv`. On Linux and
+macOS that compiles the solver's inner loops when there is a C compiler.
+Without one the forecasts are the same, and take longer.
 
 | Command | What it does |
 | --- | --- |
-| `areaqnh serve` | run the map page, and download its forecasts in the background |
-| `areaqnh example [NAME ...]` | solve past events and check them |
-| `areaqnh demo` | solve made-up scenarios into `examples/output/` |
-| `areaqnh fetch-field`, `fetch-obs` | download a forecast, or the latest station QNH |
-| `areaqnh solve` | issue one window from a field file |
-| `areaqnh verify` | score a solution against observations |
-| `areaqnh check-sources` | try each ECMWF source and the BoM observations |
+| `make serve` | run the map page, and download its forecasts in the background |
+| `make example` | solve past events and check them (`NAME=tc-zelia` for one) |
+| `make demo` | solve made-up scenarios into `examples/output/` |
+| `make fetch-field WINDOW=2026-12-22T10:00Z` | download a forecast to `field.npz` |
+| `make fetch-obs` | download the latest station QNH |
+| `make solve WINDOW=2026-12-22T10:00Z` | issue one window from `field.npz`, into `sol.geojson` |
+| `make verify` | score `sol.geojson` against the observations |
+| `make check-sources` | try each ECMWF source and the BoM observations |
+
+`make help` lists every command and the settings it takes. Any other option
+goes in `ARGS`, such as `make serve ARGS="--grid 0.1"`. The commands run the
+`areaqnh` program, which is at `.venv/bin/areaqnh`. Without `make`,
+`pip install -e ".[live]"` installs it.
 
 [docs/usage.md](docs/usage.md) covers the page, the options and solving
 your own files.
@@ -92,7 +98,7 @@ step. The rules are from the BoM note
   boundaries aren't open data.
 - Forecasts are only as good as the model. A value within 5 hPa of the
   forecast can still be further than that from the real QNH. A margin
-  (`--margin 1`) holds some of the 5 hPa back.
+  (`ARGS="--margin 1"`) holds some of the 5 hPa back.
 - With a margin the hardest windows can leave an area with no forecast,
   written `NIL` and reported as a conflict. With none, every test case gets
   a value for every area.
@@ -105,21 +111,20 @@ step. The rules are from the BoM note
 ## Development
 
 ```bash
-pip install -e ".[dev]"
-pytest -q -m "not slow"      # all but the 0.1 degree hard cases
-ruff check .
+make test-quick      # all but the 0.1 degree hard cases
+make test            # every test
+make lint
 ```
 
-`make install`, `make lint` and `make serve` do the same in a `.venv`, and
-`make test` runs every test, the 0.1 degree hard cases too. Each compiles
-the C code again when it has changed.
+Each installs what it needs first, and compiles the C code again when it
+has changed.
 
 `tests/hardcases/` holds the hardest windows found so far: cyclones, east
 coast lows, troughs, steep gradients and heat. Every change is run on them.
 A separate checker holds each forecast to every rule, and one that gets
 noticeably longer (by over a quarter, with a little slack for short ones)
-fails. `python tests/hardcases/run.py` prints the table, and
-`--update-baselines` accepts an intended change.
+fails. `make hardcases` prints the table, and `make baselines` accepts an
+intended change.
 
 | Where | What |
 | --- | --- |
