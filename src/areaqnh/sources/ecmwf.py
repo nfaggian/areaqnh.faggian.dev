@@ -60,8 +60,8 @@ def read_grib_fields(path, bbox) -> dict:
     """The fields of a GRIB file inside ``bbox``, both axes ascending. Needs ``eccodes``."""
     import eccodes
 
-    west, south, east, north = bbox
     fields = {}
+    grids = {}
     with _reading, open(path, "rb") as fh:
         while (message := eccodes.codes_grib_new_from_file(fh)) is not None:
             try:
@@ -69,17 +69,29 @@ def read_grib_fields(path, bbox) -> dict:
                 step = int(eccodes.codes_get(message, "endStep"))
                 shape = eccodes.codes_get(message, "Nj"), eccodes.codes_get(message, "Ni")
                 values = eccodes.codes_get_values(message).reshape(shape)
-                lat = eccodes.codes_get_array(message, "latitudes").reshape(shape)[:, 0]
-                lon = eccodes.codes_get_array(message, "longitudes").reshape(shape)[0, :]
+                # Asking for the coordinates takes as long as unpacking the
+                # values, and a file's fields share a grid (GRIB section 3).
+                grid = eccodes.codes_get(message, "md5Section3")
+                if grid not in grids:
+                    lat = eccodes.codes_get_array(message, "latitudes").reshape(shape)[:, 0]
+                    lon = eccodes.codes_get_array(message, "longitudes").reshape(shape)[0, :]
+                    grids[grid] = _axes_inside(lon, lat, bbox)
             finally:
                 eccodes.codes_release(message)
-            lon = np.where(lon > 180, lon - 360, lon)
-            order_x, order_y = np.argsort(lon), np.argsort(lat)
-            lon, lat, values = lon[order_x], lat[order_y], values[np.ix_(order_y, order_x)]
-            xs = (lon >= west - 1e-6) & (lon <= east + 1e-6)
-            ys = (lat >= south - 1e-6) & (lat <= north + 1e-6)
-            fields[(name, step)] = (lon[xs], lat[ys], values[np.ix_(ys, xs)])
+            lon, lat, inside = grids[grid]
+            fields[(name, step)] = (lon, lat, values[inside])
     return fields
+
+
+def _axes_inside(lon: np.ndarray, lat: np.ndarray, bbox) -> tuple[np.ndarray, np.ndarray, tuple]:
+    """Both axes inside ``bbox``, ascending, and the index that takes the same part of ``values[lat, lon]``."""
+    west, south, east, north = bbox
+    lon = np.where(lon > 180, lon - 360, lon)
+    order_x, order_y = np.argsort(lon), np.argsort(lat)
+    lon, lat = lon[order_x], lat[order_y]
+    xs = (lon >= west - 1e-6) & (lon <= east + 1e-6)
+    ys = (lat >= south - 1e-6) & (lat <= north + 1e-6)
+    return lon[xs], lat[ys], np.ix_(order_y[ys], order_x[xs])
 
 
 def _interpolate_hourly(values: np.ndarray, step_times: np.ndarray, hours: np.ndarray) -> np.ndarray:

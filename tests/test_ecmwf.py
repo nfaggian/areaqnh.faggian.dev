@@ -22,11 +22,11 @@ from areaqnh.sources import (
     newest_run_is_saved,
     saved_ecmwf_field,
 )
-from areaqnh.sources.ecmwf import ecmwf_run_and_steps
+from areaqnh.sources.ecmwf import ecmwf_run_and_steps, read_grib_fields
 from areaqnh.sources.shared import qnh_from_station_pressure, steady_field
 from areaqnh.sources.terrain import LowGroundMask, low_ground_mask, low_level_heights, terrain_from_pressures
 
-from helpers import GRIB_BBOX, write_forecast
+from helpers import GRIB_BBOX, write_forecast, write_grib
 
 START, END = np.datetime64("2026-12-22T10:00"), np.datetime64("2026-12-22T13:00")
 NOW = np.datetime64("2026-12-22T09:40")
@@ -231,6 +231,27 @@ def test_field_is_hourly_with_terrain_from_the_pressures(tmp_path, model_terrain
     assert fld.qnh[0, 0, 0] == pytest.approx((101000 + 30 * 16) / 100, abs=0.05)
     assert fld.elev_ft[0, 0] == pytest.approx(0, abs=5)
     assert fld.elev_ft[0, -1] == pytest.approx(500 * FT_PER_M, rel=0.01)
+
+
+def test_each_field_keeps_its_own_grid_in_a_file_with_two(tmp_path):
+    values = np.arange(9.0).reshape(3, 3)
+    parts = [tmp_path / "a.grib2", tmp_path / "b.grib2"]
+    write_grib(parts[0], "2026-12-22T00", {("msl", 0): values, ("msl", 3): values + 10}, 140.0, -38.0, 0.25)
+    write_grib(parts[1], "2026-12-22T00", {("sp", 0): values + 20}, 141.0, -39.0, 0.25)
+    both = tmp_path / "both.grib2"
+    both.write_bytes(b"".join(p.read_bytes() for p in parts))
+
+    fields = read_grib_fields(both, (140.25, -40.0, 142.0, -38.0))
+
+    for step, more in ((0, 0), (3, 10)):
+        lon, lat, got = fields[("msl", step)]
+        np.testing.assert_allclose(lon, [140.25, 140.5])
+        np.testing.assert_allclose(lat, [-38.5, -38.25, -38.0])
+        np.testing.assert_allclose(got, values[::-1, 1:] + more, atol=0.01)
+    lon, lat, got = fields[("sp", 0)]
+    np.testing.assert_allclose(lon, [141.0, 141.25, 141.5])
+    np.testing.assert_allclose(lat, [-39.5, -39.25, -39.0])
+    np.testing.assert_allclose(got, values[::-1] + 20, atol=0.01)
 
 
 def test_finer_grid_uses_the_model_orography(tmp_path, model_terrain):
