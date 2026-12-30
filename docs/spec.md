@@ -422,7 +422,9 @@ split line.
 give the values room to spare, as in the neighbour retry) and drawn again,
 up to `tol - 1` stricter (4 hPa with no margin), keeping the stricter level
 only when it leaves fewer splits on the isobars and the neighbour rule
-still holds. This is skipped when a neighbour clash is left.
+still holds. It stops at a level that needs more than 9 bands in any one
+period: lines that many bands apart have too little room for all of them to
+hold. This is skipped when a neighbour clash is left.
 
 **Strips, so that every area gets a forecast.** A split that could still
 only follow the isobars is not a valid forecast, and it is not issued.

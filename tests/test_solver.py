@@ -481,6 +481,32 @@ def test_a_split_that_only_follows_the_isobars_is_drawn_as_strips_instead():
     _assert_compliant(fld, synthetic.areas(), sol)
 
 
+def test_a_banding_with_too_many_bands_is_not_tried_again_with_straight_lines(monkeypatch):
+    limit = solver.MOST_BANDS_REDRAWN
+    tried = []
+    first_that_holds = solver._WindowSolver._first_that_holds
+
+    def spy(self, area_id, bandings, *good):
+        def noted():
+            for tighten, split_high in bandings:
+                pieces = self.bands[area_id].pieces(tighten, split_high)
+                tried.append(max(len(p.bands) for p in pieces))
+                yield tighten, split_high
+
+        return first_that_holds(self, area_id, noted(), *good)
+
+    monkeypatch.setattr(solver._WindowSolver, "_first_that_holds", spy)
+    fld, window = synthetic.field("deepening-low"), np.datetime64("2026-12-22T04:00")
+    stopped = solve(fld, synthetic.areas(), window)
+    assert tried and max(tried) <= limit
+
+    # Going on would have found nothing.
+    tried.clear()
+    monkeypatch.setattr(solver, "MOST_BANDS_REDRAWN", 1000)
+    assert outline(solve(fld, synthetic.areas(), window)) == outline(stopped)
+    assert max(tried) > limit
+
+
 def test_coarse_answer_is_kept_only_when_it_holds_on_the_full_grid(monkeypatch):
     fld, areas = synthetic.field("front"), synthetic.areas()
     checked = []

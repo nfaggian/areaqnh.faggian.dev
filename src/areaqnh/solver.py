@@ -70,6 +70,12 @@ LEAST_TOLERANCE = 1.0
 
 MAX_WORKERS = 8
 
+MOST_BANDS_REDRAWN = 9
+"""Most bands in one period for which straight lines are tried again on a
+stricter banding. With more, every line has little room and all of them have
+to hold at once: none did in 90 windows tried, and finding that out took most
+of a cyclone's solve. The area goes on to be drawn as strips."""
+
 
 def solve(
     fld: Field,
@@ -350,8 +356,12 @@ class _WindowSolver:
         return final
 
     def _stricter(self, area_id: str) -> Iterator[tuple[float, bool]]:
+        """Stricter bandings of an area, a step at a time, until a period has too many bands to be worth drawing."""
         while self._can_tighten(area_id):
-            yield self.tighten[area_id] + TIGHTEN_STEP, self.split_high[area_id]
+            tighten, split_high = self.tighten[area_id] + TIGHTEN_STEP, self.split_high[area_id]
+            if any(len(p.bands) > MOST_BANDS_REDRAWN for p in self.bands[area_id].pieces(tighten, split_high)):
+                return
+            yield tighten, split_high
 
     def _first_that_holds(
         self, area_id: str, bandings: Iterable[tuple[float, bool]],
