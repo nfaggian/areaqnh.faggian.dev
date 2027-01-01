@@ -12,10 +12,13 @@ from areaqnh import synthetic, zones
 from areaqnh.grid import AreaGrid
 from areaqnh.message import format_piece, plan
 from areaqnh.model import STRIP_SPLIT, Area, Field, Settings
+from areaqnh.neighbours import Contacts
 from areaqnh.solver import solve
 from areaqnh.strips import strip_piece
 from areaqnh.strips.centres import low_centres, searched_centres
-from areaqnh.strips.planning import Limits, Slabs, StripTable, falling, ladder, rising, value_range
+from areaqnh.strips.planning import Limits, Slabs, StripTable, falling, ladder, rising, slab_stats, value_range
+from areaqnh.strips.search import SEARCH_NEAR_NM, _RoundLow, _Search
+from areaqnh.strips.shapes import Circles
 
 T0 = np.datetime64("2026-12-22T01:00", "m")
 T1 = T0 + np.timedelta64(3, "h")
@@ -239,3 +242,26 @@ def test_centre_search_finds_the_one_minute_that_fits():
     found = searched_centres(118.75, -20.75, misfit)
     assert found[0] == pytest.approx((118 + 50 / 60, -(20 + 40 / 60)))
     assert len(found) == 4 and len(asked) == len(set(asked)) < 200
+
+
+@pytest.mark.parametrize("size_deg", [1.0, 4.5])
+@pytest.mark.parametrize("depth", [2.0, 40.0])
+def test_judging_a_centre_on_some_of_the_points_changes_nothing(size_deg, depth):
+    """A small area lies all within the near rings, and a large one mostly beyond them."""
+    low = 145.0, -35.0
+    # A shallow or a deep low that moves east, with the QNH changing faster the further east.
+    fld = _field(lambda x, y, h: 1005 + (x - 145) * h / 4 - depth * np.exp(-np.hypot(x - 145.1 - h / 20, y + 35)))
+    area = Area("1", shapely.box(145.2, -35.0, 145.2 + size_deg, -35.0 + size_deg))
+    search = _Search(AreaGrid(fld, area), T0, T1, Settings(), [], Contacts(), 1)
+    every = search.points(2)
+    near_low = _RoundLow(*low, every)
+
+    for i, j in [(0, 0), (15, 15), (-15, 7), (16, -16), (3, -12)]:
+        lon, lat = low[0] + i / 60, low[1] + j / 60
+        circles = Circles(lon, lat, area.polygon, step_nm=1)
+        slabs = slab_stats(circles, circles.across(every.x, every.y), every)
+        lowest, highest = slabs.bounds(5)
+        none_fits, span = lowest > highest, slabs.hi - slabs.lo
+        near = np.append(True, np.array(circles.radii_nm) < SEARCH_NEAR_NM) & np.isfinite(slabs.hi)
+        wanted = int(none_fits[near].sum()), bool(none_fits.any()), float(span[near].max())
+        assert search._misfit(near_low, lon, lat) == wanted

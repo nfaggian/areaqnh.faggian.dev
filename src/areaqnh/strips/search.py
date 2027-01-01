@@ -11,6 +11,7 @@ import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
 
+from ..circles import km_to_deg
 from ..geometry import poly_mask_grid
 from ..grid import AreaGrid
 from ..lines import SplitPart
@@ -58,6 +59,8 @@ SEARCH_NEAR_NM = 100
 SEARCH_OUTERMOST_NM = tuple(range(50, 310, 10))
 SEARCH_DIRECTIONS = 36
 """The same two, round a centre that was searched for."""
+SAMPLE_EVERY = 16
+"""One point in this many is tried first, to show that some ring far from a centre fits no value."""
 
 
 def strip_piece(
@@ -107,6 +110,33 @@ class _Rings:
     """What they cost at least, for each value of the strip round them."""
 
 
+class _RoundLow:
+    """The points strips are planned on, nearest a low first, to judge centres close to it."""
+
+    def __init__(self, lon: float, lat: float, points: PlanPoints):
+        self.low = lon, lat
+        dx, dy = km_to_deg(lat)
+        distance = np.hypot((points.x - lon) / dx, (points.y - lat) / dy)
+        order = np.argsort(distance, kind="stable")
+        self.distance = distance[order]
+        self.points = _some_of(points, order)
+        self.sample = _some_of(self.points, slice(None, None, SAMPLE_EVERY))
+
+    def reaching(self, circles: Circles, n_slabs: int) -> PlanPoints:
+        """At least the points that count for the first ``n_slabs`` slabs of ``circles``."""
+        if n_slabs > circles.levels.size:
+            return self.points  # the last slab has no outer edge
+        margin = (self.points.margin + circles.slack) * circles.margin_scale
+        reach = circles.levels[n_slabs - 1] + margin + float(circles.across(*self.low))
+        # A degree of longitude is a little longer or shorter at the centre than at the low.
+        n = int(np.searchsorted(self.distance, reach * 1.02 + 1.0, side="right"))
+        return _some_of(self.points, slice(n))
+
+
+def _some_of(points: PlanPoints, which) -> PlanPoints:
+    return PlanPoints(*(a[which] for a in (points.x, points.y, points.hi, points.lo, points.mid)), points.margin)
+
+
 class _Search:
     def __init__(self, grid: AreaGrid, start, end, settings: Settings, around, contacts: Contacts, workers: int):
         self.grid = grid
@@ -151,9 +181,8 @@ class _Search:
     def round_searched_centres(self) -> Piece | None:
         area = self.grid.area.polygon
         for low in low_centres(self.grid.fld, area, self.start, self.end):
-            found = [
-                (self._misfit(*c), Circles(*c, area, step_nm=1)) for c in searched_centres(*low, self._misfit)
-            ]
+            misfit = functools.partial(self._misfit, _RoundLow(*low, self.points(2)))
+            found = [(misfit(*c), Circles(*c, area, step_nm=1)) for c in searched_centres(*low, misfit)]
             fit_near = [circles for (bad_near, _, _), circles in found if not bad_near]
             piece = self._one_shape([circles for (_, bad_anywhere, _), circles in found if not bad_anywhere], 2) or (
                 self._circles_inside_lines(self._directions(2, SEARCH_DIRECTIONS), fit_near[:2], SEARCH_OUTERMOST_NM, 2)
@@ -177,7 +206,7 @@ class _Search:
             out.append(Circles.at_minute(lon, lat, area))
         return out
 
-    def _misfit(self, lon: float, lat: float) -> tuple[int, bool, float]:
+    def _misfit(self, near_low: _RoundLow, lon: float, lat: float) -> tuple[int, bool, float]:
         """How badly circles round a centre fit.
 
         How many rings near it no value fits, whether there are any
@@ -186,13 +215,22 @@ class _Search:
         circles = Circles(lon, lat, self.grid.area.polygon, step_nm=1)
         if not circles.levels.size:
             return SEARCH_NEAR_NM, True, math.inf
-        points = self.points(2)
-        slabs = slab_stats(circles, circles.across(points.x, points.y), points)
-        low, high = self._bounds(slabs, self._limits(circles))
-        near = np.append(True, np.array(circles.radii_nm) < SEARCH_NEAR_NM) & np.isfinite(slabs.hi)
-        none_fits = low > high
+        limits = self._limits(circles)
+
+        def judge(points: PlanPoints) -> tuple[Slabs, np.ndarray]:
+            slabs = slab_stats(circles, circles.across(points.x, points.y), points)
+            low, high = self._bounds(slabs, limits)
+            return slabs, low > high
+
+        near = np.append(True, np.array(circles.radii_nm) < SEARCH_NEAR_NM)
+        n_near = int(near.sum())
+        slabs, none_fits = judge(near_low.reaching(circles, n_near))
+        near &= np.isfinite(slabs.hi)
         widest = float((slabs.hi - slabs.lo)[near].max()) if near.any() else 0.0
-        return int(none_fits[near].sum()), bool(none_fits.any()), widest
+        # More points only widen the range in a ring, so one that no value
+        # fits on some of the points settles it. All of them are the last resort.
+        anywhere = none_fits.any() or judge(near_low.sample)[1].any() or judge(near_low.points)[1].any()
+        return int(none_fits[near].sum()), bool(anywhere), widest
 
     # --- what a plan has to meet -----------------------------------------------
 
